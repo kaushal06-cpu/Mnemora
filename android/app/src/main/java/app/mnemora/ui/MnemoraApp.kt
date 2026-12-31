@@ -163,6 +163,13 @@ fun MnemoraApp(vm: MnemoraViewModel = viewModel()) {
             zoneId = ZoneId.systemDefault(),
         )
     }
+    val weeklyTotals = remember(selectedDate, switches) {
+        DayBookBuilder.weeklyAppTotals(
+            endDate = selectedDate,
+            allRecords = switches,
+            zoneId = ZoneId.systemDefault(),
+        )
+    }
 
     var permissions by remember { mutableStateOf(PermissionHelpers.checkAll(context)) }
     var selectedSession by remember { mutableStateOf<AppSwitchRecord?>(null) }
@@ -254,6 +261,7 @@ fun MnemoraApp(vm: MnemoraViewModel = viewModel()) {
                     store = store,
                     selectedDate = selectedDate,
                     dayPage = dayPage,
+                    weeklyTotals = weeklyTotals,
                     allSwitches = switches,
                     allScreenItems = screenItems,
                     health = health,
@@ -357,6 +365,7 @@ private fun Phase1DayBookScreen(
     store: AppSwitchStore,
     selectedDate: LocalDate,
     dayPage: DayBookPage,
+    weeklyTotals: List<app.mnemora.domain.AppUsageTotal>,
     allSwitches: List<AppSwitchRecord>,
     allScreenItems: List<ScreenItemRecord>,
     health: CaptureHealthState,
@@ -368,7 +377,7 @@ private fun Phase1DayBookScreen(
     onRequestNotifications: () -> Unit,
     onRequestMedia: () -> Unit,
 ) {
-    val sessionsOrdered = remember(dayPage.sessions) { dayPage.sessions.asReversed() }
+    val sessionsOrdered = dayPage.sessions
     val openSwitch = remember(allSwitches) { allSwitches.lastOrNull { it.endTimeMs == null } }
     val openItem = remember(allScreenItems, openSwitch?.packageName) {
         if (openSwitch == null) null
@@ -402,6 +411,21 @@ private fun Phase1DayBookScreen(
                 DayDateSelectorBar(
                     selectedDate = selectedDate,
                     onSelectDate = onSelectDate,
+                )
+            }
+        }
+
+        val trackingStopped = !health.isPaused && (
+            !permissions.accessibilityEnabled ||
+                !health.accessibilityConnected ||
+                !permissions.usageAccessGranted
+            )
+        if (trackingStopped) {
+            item {
+                TrackingStoppedWarningCard(
+                    context = context,
+                    permissions = permissions,
+                    accessibilityConnected = health.accessibilityConnected,
                 )
             }
         }
@@ -450,9 +474,12 @@ private fun Phase1DayBookScreen(
             }
         }
 
-        if (dayPage.appTotals.isNotEmpty()) {
+        if (dayPage.appTotals.isNotEmpty() || weeklyTotals.isNotEmpty()) {
             item {
-                AppTotalsCard(appTotals = dayPage.appTotals)
+                AppTotalsCard(
+                    appTotals = dayPage.appTotals,
+                    weeklyTotals = weeklyTotals,
+                )
             }
         }
 
@@ -481,7 +508,7 @@ private fun Phase1DayBookScreen(
                     color = MaterialTheme.colorScheme.onBackground,
                 )
                 Text(
-                    text = "Newest first · tap for details",
+                    text = "In order · tap for details",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f),
                 )
@@ -513,9 +540,91 @@ private fun Phase1DayBookScreen(
                 }
             }
         } else {
-            items(sessionsOrdered, key = { "${it.id}-${it.stepNumber}" }) { record ->
-                AppSwitchRow(record = record, onClick = { onOpenSession(record) })
+            items(sessionsOrdered.indices.toList(), key = { idx -> "${sessionsOrdered[idx].id}-${sessionsOrdered[idx].stepNumber}" }) { idx ->
+                val record = sessionsOrdered[idx]
+                val endBound = record.endTimeMs ?: Long.MAX_VALUE
+                val sessionItems = dayItems
+                    .filter { it.packageName == record.packageName && it.startTimeMs in record.startTimeMs..endBound }
+                    .sortedBy { it.startTimeMs }
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    AppSwitchRow(
+                        record = record,
+                        sessionItems = sessionItems,
+                        store = store,
+                        onClick = { onOpenSession(record) },
+                    )
+                    val next = sessionsOrdered.getOrNull(idx + 1)
+                    if (next != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "↓",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Madder,
+                            )
+                            Text(
+                                text = "Switched to ${next.appLabel} at ${AppSwitchFormatter.formatClockTime(next.startTimeMs, next.timezoneId)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.8f),
+                            )
+                        }
+                    }
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun TrackingStoppedWarningCard(
+    context: Context,
+    permissions: PermissionSnapshot,
+    accessibilityConnected: Boolean,
+) {
+    val message = when {
+        !permissions.usageAccessGranted -> "Usage access is off — app order and durations cannot be recorded."
+        !permissions.accessibilityEnabled -> "Accessibility service is off — screen items and screenshots are not being recorded."
+        !accessibilityConnected -> "Tracking has stopped — Android disconnected the capture service."
+        else -> "Tracking is not active."
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Madder.copy(alpha = 0.14f), RoundedCornerShape(8.dp))
+            .border(1.5.dp, Madder, RoundedCornerShape(8.dp))
+            .padding(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = "Tracking stopped",
+                style = MaterialTheme.typography.titleSmall,
+                color = Madder,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+        }
+        Button(
+            onClick = {
+                when {
+                    !permissions.usageAccessGranted -> PermissionHelpers.openUsageAccessSettings(context)
+                    else -> PermissionHelpers.openAccessibilitySettings(context)
+                }
+            },
+            colors = ButtonDefaults.buttonColors(containerColor = Madder),
+        ) {
+            Text("Fix")
         }
     }
 }
@@ -759,6 +868,8 @@ private fun PermissionStepRow(
 @Composable
 private fun AppSwitchRow(
     record: AppSwitchRecord,
+    sessionItems: List<ScreenItemRecord>,
+    store: AppSwitchStore,
     onClick: () -> Unit,
 ) {
     val dur = record.durationMs()
@@ -769,7 +880,7 @@ private fun AppSwitchRow(
             .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f), RoundedCornerShape(6.dp))
             .clickable { onClick() }
             .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -792,13 +903,71 @@ private fun AppSwitchRow(
             )
         }
         Text(
-            text = "Start: ${AppSwitchFormatter.formatFullTimestamp(record.startTimeMs, record.timezoneId)}",
+            text = buildString {
+                append("Start: ")
+                append(AppSwitchFormatter.formatFullTimestamp(record.startTimeMs, record.timezoneId))
+                record.endTimeMs?.let {
+                    append(" → ")
+                    append(AppSwitchFormatter.formatClockTime(it, record.timezoneId))
+                }
+            },
             style = MaterialTheme.typography.bodySmall,
         )
+        if (sessionItems.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Seen inside (${sessionItems.size})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Woad,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                sessionItems.take(4).forEach { item ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f), RoundedCornerShape(6.dp))
+                            .padding(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (!item.encryptedSnapshotPath.isNullOrBlank()) {
+                            EncryptedSnapshotImage(
+                                store = store,
+                                encryptedPath = item.encryptedSnapshotPath,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), RoundedCornerShape(4.dp)),
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.title ?: item.caption ?: item.fileName ?: item.contentType,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = buildString {
+                                    append(item.contentType)
+                                    if (!item.accountOrChannel.isNullOrBlank()) append(" · ${item.accountOrChannel}")
+                                    append(" · ")
+                                    append(app.mnemora.domain.BrowserAndLinkRules.linkBadgeLabel(item.urlOrDeepLink, item.linkOrigin))
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
         Text(
             text = "Source: ${record.sourceOrigin} · ${record.packageName}",
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -939,7 +1108,7 @@ private fun Phase1SettingsScreen(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = "Stored encrypted inside SQLCipher. Sends only video title & channel when you tap Find YouTube link.",
+                    text = "Stored encrypted inside SQLCipher. Automatically searches YouTube videos with title, channel & length; shows top 3 when unsure.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
                 )
@@ -1051,26 +1220,37 @@ private fun Phase5PrivacyControlsCard(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = {
-                    store.pauseFor15Minutes()
+                    store.pauseFor1Hour()
                     CaptureKeepAliveService.setPaused(context, true)
-                    statusNote = "Paused for 15 minutes (auto-resumes)."
+                    statusNote = "Paused for 1 hour (auto-resumes)."
                     onChanged()
                 },
                 modifier = Modifier.weight(1f),
             ) {
-                Text("Pause 15 min", maxLines = 1)
+                Text("Pause 1 hour", maxLines = 1)
             }
             OutlinedButton(
                 onClick = {
-                    store.forgetLast15Minutes()
+                    store.forgetLastHour()
                     usedMb = store.estimateSnapshotStorageMb()
-                    statusNote = "Deleted last 15 min of events & snapshots (gap logged)."
+                    statusNote = "Deleted last hour of events & snapshots (gap logged)."
                     onChanged()
                 },
                 modifier = Modifier.weight(1f),
             ) {
-                Text("Forget 15 min", maxLines = 1)
+                Text("Delete 1 hour", maxLines = 1)
             }
+        }
+        OutlinedButton(
+            onClick = {
+                store.forgetLastDay()
+                usedMb = store.estimateSnapshotStorageMb()
+                statusNote = "Deleted last 24 hours of events & snapshots (gap logged)."
+                onChanged()
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Delete last day")
         }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))

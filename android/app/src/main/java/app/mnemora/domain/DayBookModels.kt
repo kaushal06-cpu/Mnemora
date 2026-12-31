@@ -58,6 +58,51 @@ object DayBookBuilder {
         .distinct()
         .sortedDescending()
 
+    /**
+     * Aggregates recorded time and visits per app across the 7-day window ending on [endDate].
+     */
+    fun weeklyAppTotals(
+        endDate: LocalDate,
+        allRecords: List<AppSwitchRecord>,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): List<AppUsageTotal> {
+        val startMs = endDate.minusDays(6).atStartOfDay(zoneId).toInstant().toEpochMilli()
+        val endMs = endDate.atTime(LocalTime.MAX).atZone(zoneId).toInstant().toEpochMilli()
+        val window = allRecords.filter { it.startTimeMs in startMs..endMs }.sortedBy { it.startTimeMs }
+        val totalsMap = linkedMapOf<String, AppUsageTotal>()
+        for (i in window.indices) {
+            val rec = window[i]
+            val nextStart = window.getOrNull(i + 1)?.startTimeMs
+            val resolvedEnd = when {
+                rec.endTimeMs != null && rec.endTimeMs >= rec.startTimeMs -> rec.endTimeMs
+                nextStart != null && nextStart >= rec.startTimeMs -> nextStart
+                else -> null
+            }
+            val dur = if (resolvedEnd != null && resolvedEnd >= rec.startTimeMs) {
+                resolvedEnd - rec.startTimeMs
+            } else 0L
+            val existing = totalsMap[rec.packageName]
+            if (existing == null) {
+                totalsMap[rec.packageName] = AppUsageTotal(
+                    packageName = rec.packageName,
+                    appLabel = rec.appLabel,
+                    totalDurationMs = dur,
+                    visitCount = 1,
+                )
+            } else {
+                totalsMap[rec.packageName] = existing.copy(
+                    totalDurationMs = existing.totalDurationMs + dur,
+                    visitCount = existing.visitCount + 1,
+                )
+            }
+        }
+        return totalsMap.values.sortedWith(
+            compareByDescending<AppUsageTotal> { it.totalDurationMs }
+                .thenByDescending { it.visitCount }
+                .thenBy { it.appLabel.lowercase(Locale.ENGLISH) }
+        )
+    }
+
     fun build(
         date: LocalDate,
         allRecords: List<AppSwitchRecord>,

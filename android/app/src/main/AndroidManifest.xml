@@ -73,6 +73,19 @@
             </intent-filter>
         </activity>
 
+        <!-- Optional Share > Mnemora receiver ONLY to attach exact Instagram/Pinterest link to a recent captured item -->
+        <activity
+            android:name=".capture.AttachLinkActivity"
+            android:exported="true"
+            android:label="Attach link in Mnemora"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
         <!-- Automatic app-switch capture (never hidden; paired with persistent notification + Pause) -->
         <service
             android:name=".capture.MnemoraAccessibilityService"

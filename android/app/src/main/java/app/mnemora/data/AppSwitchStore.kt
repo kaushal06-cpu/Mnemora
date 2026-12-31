@@ -451,8 +451,22 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         }
     }
 
-    fun pauseFor15Minutes(nowMs: Long = System.currentTimeMillis()) {
-        val until = nowMs + 15 * 60_000L
+    fun attachExactLinkToRecentItem(url: String, appLabel: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val windowStart = nowMs - 30 * 60_000L
+        val target = _screenItems.value
+            .filter { it.appLabel.equals(appLabel, ignoreCase = true) && it.startTimeMs >= windowStart }
+            .maxByOrNull { it.startTimeMs }
+            ?: return false
+        updateItemLink(target.id, url, "exact_share", "exact link attached via Share")
+        return true
+    }
+
+    fun pauseFor15Minutes(nowMs: Long = System.currentTimeMillis()) = pauseForDuration(15 * 60_000L, nowMs)
+
+    fun pauseFor1Hour(nowMs: Long = System.currentTimeMillis()) = pauseForDuration(60 * 60_000L, nowMs)
+
+    private fun pauseForDuration(durationMs: Long, nowMs: Long = System.currentTimeMillis()) {
+        val until = nowMs + durationMs
         pauseUntilMs = until
         dbExecutor.execute {
             synchronized(lock) {
@@ -462,13 +476,18 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         setPaused(true, nowMs)
     }
 
-    fun forgetLast15Minutes(nowMs: Long = System.currentTimeMillis()) {
-        val startMs = nowMs - 15 * 60_000L
+    fun forgetLast15Minutes(nowMs: Long = System.currentTimeMillis()) = forgetRange(nowMs - 15 * 60_000L, nowMs)
+
+    fun forgetLastHour(nowMs: Long = System.currentTimeMillis()) = forgetRange(nowMs - 60 * 60_000L, nowMs)
+
+    fun forgetLastDay(nowMs: Long = System.currentTimeMillis()) = forgetRange(nowMs - 24 * 60 * 60_000L, nowMs)
+
+    private fun forgetRange(startMs: Long, endMs: Long) {
         dbExecutor.execute {
             synchronized(lock) {
                 val activeDao = dao ?: return@execute
-                runCatching { activeDao.deleteEventsInRange(startMs, nowMs) }
-                val doomedImages = runCatching { activeDao.getImagesInRange(startMs, nowMs) }.getOrDefault(emptyList())
+                runCatching { activeDao.deleteEventsInRange(startMs, endMs) }
+                val doomedImages = runCatching { activeDao.getImagesInRange(startMs, endMs) }.getOrDefault(emptyList())
                 for (img in doomedImages) {
                     EncryptedImageStore.deleteEncryptedFile(img.encryptedFilePath)
                     runCatching { activeDao.deleteImageById(img.id) }
@@ -477,7 +496,7 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                     CaptureGapRecord(
                         id = "gap-${UUID.randomUUID()}",
                         startTimeMs = startMs,
-                        endTimeMs = nowMs,
+                        endTimeMs = endMs,
                         reason = "forgotten",
                     )
                 )

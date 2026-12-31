@@ -316,16 +316,19 @@ private fun QueryMatchRow(
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f),
         )
+        val badge = BrowserAndLinkRules.linkBadgeLabel(match.urlOrDeepLink, match.linkOrigin)
         if (!match.urlOrDeepLink.isNullOrBlank() && BrowserAndLinkRules.isSafeWebUrl(match.urlOrDeepLink)) {
-            OutlinedButton(onClick = { onOpenUrl(match.urlOrDeepLink) }) {
-                Text(
-                    if (match.linkOrigin == "youtube_search") "Open (matched by search)"
-                    else "Open",
-                )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedButton(onClick = { onOpenUrl(match.urlOrDeepLink) }) {
+                    Text("Open ($badge)")
+                }
             }
         } else {
             Text(
-                text = "link not captured",
+                text = "link: not available",
                 style = MaterialTheme.typography.labelSmall,
                 color = Weld,
             )

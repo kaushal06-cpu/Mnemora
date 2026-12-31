@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,10 +13,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -33,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.font.FontWeight
@@ -255,6 +259,13 @@ private fun FlowStepNode(
     val borderWidth = if (isActive) 2.dp else 1.dp
     val dur = session.durationMs()
 
+    val badgeBg = when {
+        isActive -> Madder
+        isVisited -> Verdigris
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val badgeFg = if (isActive || isVisited) SilkText else MaterialTheme.colorScheme.surface
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -262,12 +273,25 @@ private fun FlowStepNode(
             .border(borderWidth, borderColor, RoundedCornerShape(8.dp))
             .clickable { onClick() }
             .padding(12.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .background(badgeBg, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "${session.stepNumber}",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = badgeFg,
+            )
+        }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                text = "#${session.stepNumber}  ${session.appLabel}",
+                text = session.appLabel,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = if (isActive) Madder else MaterialTheme.colorScheme.onSurface,
@@ -290,7 +314,7 @@ private fun FlowStepNode(
             Text(
                 text = "Tap details",
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
             )
         }
     }
@@ -302,7 +326,7 @@ private fun FlowArrowConnector(arrow: FlowArrow) {
     val lineColor: Color = when {
         gap != null -> Weld
         arrow.openedViaLink -> Madder
-        else -> MaterialTheme.colorScheme.onBackground.copy(alpha = 0.55f)
+        else -> MaterialTheme.colorScheme.onBackground.copy(alpha = 0.9f)
     }
 
     Row(
@@ -314,10 +338,13 @@ private fun FlowArrowConnector(arrow: FlowArrow) {
     ) {
         Canvas(
             modifier = Modifier
-                .width(24.dp)
-                .height(if (gap != null) 46.dp else 34.dp),
+                .width(26.dp)
+                .height(if (gap != null) 48.dp else 36.dp),
         ) {
             val cx = size.width / 2f
+            val tipY = size.height - 2.dp.toPx()
+            val headHeight = 10.dp.toPx()
+            val headHalfWidth = 7.dp.toPx()
             val effect = if (gap != null) {
                 PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
             } else null
@@ -325,26 +352,19 @@ private fun FlowArrowConnector(arrow: FlowArrow) {
             drawLine(
                 color = lineColor,
                 start = Offset(cx, 0f),
-                end = Offset(cx, size.height - 8f),
-                strokeWidth = 2.2.dp.toPx(),
+                end = Offset(cx, tipY - headHeight + 1.dp.toPx()),
+                strokeWidth = 2.6.dp.toPx(),
                 cap = StrokeCap.Round,
                 pathEffect = effect,
             )
-            // Arrow head pointing downward
-            drawLine(
-                color = lineColor,
-                start = Offset(cx - 6.dp.toPx(), size.height - 13.dp.toPx()),
-                end = Offset(cx, size.height - 4f),
-                strokeWidth = 2.2.dp.toPx(),
-                cap = StrokeCap.Round,
-            )
-            drawLine(
-                color = lineColor,
-                start = Offset(cx + 6.dp.toPx(), size.height - 13.dp.toPx()),
-                end = Offset(cx, size.height - 4f),
-                strokeWidth = 2.2.dp.toPx(),
-                cap = StrokeCap.Round,
-            )
+            // Solid filled triangle arrowhead for clear visibility in both light and dark modes
+            val head = Path().apply {
+                moveTo(cx, tipY)
+                lineTo(cx - headHalfWidth, tipY - headHeight)
+                lineTo(cx + headHalfWidth, tipY - headHeight)
+                close()
+            }
+            drawPath(path = head, color = lineColor)
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {

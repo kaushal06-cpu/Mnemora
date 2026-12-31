@@ -303,6 +303,29 @@ class MnemoraAccessibilityService : AccessibilityService() {
             activeSignature = signature
             store.upsertScreenItem(newItem)
 
+            // Automatically match YouTube videos using the user's own API key (cached in SQLCipher).
+            if (windowPkg == "com.google.android.youtube" &&
+                (newItem.contentType == "video" || newItem.contentType == "reel") &&
+                !newItem.title.isNullOrBlank() &&
+                !store.getYouTubeApiKey().isNullOrBlank()
+            ) {
+                val itemIdForLookup = newItem.id
+                val titleForLookup = newItem.title
+                val channelForLookup = newItem.accountOrChannel
+                val durationForLookup = newItem.mediaDurationMs
+                Thread {
+                    runCatching {
+                        app.mnemora.browser.YouTubeLookupClient.lookupAndSave(
+                            store = store,
+                            itemId = itemIdForLookup,
+                            title = titleForLookup,
+                            channel = channelForLookup,
+                            targetDurationMs = durationForLookup,
+                        )
+                    }
+                }.apply { isDaemon = true; name = "mnemora-yt-auto" }.start()
+            }
+
             // Capture a throttled, cropped, AES-GCM encrypted screenshot for the new item.
             if (nowMs - lastScreenshotMs >= SCREENSHOT_THROTTLE_MS) {
                 lastScreenshotMs = nowMs

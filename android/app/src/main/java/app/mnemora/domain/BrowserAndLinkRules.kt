@@ -12,11 +12,32 @@ data class YouTubeCandidate(
     val url: String get() = "https://www.youtube.com/watch?v=$videoId"
 }
 
+data class YouTubeCandidateMatch(
+    val candidate: YouTubeCandidate,
+    val score: Int,
+    val durationDiffMs: Long?,
+    val note: String,
+    val isConfident: Boolean,
+)
+
 /**
  * Pure JVM helpers for Phase 3 URL classification, ISO-8601 YouTube duration parsing,
- * candidate ranking against observed video length, and honest external action URLs.
+ * candidate ranking against observed video length, honest link badges, and external action URLs.
  */
 object BrowserAndLinkRules {
+
+    /**
+     * Standardized v5 link labels: exact, matched, partial, or not available.
+     */
+    fun linkBadgeLabel(url: String?, linkOrigin: String?): String {
+        if (url.isNullOrBlank() || linkOrigin == "not_captured") return "not available"
+        return when (linkOrigin) {
+            "browser", "default_browser", "exact_share", "mediastore", "chrome_bar" -> "exact"
+            "youtube_search" -> "matched"
+            "chrome_bar_partial" -> "partial"
+            else -> "exact"
+        }
+    }
 
     fun classifyVisitedUrlContentType(url: String): String {
         val lower = url.lowercase()
@@ -36,6 +57,22 @@ object BrowserAndLinkRules {
     }
 
     /**
+     * Extracts a clean Instagram or Pinterest web URL from a shared text payload.
+     * Returns null for non-matching links or unrelated text.
+     */
+    fun extractShareableSocialUrl(rawText: String?): Pair<String, String>? {
+        if (rawText.isNullOrBlank()) return null
+        val match = Regex("""https?://[^\s"'<>]+""").find(rawText) ?: return null
+        val url = match.value.trimEnd('.', ',', ';', ')', ']')
+        val lower = url.lowercase()
+        return when {
+            lower.contains("instagram.com/") -> url to "Instagram"
+            lower.contains("pinterest.com/") || lower.contains("pin.it/") -> url to "Pinterest"
+            else -> null
+        }
+    }
+
+    /**
      * Parses YouTube Data API ISO-8601 duration strings like "PT1H2M30S", "PT4M12S", "PT45S".
      */
     fun parseIso8601DurationMs(iso: String?): Long? {
@@ -48,20 +85,21 @@ object BrowserAndLinkRules {
     }
 
     /**
-     * Picks the best YouTube search match, favoring exact duration proximity when known.
-     * Results are ALWAYS labelled "matched by search" — never guaranteed exact.
+     * Ranks up to the top 3 YouTube search candidates and marks the leader confident only when
+     * it beats the runner-up cleanly (score >= 60 and margin >= 15, or exact duration <= 2 s).
      */
-    fun selectBestYouTubeCandidate(
+    fun rankYouTubeCandidates(
         candidates: List<YouTubeCandidate>,
         targetTitle: String,
         targetChannel: String?,
         targetDurationMs: Long?,
-    ): Pair<YouTubeCandidate, String>? {
-        if (candidates.isEmpty()) return null
+        limit: Int = 3,
+    ): List<YouTubeCandidateMatch> {
+        if (candidates.isEmpty()) return emptyList()
         val normTitle = targetTitle.lowercase().trim()
         val normChannel = targetChannel?.lowercase()?.trim().orEmpty()
 
-        val scored = candidates.map { c ->
+        val ranked = candidates.map { c ->
             var score = 0
             val cTitle = c.title.lowercase()
             val cChannel = c.channelTitle.lowercase()
@@ -86,14 +124,43 @@ object BrowserAndLinkRules {
                 }
             }
             Triple(c, score, durDiffMs)
-        }.maxByOrNull { it.second } ?: return null
+        }.sortedByDescending { it.second }.take(limit.coerceAtLeast(1))
 
-        val note = when {
-            scored.third == null -> "matched by search (length not compared)"
-            scored.third!! <= 2_000L -> "matched by search (length within 2 s)"
-            else -> "matched by search (length off by ${AppSwitchFormatter.formatDuration(scored.third!!)})"
+        val top = ranked.first()
+        val runnerUpScore = ranked.getOrNull(1)?.second
+        val durationClose = top.third != null && top.third!! <= 2_000L
+        val clearMargin = runnerUpScore == null || (top.second - runnerUpScore) >= 15
+        val topConfident = (top.second >= 60 && clearMargin) || (top.second >= 55 && durationClose && clearMargin)
+
+        return ranked.mapIndexed { idx, (c, score, durDiffMs) ->
+            val note = when {
+                durDiffMs == null -> "matched by search (length not compared)"
+                durDiffMs <= 2_000L -> "matched by search (length within 2 s)"
+                else -> "matched by search (length off by ${AppSwitchFormatter.formatDuration(durDiffMs)})"
+            }
+            YouTubeCandidateMatch(
+                candidate = c,
+                score = score,
+                durationDiffMs = durDiffMs,
+                note = note,
+                isConfident = idx == 0 && topConfident,
+            )
         }
-        return scored.first to note
+    }
+
+    /**
+     * Picks the best YouTube search match, favoring exact duration proximity when known.
+     * Results are ALWAYS labelled "matched by search" — never guaranteed exact.
+     */
+    fun selectBestYouTubeCandidate(
+        candidates: List<YouTubeCandidate>,
+        targetTitle: String,
+        targetChannel: String?,
+        targetDurationMs: Long?,
+    ): Pair<YouTubeCandidate, String>? {
+        val top = rankYouTubeCandidates(candidates, targetTitle, targetChannel, targetDurationMs, limit = 1)
+            .firstOrNull() ?: return null
+        return top.candidate to top.note
     }
 
     fun buildOpenAccountUrl(appLabel: String, accountOrChannel: String?): String? {

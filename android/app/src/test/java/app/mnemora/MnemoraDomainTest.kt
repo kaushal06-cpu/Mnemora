@@ -422,4 +422,59 @@ class MnemoraDomainTest {
         assertEquals(1, evening.unfinishedCount)
         assertTrue(evening.body.contains("1 unfinished item(s)"))
     }
+
+    @Test
+    fun v5YouTubeTopThreeLinkBadgesShareParserAndWeeklyTotalsWork() {
+        // Confident YouTube winner vs unsure top-3 tie
+        val clearCandidates = listOf(
+            YouTubeCandidate("win1", "Deep Dive Into Loom Weaving", "Craft Studio", 600_000L),
+            YouTubeCandidate("alt1", "Quick Sketching", "Other Channel", 90_000L),
+        )
+        val clearRanked = BrowserAndLinkRules.rankYouTubeCandidates(clearCandidates, "Deep Dive Into Loom Weaving", "Craft Studio", 601_000L)
+        assertTrue(clearRanked.first().isConfident)
+        assertEquals("win1", clearRanked.first().candidate.videoId)
+
+        val ambiguousCandidates = listOf(
+            YouTubeCandidate("a1", "Kotlin Tips", "Dev A", 300_000L),
+            YouTubeCandidate("a2", "Kotlin Tips", "Dev B", 300_000L),
+            YouTubeCandidate("a3", "Kotlin Tips", "Dev C", 300_000L),
+            YouTubeCandidate("a4", "Unrelated", "Other", 60_000L),
+        )
+        val ambRanked = BrowserAndLinkRules.rankYouTubeCandidates(ambiguousCandidates, "Kotlin Tips", null, null)
+        assertEquals(3, ambRanked.size)
+        assertFalse(ambRanked.first().isConfident)
+
+        // Standardized v5 link labels
+        assertEquals("exact", BrowserAndLinkRules.linkBadgeLabel("https://example.com", "browser"))
+        assertEquals("exact", BrowserAndLinkRules.linkBadgeLabel("https://instagram.com/reel/abc/", "exact_share"))
+        assertEquals("matched", BrowserAndLinkRules.linkBadgeLabel("https://www.youtube.com/watch?v=1", "youtube_search"))
+        assertEquals("partial", BrowserAndLinkRules.linkBadgeLabel("example.com/art…", "chrome_bar_partial"))
+        assertEquals("not available", BrowserAndLinkRules.linkBadgeLabel(null, "not_captured"))
+
+        // Share > Mnemora accepts Instagram/Pinterest only
+        val ig = BrowserAndLinkRules.extractShareableSocialUrl("Check this reel https://www.instagram.com/reel/XYZ123/!")
+        assertEquals("Instagram", ig?.second)
+        assertEquals("https://www.instagram.com/reel/XYZ123/", ig?.first)
+        val pin = BrowserAndLinkRules.extractShareableSocialUrl("https://pin.it/abc123")
+        assertEquals("Pinterest", pin?.second)
+        assertEquals(null, BrowserAndLinkRules.extractShareableSocialUrl("https://example.com/article"))
+
+        // Weekly totals span trailing 7 days and exclude older days
+        val utc = ZoneId.of("UTC")
+        val endDate = LocalDate.of(2026, 12, 31)
+        val threeDaysAgo = ZonedDateTime.of(2026, 12, 28, 10, 0, 0, 0, utc).toInstant().toEpochMilli()
+        val todayMs = ZonedDateTime.of(2026, 12, 31, 10, 0, 0, 0, utc).toInstant().toEpochMilli()
+        val tenDaysAgo = ZonedDateTime.of(2026, 12, 21, 10, 0, 0, 0, utc).toInstant().toEpochMilli()
+        val records = listOf(
+            AppSwitchRecord("old", 1, "com.android.chrome", "Chrome", tenDaysAgo, tenDaysAgo + 600_000L, "UTC", "accessibility"),
+            AppSwitchRecord("d1", 2, "com.android.chrome", "Chrome", threeDaysAgo, threeDaysAgo + 120_000L, "UTC", "accessibility"),
+            AppSwitchRecord("d2", 3, "com.android.chrome", "Chrome", todayMs, todayMs + 180_000L, "UTC", "accessibility"),
+            AppSwitchRecord("d3", 4, "com.pinterest", "Pinterest", todayMs + 180_000L, todayMs + 240_000L, "UTC", "accessibility"),
+        )
+        val weekly = DayBookBuilder.weeklyAppTotals(endDate, records, utc)
+        assertEquals("Chrome", weekly.first().appLabel)
+        assertEquals(300_000L, weekly.first().totalDurationMs)
+        assertEquals(2, weekly.first().visitCount)
+        assertEquals("Pinterest", weekly[1].appLabel)
+    }
 }

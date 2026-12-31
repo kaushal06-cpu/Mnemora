@@ -4,6 +4,7 @@ import app.mnemora.data.AppSwitchStore
 import app.mnemora.domain.BrowserAndLinkRules
 import app.mnemora.domain.HashingAndSafety
 import app.mnemora.domain.YouTubeCandidate
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -14,7 +15,14 @@ sealed class YouTubeLookupResult {
     data class Matched(
         val url: String,
         val videoTitle: String,
+        val channelTitle: String,
+        val durationMs: Long?,
         val note: String,
+        val fromCache: Boolean,
+    ) : YouTubeLookupResult()
+
+    data class UncertainTopThree(
+        val candidates: List<app.mnemora.domain.YouTubeCandidateMatch>,
         val fromCache: Boolean,
     ) : YouTubeLookupResult()
 
@@ -27,8 +35,52 @@ sealed class YouTubeLookupResult {
  * Optional YouTube Data API v3 lookup using ONLY the user's own API key.
  * Sends only the video title and channel name. Compares video length when known.
  * Caches every result inside encrypted SQLCipher capture_meta to preserve daily quota.
+ * When the top hit is not clearly ahead of the runner-up, saves the top 3 matches so the user can choose.
  */
 object YouTubeLookupClient {
+
+    fun candidatesMetaKey(itemId: String): String = "yt_candidates_$itemId"
+
+    fun getSavedCandidates(store: AppSwitchStore, itemId: String): List<app.mnemora.domain.YouTubeCandidateMatch> {
+        val raw = store.getEncryptedMeta(candidatesMetaKey(itemId)) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<app.mnemora.domain.YouTubeCandidateMatch>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val id = obj.optString("videoId")
+                if (id.isBlank()) continue
+                list.add(
+                    app.mnemora.domain.YouTubeCandidateMatch(
+                        candidate = YouTubeCandidate(
+                            videoId = id,
+                            title = obj.optString("title"),
+                            channelTitle = obj.optString("channelTitle"),
+                            durationMs = if (obj.has("durationMs") && !obj.isNull("durationMs")) {
+                                obj.optLong("durationMs")
+                            } else null,
+                        ),
+                        score = obj.optInt("score", 0),
+                        durationDiffMs = if (obj.has("durationDiffMs") && !obj.isNull("durationDiffMs")) {
+                            obj.optLong("durationDiffMs")
+                        } else null,
+                        note = obj.optString("note", "matched by search"),
+                        isConfident = obj.optBoolean("isConfident", false),
+                    )
+                )
+            }
+            list
+        }.getOrDefault(emptyList())
+    }
+
+    fun selectCandidate(
+        store: AppSwitchStore,
+        itemId: String,
+        match: app.mnemora.domain.YouTubeCandidateMatch,
+    ) {
+        store.updateItemLink(itemId, match.candidate.url, "youtube_search", match.note)
+        store.setEncryptedMeta(candidatesMetaKey(itemId), "")
+    }
 
     fun lookupAndSave(
         store: AppSwitchStore,
@@ -40,7 +92,7 @@ object YouTubeLookupClient {
         val apiKey = store.getYouTubeApiKey()?.trim()
         if (apiKey.isNullOrBlank()) {
             return YouTubeLookupResult.NotConfigured(
-                "Add your own YouTube Data API v3 key in Settings to enable optional video search."
+                "Add your own YouTube Data API v3 key in Settings to enable automatic YouTube link matching."
             )
         }
         val query = listOfNotNull(title.takeIf { it.isNotBlank() }, channel?.takeIf { it.isNotBlank() })
@@ -54,11 +106,24 @@ object YouTubeLookupClient {
         store.getEncryptedMeta(cacheKey)?.let { cachedJson ->
             runCatching {
                 val obj = JSONObject(cachedJson)
-                val url = obj.getString("url")
-                val videoTitle = obj.optString("title", title)
-                val note = obj.optString("note", "matched by search")
-                store.updateItemLink(itemId, url, "youtube_search", note)
-                return YouTubeLookupResult.Matched(url, videoTitle, note, fromCache = true)
+                if (obj.has("top3")) {
+                    val arr = obj.getJSONArray("top3")
+                    store.setEncryptedMeta(candidatesMetaKey(itemId), arr.toString())
+                    val restored = getSavedCandidates(store, itemId)
+                    if (restored.isNotEmpty()) {
+                        return YouTubeLookupResult.UncertainTopThree(restored, fromCache = true)
+                    }
+                } else {
+                    val url = obj.getString("url")
+                    val videoTitle = obj.optString("title", title)
+                    val channelTitle = obj.optString("channelTitle", channel.orEmpty())
+                    val durationMs = if (obj.has("durationMs") && !obj.isNull("durationMs")) {
+                        obj.optLong("durationMs")
+                    } else null
+                    val note = obj.optString("note", "matched by search")
+                    store.updateItemLink(itemId, url, "youtube_search", note)
+                    return YouTubeLookupResult.Matched(url, videoTitle, channelTitle, durationMs, note, fromCache = true)
+                }
             }
         }
 
@@ -111,28 +176,59 @@ object YouTubeLookupClient {
             }.getOrDefault(emptyMap())
 
             val enriched = rawCandidates.map { c -> c.copy(durationMs = durationsById[c.videoId]) }
-            val best = BrowserAndLinkRules.selectBestYouTubeCandidate(
+            val ranked = BrowserAndLinkRules.rankYouTubeCandidates(
                 candidates = enriched,
                 targetTitle = title,
                 targetChannel = channel,
                 targetDurationMs = targetDurationMs,
-            ) ?: return YouTubeLookupResult.NotFound("Could not pick a match from YouTube results.")
-
-            val (winner, note) = best
-            val cachePayload = JSONObject().apply {
-                put("url", winner.url)
-                put("title", winner.title)
-                put("note", note)
-            }.toString()
-            store.setEncryptedMeta(cacheKey, cachePayload)
-            store.updateItemLink(itemId, winner.url, "youtube_search", note)
-
-            YouTubeLookupResult.Matched(
-                url = winner.url,
-                videoTitle = winner.title,
-                note = note,
-                fromCache = false,
+                limit = 3,
             )
+            if (ranked.isEmpty()) {
+                return YouTubeLookupResult.NotFound("Could not rank matches from YouTube results.")
+            }
+
+            val top = ranked.first()
+            if (top.isConfident) {
+                val cachePayload = JSONObject().apply {
+                    put("url", top.candidate.url)
+                    put("title", top.candidate.title)
+                    put("channelTitle", top.candidate.channelTitle)
+                    if (top.candidate.durationMs != null) put("durationMs", top.candidate.durationMs)
+                    put("note", top.note)
+                }.toString()
+                store.setEncryptedMeta(cacheKey, cachePayload)
+                store.setEncryptedMeta(candidatesMetaKey(itemId), "")
+                store.updateItemLink(itemId, top.candidate.url, "youtube_search", top.note)
+
+                YouTubeLookupResult.Matched(
+                    url = top.candidate.url,
+                    videoTitle = top.candidate.title,
+                    channelTitle = top.candidate.channelTitle,
+                    durationMs = top.candidate.durationMs,
+                    note = top.note,
+                    fromCache = false,
+                )
+            } else {
+                val arr = JSONArray()
+                for (m in ranked) {
+                    arr.put(
+                        JSONObject().apply {
+                            put("videoId", m.candidate.videoId)
+                            put("title", m.candidate.title)
+                            put("channelTitle", m.candidate.channelTitle)
+                            if (m.candidate.durationMs != null) put("durationMs", m.candidate.durationMs)
+                            put("score", m.score)
+                            if (m.durationDiffMs != null) put("durationDiffMs", m.durationDiffMs)
+                            put("note", m.note)
+                            put("isConfident", m.isConfident)
+                        }
+                    )
+                }
+                val cachePayload = JSONObject().apply { put("top3", arr) }.toString()
+                store.setEncryptedMeta(cacheKey, cachePayload)
+                store.setEncryptedMeta(candidatesMetaKey(itemId), arr.toString())
+                YouTubeLookupResult.UncertainTopThree(ranked, fromCache = false)
+            }
         } catch (e: Throwable) {
             YouTubeLookupResult.Failed("YouTube search failed: ${e.message ?: e.javaClass.simpleName}")
         }

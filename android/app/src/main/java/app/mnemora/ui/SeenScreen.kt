@@ -258,6 +258,9 @@ fun ScreenItemDetailDialog(
     val dur = item.durationMs()
     var lookupStatus by remember(item.id) { mutableStateOf<String?>(null) }
     var lookingUp by remember(item.id) { mutableStateOf(false) }
+    var topThree by remember(item.id) {
+        mutableStateOf(app.mnemora.browser.YouTubeLookupClient.getSavedCandidates(store, item.id))
+    }
     var showSeenBefore by remember(item.id) { mutableStateOf(false) }
     val seenBeforeMatches = remember(item.id, allItems) {
         app.mnemora.domain.Phase6Insights.seenBefore(item, allItems)
@@ -386,8 +389,14 @@ fun ScreenItemDetailDialog(
                                 android.os.Handler(android.os.Looper.getMainLooper()).post {
                                     lookingUp = false
                                     lookupStatus = when (res) {
-                                        is app.mnemora.browser.YouTubeLookupResult.Matched ->
-                                            "${res.note}${if (res.fromCache) " · cached" else ""}: ${res.url}"
+                                        is app.mnemora.browser.YouTubeLookupResult.Matched -> {
+                                            topThree = emptyList()
+                                            "matched${if (res.fromCache) " · cached" else ""}: ${res.url}"
+                                        }
+                                        is app.mnemora.browser.YouTubeLookupResult.UncertainTopThree -> {
+                                            topThree = res.candidates
+                                            "Unsure — pick from the top ${res.candidates.size} matches below."
+                                        }
                                         is app.mnemora.browser.YouTubeLookupResult.NotConfigured -> res.message
                                         is app.mnemora.browser.YouTubeLookupResult.NotFound -> res.message
                                         is app.mnemora.browser.YouTubeLookupResult.Failed -> res.message
@@ -398,6 +407,44 @@ fun ScreenItemDetailDialog(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(if (lookingUp) "Searching…" else "Find YouTube link by search")
+                    }
+                }
+
+                if (topThree.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f), RoundedCornerShape(6.dp))
+                            .border(1.dp, Weld.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                            .padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "Possible YouTube matches (tap to attach)",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Weld,
+                        )
+                        topThree.forEachIndexed { idx, match ->
+                            OutlinedButton(
+                                onClick = {
+                                    app.mnemora.browser.YouTubeLookupClient.selectCandidate(store, item.id, match)
+                                    topThree = emptyList()
+                                    lookupStatus = "Attached matched link: ${match.candidate.url}"
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                val durText = match.candidate.durationMs?.let {
+                                    " · ${AppSwitchFormatter.formatDuration(it)}"
+                                }.orEmpty()
+                                Text(
+                                    text = "${idx + 1}. ${match.candidate.title} (${match.candidate.channelTitle}$durText)",
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -474,21 +521,22 @@ private fun ItemDetailField(label: String, value: String) {
 
 private fun formatLinkStatus(item: ScreenItemRecord): String {
     val url = item.urlOrDeepLink
-    return when {
-        url.isNullOrBlank() || item.linkOrigin == "not_captured" -> "link not captured"
-        item.linkOrigin == "chrome_bar_partial" -> "partial address: $url"
-        item.linkOrigin == "chrome_bar" -> "address bar: $url"
-        else -> url
+    val badge = app.mnemora.domain.BrowserAndLinkRules.linkBadgeLabel(url, item.linkOrigin)
+    return if (url.isNullOrBlank() || badge == "not available") {
+        "link: not available"
+    } else {
+        "$badge: $url"
     }
 }
 
 private fun formatLinkOriginLabel(origin: String?): String = when (origin) {
-    "chrome_bar" -> "Chrome address bar (shown)"
-    "chrome_bar_partial" -> "Chrome address bar (partial)"
-    "browser" -> "Built-in browser"
-    "default_browser" -> "Default browser link capture"
-    "youtube_search" -> "matched by search"
-    "mediastore" -> "MediaStore URI"
-    "not_captured" -> "link not captured"
+    "chrome_bar" -> "exact (Chrome address bar)"
+    "chrome_bar_partial" -> "partial (Chrome address bar)"
+    "browser" -> "exact (built-in browser)"
+    "default_browser" -> "exact (default browser link capture)"
+    "exact_share" -> "exact (attached via Share)"
+    "youtube_search" -> "matched (YouTube API search)"
+    "mediastore" -> "exact (MediaStore URI)"
+    "not_captured" -> "not available"
     else -> origin.orEmpty()
 }

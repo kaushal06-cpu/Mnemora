@@ -119,8 +119,14 @@ fun DayDateSelectorBar(
 }
 
 @Composable
-fun AppTotalsCard(appTotals: List<AppUsageTotal>) {
-    if (appTotals.isEmpty()) return
+fun AppTotalsCard(
+    appTotals: List<AppUsageTotal>,
+    weeklyTotals: List<AppUsageTotal> = emptyList(),
+) {
+    if (appTotals.isEmpty() && weeklyTotals.isEmpty()) return
+    var showWeek by remember { mutableStateOf(false) }
+    val activeTotals = if (showWeek) weeklyTotals else appTotals
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -129,43 +135,75 @@ fun AppTotalsCard(appTotals: List<AppUsageTotal>) {
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(
-            text = "Totals per app",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-        )
-        appTotals.take(8).forEachIndexed { idx, total ->
-            if (idx > 0) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (showWeek) "Time per app · 7 days" else "Time per app · Day",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (weeklyTotals.isNotEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { showWeek = false }) {
+                        Text(
+                            text = "Day",
+                            fontWeight = if (!showWeek) FontWeight.Bold else FontWeight.Normal,
+                            color = if (!showWeek) Madder else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                        )
+                    }
+                    TextButton(onClick = { showWeek = true }) {
+                        Text(
+                            text = "Week",
+                            fontWeight = if (showWeek) FontWeight.Bold else FontWeight.Normal,
+                            color = if (showWeek) Madder else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                        )
+                    }
+                }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
+        }
+        if (activeTotals.isEmpty()) {
+            Text(
+                text = "No recorded app visits for this period.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f),
+            )
+        } else {
+            activeTotals.take(10).forEachIndexed { idx, total ->
+                if (idx > 0) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = total.appLabel,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${total.visitCount} visit(s)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                        )
+                    }
                     Text(
-                        text = total.appLabel,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = "${total.visitCount} visit(s)",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                        text = if (total.totalDurationMs > 0L) {
+                            AppSwitchFormatter.formatDuration(total.totalDurationMs)
+                        } else {
+                            "Active"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = Woad,
                     )
                 }
-                Text(
-                    text = if (total.totalDurationMs > 0L) {
-                        AppSwitchFormatter.formatDuration(total.totalDurationMs)
-                    } else {
-                        "Active"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
-                    color = Woad,
-                )
             }
         }
     }
@@ -448,18 +486,15 @@ fun SessionDetailDialog(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
                             )
+                            val badge = app.mnemora.domain.BrowserAndLinkRules.linkBadgeLabel(item.urlOrDeepLink, item.linkOrigin)
                             if (!item.urlOrDeepLink.isNullOrBlank()) {
                                 Text(
-                                    text = if (item.linkOrigin == "chrome_bar_partial") {
-                                        "partial: ${item.urlOrDeepLink}"
-                                    } else {
-                                        item.urlOrDeepLink
-                                    },
+                                    text = "$badge: ${item.urlOrDeepLink}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Verdigris,
+                                    color = if (badge == "partial") Weld else Verdigris,
                                 )
-                            } else if (item.linkOrigin == "not_captured") {
-                                Text("link not captured", style = MaterialTheme.typography.labelSmall, color = Weld)
+                            } else {
+                                Text("link: not available", style = MaterialTheme.typography.labelSmall, color = Weld)
                             }
                         }
                     }
