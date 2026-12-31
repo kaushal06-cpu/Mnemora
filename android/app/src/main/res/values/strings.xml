@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Mnemora</string>
+    <string name="accessibility_service_desc">Reads visible screen titles, search boxes, and meaningful screen snapshots locally on your phone so Mnemora can recall what you opened. Skips banking apps, password managers, authenticators, incognito tabs, and password fields. Never sends data off your phone.</string>
+</resources>

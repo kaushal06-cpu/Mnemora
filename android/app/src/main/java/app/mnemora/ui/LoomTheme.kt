@@ -1,0 +1,59 @@
+package app.mnemora.ui
+
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
+
+// Day: raw silk (#E4E7E4) with indigo ink (#1E2A52). No pure white, no black.
+val RawSilk = Color(0xFFE4E7E4)
+val RawSilkSurface = Color(0xFFDCE0DC)
+val IndigoInk = Color(0xFF1E2A52)
+
+// Night: deep dyed indigo (#222E57) with silk text (#E9ECE6). Never black.
+val DyedIndigo = Color(0xFF222E57)
+val DyedIndigoSurface = Color(0xFF1B2547)
+val SilkText = Color(0xFFE9ECE6)
+
+// Natural thread pigments (always paired with pattern + label)
+val Madder = Color(0xFFA3342B)
+val Weld = Color(0xFFC99A1E)
+val Woad = Color(0xFF4A75A0)
+val Verdigris = Color(0xFF3D7A66)
+
+private val LoomLightColors = lightColorScheme(
+    primary = Madder,
+    onPrimary = SilkText,
+    secondary = Woad,
+    onSecondary = SilkText,
+    tertiary = Verdigris,
+    background = RawSilk,
+    onBackground = IndigoInk,
+    surface = RawSilkSurface,
+    onSurface = IndigoInk,
+)
+
+private val LoomDarkColors = darkColorScheme(
+    primary = Color(0xFFCF5B52),
+    onPrimary = DyedIndigoSurface,
+    secondary = Color(0xFF7CA5CE),
+    onSecondary = DyedIndigoSurface,
+    tertiary = Color(0xFF65AA93),
+    background = DyedIndigo,
+    onBackground = SilkText,
+    surface = DyedIndigoSurface,
+    onSurface = SilkText,
+)
+
+@Composable
+fun LoomTheme(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    content: @Composable () -> Unit,
+) {
+    MaterialTheme(
+        colorScheme = if (darkTheme) LoomDarkColors else LoomLightColors,
+        content = content,
+    )
+}

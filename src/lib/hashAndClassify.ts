@@ -328,7 +328,7 @@ export async function analyzeImageFileInBrowser(file: File): Promise<{
       dhash,
       width: img.naturalWidth,
       height: img.naturalHeight,
-      dominantColors: dominantColors.length ? dominantColors : ['#7C6CFF'],
+      dominantColors: dominantColors.length ? dominantColors : ['#4A75A0'],
       thumbnailDataUrl,
     };
   } finally {

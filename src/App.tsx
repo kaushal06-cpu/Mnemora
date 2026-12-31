@@ -1,298 +1,362 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AddMemoryModal } from './components/AddMemoryModal';
+import { LoomAskView } from './components/LoomAskView';
+import { LoomDetailModal } from './components/LoomDetailModal';
 import {
-  Clock,
-  Compass,
-  Images,
-  Layers,
-  Menu,
-  MessageCircleQuestion,
-  Moon,
-  Network,
-  Pause,
-  Play,
-  Plus,
-  Shield,
-  Sun,
-  TriangleAlert,
-  X,
-} from 'lucide-react';
-import { AskView } from './components/AskView';
-import { GraphView } from './components/GraphView';
-import { LibraryView } from './components/LibraryView';
-import { MemoryDetailModal } from './components/MemoryDetailModal';
-import { MemoryKnotLogo } from './components/MemoryKnotLogo';
-import { NowView } from './components/NowView';
-import { OnboardingModal } from './components/OnboardingModal';
-import { PlanLogoView } from './components/PlanLogoView';
-import { PrivacyView } from './components/PrivacyView';
-import { ReviewView } from './components/ReviewView';
-import { SaveMemoryModal } from './components/SaveMemoryModal';
-import { TimelineView } from './components/TimelineView';
-import { applyCorrectionRules, ENGINE_MODEL_VERSION } from './lib/hashAndClassify';
-import { createSeedVault } from './lib/seedData';
+  AskIcon,
+  LooseEndsIcon,
+  PhotosIcon,
+  SettingsIcon,
+  ThreadsIcon,
+  TodayIcon,
+} from './components/LoomIcons';
+import { LoomLooseEndsView } from './components/LoomLooseEndsView';
+import { LoomPhotosView } from './components/LoomPhotosView';
+import { LoomSettingsView } from './components/LoomSettingsView';
+import { LoomThreadsView } from './components/LoomThreadsView';
+import { RemembranceStringLogo } from './components/RemembranceStringLogo';
+import { TodayClothView } from './components/TodayClothView';
+import { ENGINE_MODEL_VERSION, applyCorrectionRules } from './lib/hashAndClassify';
 import {
-  cascadeDeleteEvents,
-  deleteByApp,
-  deleteBySite,
-  deleteByTimeRange,
-  loadVault,
-  saveVault,
-} from './lib/storage';
+  clearEntireDb,
+  createEmptyVault,
+  deleteImageBlob,
+  loadVaultFromDb,
+  saveVaultToDb,
+} from './lib/indexedDbStore';
+import { runLocalQuery } from './lib/queryEngine';
+import { cascadeDeleteEvents, deleteByTimeRange } from './lib/storage';
 import type {
-  AppName,
+  CaptureGap,
   ContentType,
   CorrectionRule,
-  LogoVariant,
+  LogoStudy,
   MemoryEvent,
-  RetentionPolicy,
   UniqueImage,
   VaultState,
 } from './lib/types';
 
-type TabKey = 'now' | 'timeline' | 'ask' | 'library' | 'graph' | 'review' | 'privacy' | 'plan';
+type TabId = 'today' | 'ask' | 'photos' | 'threads' | 'loose_ends' | 'settings';
 
-const THEME_KEY = 'mnemora_theme_v1';
+const THEME_PREF_KEY = 'mnemora_night_mode';
+const TAB_PREF_KEY = 'mnemora_active_tab';
+
+const NAV_ITEMS: { id: TabId; label: string; Icon: typeof TodayIcon }[] = [
+  { id: 'today', label: 'Today', Icon: TodayIcon },
+  { id: 'ask', label: 'Ask', Icon: AskIcon },
+  { id: 'photos', label: 'Photos', Icon: PhotosIcon },
+  { id: 'threads', label: 'Threads', Icon: ThreadsIcon },
+  { id: 'loose_ends', label: 'Loose ends', Icon: LooseEndsIcon },
+  { id: 'settings', label: 'Settings', Icon: SettingsIcon },
+];
 
 export default function App() {
-  const [vault, setVault] = useState<VaultState>(() => {
-    const existing = loadVault();
-    const params = new URLSearchParams(window.location.search);
-    const autoStart = params.get('autostart') === '1';
-    if (existing) {
-      return autoStart ? { ...existing, onboardingComplete: true } : existing;
+  const [vault, setVault] = useState<VaultState>(() => createEmptyVault());
+  const [loaded, setLoaded] = useState(false);
+  const [storageError, setStorageError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<TabId>(() => {
+    try {
+      const saved = localStorage.getItem(TAB_PREF_KEY) as TabId | null;
+      return NAV_ITEMS.some((n) => n.id === saved) ? (saved as TabId) : 'today';
+    } catch {
+      return 'today';
     }
-    const seed = createSeedVault();
-    return autoStart ? { ...seed, onboardingComplete: true } : seed;
   });
-
-  const [isDark, setIsDark] = useState<boolean>(() => {
-    const saved = localStorage.getItem(THEME_KEY);
-    return saved ? saved === 'dark' : true;
+  const [nightMode, setNightMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(THEME_PREF_KEY) === '1';
+    } catch {
+      return false;
+    }
   });
-
-  const [activeTab, setActiveTab] = useState<TabKey>('now');
-  const [saveModalOpen, setSaveModalOpen] = useState(false);
+  const [showAddModal, setShowAddModal] = useState(false);
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
-  const [graphCenterId, setGraphCenterId] = useState<string | undefined>(undefined);
-  const [askInitialQuestion, setAskInitialQuestion] = useState<string | undefined>(undefined);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const noticeTimerRef = useRef<number | null>(null);
+
+  const flashNotice = useCallback((msg: string) => {
+    setNotice(msg);
+    if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => setNotice(null), 4000);
+  }, []);
 
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', isDark);
-    localStorage.setItem(THEME_KEY, isDark ? 'dark' : 'light');
-  }, [isDark]);
+    return () => {
+      if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    };
+  }, []);
 
+  // Load real vault state from IndexedDB once on mount
   useEffect(() => {
-    saveVault(vault);
-  }, [vault]);
-
-  const selectedEvent = useMemo(
-    () => (selectedEventId ? vault.events.find((e) => e.id === selectedEventId) ?? null : null),
-    [selectedEventId, vault.events]
-  );
-
-  const unsureCount = useMemo(() => {
-    const lowConf = vault.events.filter((e) => e.needsReview).length;
-    const unsureFaces = vault.faceGroups.filter((f) => f.unsure || !f.confirmed).length;
-    const pendingCats = vault.proposedCategories.filter((c) => c.status === 'pending').length;
-    return lowConf + unsureFaces + pendingCats;
-  }, [vault.events, vault.faceGroups, vault.proposedCategories]);
-
-  function handleToggleCapture() {
-    setVault((prev) => {
-      const nowIso = new Date().toISOString();
-      if (prev.capturing) {
-        return { ...prev, capturing: false, lastPausedAt: nowIso };
-      }
-      const nextGaps = [...prev.captureGaps];
-      if (prev.lastPausedAt) {
-        const diffMs = new Date(nowIso).getTime() - new Date(prev.lastPausedAt).getTime();
-        const mins = Math.max(1, Math.round(diffMs / 60_000));
-        nextGaps.unshift({
-          id: `gap-${Date.now()}`,
-          startTime: prev.lastPausedAt,
-          endTime: nowIso,
-          reason: 'user_paused',
-          label: `Paused manually (${mins} min)`,
-        });
-      }
-      return { ...prev, capturing: true, lastPausedAt: undefined, captureGaps: nextGaps };
+    let active = true;
+    loadVaultFromDb().then(({ state, error }) => {
+      if (!active) return;
+      setVault(state);
+      if (error) setStorageError(`Could not read IndexedDB: ${error}`);
+      setLoaded(true);
     });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Apply Day raw silk (default) vs Night deep indigo theme
+  useEffect(() => {
+    const root = document.documentElement;
+    if (nightMode) {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+    try {
+      localStorage.setItem(THEME_PREF_KEY, nightMode ? '1' : '0');
+    } catch {
+      // UI preference only
+    }
+  }, [nightMode]);
+
+  // Persist active tab preference
+  useEffect(() => {
+    try {
+      localStorage.setItem(TAB_PREF_KEY, activeTab);
+    } catch {
+      // UI preference only
+    }
+  }, [activeTab]);
+
+  // Persist every change to IndexedDB and surface any failure explicitly
+  const persistVault = useCallback(async (next: VaultState) => {
+    const outcome = await saveVaultToDb(next);
+    if (!outcome.ok) {
+      setStorageError(outcome.error ?? 'Failed to save your change to IndexedDB.');
+      return false;
+    }
+    return true;
+  }, []);
+
+  // Sync vault draft / edits only after initial load completes
+  useEffect(() => {
+    if (!loaded) return;
+    void saveVaultToDb(vault).then((outcome) => {
+      if (!outcome.ok) {
+        setStorageError(outcome.error ?? 'IndexedDB save failed.');
+      }
+    });
+  }, [vault, loaded]);
+
+  async function handleSaveNewMemory(
+    event: MemoryEvent,
+    newImage?: UniqueImage,
+    updatedImage?: UniqueImage
+  ) {
+    let images = vault.images;
+    if (newImage) {
+      images = [newImage, ...images];
+    } else if (updatedImage) {
+      images = images.map((img) => (img.id === updatedImage.id ? updatedImage : img));
+    }
+    const next: VaultState = {
+      ...vault,
+      events: [event, ...vault.events],
+      images,
+    };
+    const ok = await persistVault(next);
+    if (ok) {
+      setVault(next);
+      flashNotice('Saved to IndexedDB.');
+    }
   }
 
-  function handleSaveMemory(
-    rawEvent: MemoryEvent,
-    newImage?: UniqueImage,
-    existingImageIdToAppend?: string
-  ) {
-    setVault((prev) => {
-      const { event: learnedEvent, matchedRuleIds } = applyCorrectionRules(
-        rawEvent,
-        prev.correctionRules
-      );
-      const nextImages = [...prev.images];
-      if (newImage) {
-        nextImages.unshift(newImage);
-      } else if (existingImageIdToAppend) {
-        const idx = nextImages.findIndex((i) => i.id === existingImageIdToAppend);
-        if (idx >= 0) {
-          nextImages[idx] = {
-            ...nextImages[idx],
-            sightingIds: [...nextImages[idx].sightingIds, learnedEvent.id],
-          };
-        }
-      }
-      const nextRules = prev.correctionRules.map((r) =>
-        matchedRuleIds.includes(r.id) ? { ...r, appliedCount: r.appliedCount + 1 } : r
-      );
-      return {
-        ...prev,
-        events: [learnedEvent, ...prev.events],
-        images: nextImages,
-        correctionRules: nextRules,
-      };
+  function handleAskSubmit(question: string) {
+    const result = runLocalQuery(
+      question,
+      vault.events,
+      vault.images,
+      vault.captureGaps,
+      vault.faceGroups
+    );
+    setVault((prev) => ({
+      ...prev,
+      askDraft: '',
+      askHistory: [result, ...prev.askHistory].slice(0, 50),
+    }));
+  }
+
+  function handleForgetLast15Min() {
+    const now = new Date();
+    const start = new Date(now.getTime() - 15 * 60_000);
+    const { next, impact } = deleteByTimeRange(vault, start.toISOString(), now.toISOString());
+    const removedImageIds = vault.images
+      .filter((img) => !next.images.some((kept) => kept.id === img.id))
+      .map((img) => img.id);
+
+    for (const id of removedImageIds) {
+      void deleteImageBlob(id);
+    }
+
+    const gap: CaptureGap = {
+      id: `gap-${Date.now()}`,
+      startTime: start.toISOString(),
+      endTime: now.toISOString(),
+      reason: 'user_paused',
+      label: 'Forgot last 15 minutes',
+    };
+
+    setVault({
+      ...next,
+      captureGaps: [gap, ...next.captureGaps],
     });
+    flashNotice(
+      `Removed ${impact.eventsRemoved} event${impact.eventsRemoved === 1 ? '' : 's'} and ${impact.imagesRemoved} image${impact.imagesRemoved === 1 ? '' : 's'}.`
+    );
   }
 
   function handleDeleteEvent(eventId: string) {
-    setVault((prev) => cascadeDeleteEvents(prev, new Set([eventId])).next);
+    const { next, impact } = cascadeDeleteEvents(vault, new Set([eventId]));
+    const removedImageIds = vault.images
+      .filter((img) => !next.images.some((kept) => kept.id === img.id))
+      .map((img) => img.id);
+    for (const id of removedImageIds) {
+      void deleteImageBlob(id);
+    }
+    setVault(next);
+    flashNotice(
+      `Deleted record (${impact.eventsRemoved} event, ${impact.imagesRemoved} image removed).`
+    );
   }
 
-  function handleCorrectEvent(event: MemoryEvent, newType: ContentType, newFolder: string) {
+  function handleToggleHeirloom(eventId: string) {
+    setVault((prev) => ({
+      ...prev,
+      events: prev.events.map((ev) =>
+        ev.id === eventId ? { ...ev, isHeirloom: !ev.isHeirloom } : ev
+      ),
+    }));
+  }
+
+  function handleToggleLooseEnd(eventId: string) {
+    setVault((prev) => ({
+      ...prev,
+      events: prev.events.map((ev) =>
+        ev.id === eventId
+          ? {
+              ...ev,
+              unfinished: ev.unfinished
+                ? undefined
+                : { state: 'draft', progressLabel: 'Saved to loose ends' },
+            }
+          : ev
+      ),
+    }));
+  }
+
+  function handleResolveLooseEnd(eventId: string) {
+    setVault((prev) => ({
+      ...prev,
+      events: prev.events.map((ev) =>
+        ev.id === eventId ? { ...ev, unfinished: undefined } : ev
+      ),
+    }));
+    flashNotice('Loose end marked finished.');
+  }
+
+  function handleApplyCorrection(event: MemoryEvent, targetType: ContentType, targetFolder: string) {
+    const newRule: CorrectionRule = {
+      id: `rule-${Date.now()}`,
+      createdAt: new Date().toISOString(),
+      matchApp: event.app,
+      matchFromType: event.contentType,
+      targetType,
+      targetFolder: targetFolder || undefined,
+      appliedCount: 1,
+    };
     setVault((prev) => {
-      const keyword = event.tags.find((t) => t.length >= 4);
-      const newRule: CorrectionRule = {
-        id: `rule-${Date.now()}`,
-        createdAt: new Date().toISOString(),
-        matchApp: event.app,
-        matchKeyword: keyword,
-        matchFromType: event.contentType,
-        targetType: newType,
-        targetFolder: newFolder || undefined,
-        appliedCount: 1,
-      };
-
       const rules = [newRule, ...prev.correctionRules];
-      let extraApplied = 0;
-
-      const updatedEvents = prev.events.map((ev) => {
+      const events = prev.events.map((ev) => {
         if (ev.id === event.id) {
           return {
             ...ev,
-            contentType: newType,
-            folder: newFolder || ev.folder,
+            contentType: targetType,
+            folder: targetFolder || ev.folder,
             needsReview: false,
-            confidence: Math.max(ev.confidence, 0.96),
             layerProvenance: [
               ...ev.layerProvenance.filter((p) => p.layer !== 'Layer 9 · User Learning'),
               {
                 layer: 'Layer 9 · User Learning',
-                label: `Corrected to ${newType}`,
+                label: targetType,
                 confidence: 1,
                 modelVersion: ENGINE_MODEL_VERSION,
               },
             ],
           };
         }
-        const { event: after, matchedRuleIds } = applyCorrectionRules(ev, [newRule]);
-        if (matchedRuleIds.length > 0) {
-          extraApplied++;
-          return after;
-        }
-        return ev;
+        return applyCorrectionRules(ev, [newRule]).event;
       });
-
-      rules[0] = { ...rules[0], appliedCount: 1 + extraApplied };
-
-      return { ...prev, events: updatedEvents, correctionRules: rules };
+      return { ...prev, correctionRules: rules, events };
     });
+    flashNotice(`Saved rule for ${event.app} items.`);
   }
 
-  function handleNameFaceGroup(groupId: string, label: string) {
-    setVault((prev) => ({
-      ...prev,
-      faceGroups: prev.faceGroups.map((fg) =>
-        fg.id === groupId ? { ...fg, label, confirmed: true, unsure: false } : fg
-      ),
-      events: prev.events.map((ev) =>
-        ev.faceGroupIds.includes(groupId)
-          ? { ...ev, needsReview: false, confidence: Math.max(ev.confidence, 0.92) }
-          : ev
-      ),
-    }));
+  async function handleEraseVault() {
+    const outcome = await clearEntireDb();
+    if (!outcome.ok) {
+      setStorageError(outcome.error ?? 'Failed to erase IndexedDB.');
+      return;
+    }
+    setVault(createEmptyVault());
+    flashNotice('All stored records erased.');
   }
 
-  function handleDecideCategory(categoryId: string, status: 'accepted' | 'dismissed') {
-    setVault((prev) => {
-      const cat = prev.proposedCategories.find((c) => c.id === categoryId);
-      const nextCats = prev.proposedCategories.map((c) =>
-        c.id === categoryId ? { ...c, status } : c
-      );
-      if (!cat || status !== 'accepted') {
-        return { ...prev, proposedCategories: nextCats };
-      }
-      const nextEvents = prev.events.map((ev) =>
-        cat.eventIds.includes(ev.id)
-          ? { ...ev, categoryPath: cat.path, needsReview: false, confidence: Math.max(ev.confidence, 0.92) }
-          : ev
-      );
-      return { ...prev, proposedCategories: nextCats, events: nextEvents };
-    });
+  function handleSelectLogoStudy(study: LogoStudy) {
+    setVault((prev) => ({ ...prev, logoStudy: study }));
   }
 
-  const navItems: { key: TabKey; label: string; icon: typeof Compass; badge?: number }[] = [
-    { key: 'now', label: 'Now', icon: Compass },
-    { key: 'timeline', label: 'Timeline', icon: Clock },
-    { key: 'ask', label: 'Ask', icon: MessageCircleQuestion },
-    { key: 'library', label: 'Library', icon: Images },
-    { key: 'graph', label: 'Graph', icon: Network },
-    { key: 'review', label: 'Review', icon: TriangleAlert, badge: unsureCount || undefined },
-    { key: 'privacy', label: 'Privacy', icon: Shield },
-    { key: 'plan', label: 'Plan & Logo', icon: Layers },
-  ];
-
-  const mobileTabs = navItems.slice(0, 5);
+  const selectedEvent = selectedEventId
+    ? vault.events.find((e) => e.id === selectedEventId)
+    : undefined;
+  const selectedImage = selectedEvent?.imageId
+    ? vault.images.find((i) => i.id === selectedEvent.imageId)
+    : undefined;
+  const looseEndCount = vault.events.filter((e) => Boolean(e.unfinished)).length;
 
   return (
-    <div className="min-h-screen bg-[var(--bg)] text-[var(--text)] flex flex-col lg:flex-row">
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-[244px] lg:shrink-0 border-r border-[var(--border)] bg-[var(--bg-subtle)]/60 sticky top-0 h-screen p-5 justify-between">
+    <div className="min-h-screen flex flex-col lg:flex-row">
+      {/* Desktop sidebar — quiet raw silk / indigo frame */}
+      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 lg:sticky lg:top-0 lg:h-screen border-r border-dashed border-[var(--stitch)] bg-[var(--cloth-surface)] px-5 py-6 justify-between">
         <div className="space-y-8">
-          <button
-            type="button"
-            onClick={() => setActiveTab('now')}
-            className="flex items-center gap-3 text-left focus-visible:outline-none whitespace-nowrap"
-          >
-            <MemoryKnotLogo variant={vault.logoVariant} size={34} />
-            <span className="font-display text-lg font-semibold tracking-tight text-[var(--text)]">
-              Mnemora
-            </span>
-          </button>
+          <div className="flex items-center gap-3">
+            <RemembranceStringLogo
+              study={vault.logoStudy}
+              size={40}
+              knockoutColor="var(--cloth-surface)"
+            />
+            <div>
+              <div className="font-display text-2xl leading-none text-[var(--cloth-ink)]">Mnemora</div>
+              <div className="text-xs text-[var(--cloth-ink-muted)] mt-1">Loom preview · offline</div>
+            </div>
+          </div>
 
-          <nav aria-label="Main navigation" className="space-y-1">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const active = activeTab === item.key;
+          <nav className="space-y-1" aria-label="Primary navigation">
+            {NAV_ITEMS.map(({ id, label, Icon }) => {
+              const active = activeTab === id;
               return (
                 <button
-                  key={item.key}
+                  key={id}
                   type="button"
-                  onClick={() => setActiveTab(item.key)}
+                  onClick={() => setActiveTab(id)}
                   aria-current={active ? 'page' : undefined}
-                  className={`w-full flex items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
+                  className={`w-full flex items-center justify-between px-3 py-2.5 text-sm transition-colors ${
                     active
-                      ? 'bg-[var(--violet-soft)] text-[var(--violet)]'
-                      : 'text-[var(--text-secondary)] hover:bg-[var(--surface)] hover:text-[var(--text)]'
+                      ? 'bg-[var(--cloth-raised)] text-[var(--madder)] font-medium border-l-2 border-[var(--madder)]'
+                      : 'text-[var(--cloth-ink-soft)] hover:text-[var(--cloth-ink)] hover:bg-[var(--cloth-raised)]/50'
                   }`}
                 >
                   <span className="flex items-center gap-3">
-                    <Icon className="h-4 w-4 shrink-0" />
-                    <span>{item.label}</span>
+                    <Icon className="w-[18px] h-[18px]" />
+                    <span>{label}</span>
                   </span>
-                  {item.badge !== undefined && (
-                    <span className="font-mono tabular-nums text-xs text-[var(--gold)]">
-                      {item.badge}
-                    </span>
+                  {id === 'loose_ends' && looseEndCount > 0 && (
+                    <span className="text-xs text-[var(--madder)]">{looseEndCount}</span>
                   )}
                 </button>
               );
@@ -300,377 +364,188 @@ export default function App() {
           </nav>
         </div>
 
-        <div className="space-y-2.5 pt-4 border-t border-[var(--border)]">
+        <div className="space-y-3 pt-5 loom-stitch-top">
           <button
             type="button"
-            onClick={handleToggleCapture}
-            className="w-full flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-xs font-medium text-[var(--text)] hover:border-[var(--border-strong)] transition-colors"
+            onClick={() => setShowAddModal(true)}
+            className="w-full bg-[var(--madder)] text-[#E9ECE6] py-2.5 text-sm font-medium hover:opacity-90 transition-opacity"
           >
-            <span className="flex items-center gap-2">
-              {vault.capturing ? (
-                <Pause className="h-3.5 w-3.5 text-[var(--teal)]" />
-              ) : (
-                <Play className="h-3.5 w-3.5 text-[var(--gold)]" />
-              )}
-              <span>{vault.capturing ? 'Capture on' : 'Capture paused'}</span>
-            </span>
-            <span className="text-[var(--text-muted)]">{vault.capturing ? 'Pause' : 'Resume'}</span>
+            Add real memory
           </button>
-
           <button
             type="button"
-            onClick={() => setIsDark((d) => !d)}
-            className="w-full flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text)] transition-colors"
+            onClick={() => setNightMode((v) => !v)}
+            className="w-full border border-[var(--cloth-ink-muted)] py-2 text-xs text-[var(--cloth-ink-soft)] hover:text-[var(--cloth-ink)]"
           >
-            <span className="flex items-center gap-2">
-              {isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-              <span>{isDark ? 'Light theme' : 'Dark theme'}</span>
-            </span>
+            {nightMode ? 'Day silk (#E4E7E4)' : 'Night indigo (#222E57)'}
           </button>
         </div>
       </aside>
 
-      {/* Main workspace column */}
-      <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Bar (minimal 3-zone contract, <=56px on mobile) */}
-        <header className="sticky top-0 z-30 h-14 lg:h-16 px-4 sm:px-6 lg:px-10 border-b border-[var(--border)] mn-glass flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              aria-label="Open navigation menu"
-              className="lg:hidden h-9 w-9 rounded-xl border border-[var(--border)] flex items-center justify-center text-[var(--text)] shrink-0"
-            >
-              <Menu className="h-4 w-4" />
-            </button>
-            <div className="flex items-center gap-2.5 lg:hidden">
-              <MemoryKnotLogo variant={vault.logoVariant} size={26} />
-              <span className="font-display text-base font-semibold text-[var(--text)] whitespace-nowrap">
-                Mnemora
-              </span>
-            </div>
-            <span className="hidden lg:inline text-sm text-[var(--text-muted)] truncate">
-              Private local memory · {vault.capturing ? 'Active' : 'Paused'}
-            </span>
-          </div>
-
+      {/* Mobile non-sticky top brand bar */}
+      <div className="lg:hidden flex items-center justify-between px-4 py-3 border-b border-dashed border-[var(--stitch)] bg-[var(--cloth-surface)]">
+        <div className="flex items-center gap-2.5">
+          <RemembranceStringLogo
+            study={vault.logoStudy}
+            size={32}
+            knockoutColor="var(--cloth-surface)"
+          />
+          <span className="font-display text-xl text-[var(--cloth-ink)]">Mnemora</span>
+        </div>
+        <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setSaveModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--violet)] px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-medium text-white hover:opacity-95 transition-opacity whitespace-nowrap shrink-0"
+            onClick={() => setNightMode((v) => !v)}
+            className="border border-[var(--stitch)] px-2.5 py-1 text-xs text-[var(--cloth-ink-soft)]"
           >
-            <Plus className="h-4 w-4" />
-            Save memory
+            {nightMode ? 'Day' : 'Night'}
           </button>
-        </header>
-
-        {/* Main view viewport */}
-        <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-10 py-6 lg:py-8 pb-24 lg:pb-12">
-          {activeTab === 'now' && (
-            <NowView
-              events={vault.events}
-              images={vault.images}
-              capturing={vault.capturing}
-              unsureCount={unsureCount}
-              sampleDataActive={vault.sampleDataActive}
-              onToggleCapture={handleToggleCapture}
-              onOpenEvent={(ev) => setSelectedEventId(ev.id)}
-              onQuickAsk={(q) => {
-                setAskInitialQuestion(q);
-                setActiveTab('ask');
-              }}
-              onGoToReview={() => setActiveTab('review')}
-            />
-          )}
-
-          {activeTab === 'timeline' && (
-            <TimelineView
-              events={vault.events}
-              gaps={vault.captureGaps}
-              onOpenEvent={(ev) => setSelectedEventId(ev.id)}
-            />
-          )}
-
-          {activeTab === 'ask' && (
-            <AskView
-              events={vault.events}
-              images={vault.images}
-              gaps={vault.captureGaps}
-              faceGroups={vault.faceGroups}
-              cloudSynthesisEnabled={vault.cloudSynthesisEnabled}
-              initialQuestion={askInitialQuestion}
-              onClearInitialQuestion={() => setAskInitialQuestion(undefined)}
-              onToggleCloudSynthesis={() =>
-                setVault((prev) => ({
-                  ...prev,
-                  cloudSynthesisEnabled: !prev.cloudSynthesisEnabled,
-                }))
-              }
-              onOpenEvent={(ev) => setSelectedEventId(ev.id)}
-            />
-          )}
-
-          {activeTab === 'library' && (
-            <LibraryView
-              events={vault.events}
-              images={vault.images}
-              onOpenEvent={(ev) => setSelectedEventId(ev.id)}
-              onOpenImport={() => setSaveModalOpen(true)}
-            />
-          )}
-
-          {activeTab === 'graph' && (
-            <GraphView
-              events={vault.events}
-              images={vault.images}
-              faceGroups={vault.faceGroups}
-              initialCenterEventId={graphCenterId}
-              onOpenEvent={(ev) => setSelectedEventId(ev.id)}
-            />
-          )}
-
-          {activeTab === 'review' && (
-            <ReviewView
-              events={vault.events}
-              faceGroups={vault.faceGroups}
-              proposedCategories={vault.proposedCategories}
-              correctionRules={vault.correctionRules}
-              onConfirmEventType={(ev, targetType) =>
-                handleCorrectEvent(ev, targetType, ev.folder ?? '')
-              }
-              onNameFaceGroup={handleNameFaceGroup}
-              onDecideCategory={handleDecideCategory}
-              onOpenEvent={(ev) => setSelectedEventId(ev.id)}
-            />
-          )}
-
-          {activeTab === 'privacy' && (
-            <PrivacyView
-              vault={vault}
-              onToggleCapture={handleToggleCapture}
-              onToggleAppLock={() =>
-                setVault((prev) => ({ ...prev, appLockEnabled: !prev.appLockEnabled }))
-              }
-              onChangeRetention={(policy: RetentionPolicy) =>
-                setVault((prev) => ({ ...prev, retentionDays: policy }))
-              }
-              onChangeStorageLimit={(mb: number) =>
-                setVault((prev) => ({ ...prev, storageLimitMb: mb }))
-              }
-              onAddExclusion={(pattern, kind) =>
-                setVault((prev) => ({
-                  ...prev,
-                  exclusions: [
-                    ...prev.exclusions,
-                    {
-                      id: `ex-${Date.now()}`,
-                      kind,
-                      pattern,
-                      category: 'custom',
-                      lockedDefault: false,
-                      enabled: true,
-                    },
-                  ],
-                }))
-              }
-              onToggleExclusion={(id) =>
-                setVault((prev) => ({
-                  ...prev,
-                  exclusions: prev.exclusions.map((r) =>
-                    r.id === id && !r.lockedDefault ? { ...r, enabled: !r.enabled } : r
-                  ),
-                }))
-              }
-              onDeleteByApp={(app: AppName) => {
-                const res = deleteByApp(vault, app);
-                setVault(res.next);
-                return res.impact.eventsRemoved;
-              }}
-              onDeleteBySite={(site: string) => {
-                const res = deleteBySite(vault, site);
-                setVault(res.next);
-                return res.impact.eventsRemoved;
-              }}
-              onDeleteOlderThan={(days: number) => {
-                const cutoff = new Date(Date.now() - days * 86400_000).toISOString();
-                const res = deleteByTimeRange(vault, '1970-01-01T00:00:00.000Z', cutoff);
-                setVault(res.next);
-                return res.impact.eventsRemoved;
-              }}
-              onClearAll={() =>
-                setVault((prev) => ({
-                  ...prev,
-                  events: [],
-                  images: [],
-                  faceGroups: [],
-                  proposedCategories: [],
-                  correctionRules: [],
-                  captureGaps: [],
-                  sampleDataActive: false,
-                }))
-              }
-              onResetSample={() => {
-                const seed = createSeedVault();
-                setVault({ ...seed, onboardingComplete: true, logoVariant: vault.logoVariant });
-              }}
-              onReopenOnboarding={() =>
-                setVault((prev) => ({ ...prev, onboardingComplete: false }))
-              }
-            />
-          )}
-
-          {activeTab === 'plan' && (
-            <PlanLogoView
-              logoVariant={vault.logoVariant}
-              onSelectLogo={(variant: LogoVariant) =>
-                setVault((prev) => ({ ...prev, logoVariant: variant }))
-              }
-            />
-          )}
-        </main>
+          <button
+            type="button"
+            onClick={() => setShowAddModal(true)}
+            className="bg-[var(--madder)] text-[#E9ECE6] px-3 py-1 text-xs font-medium"
+          >
+            Add
+          </button>
+        </div>
       </div>
 
-      {/* Mobile Bottom Navigation Bar (56px, combined with 56px header = 112px / 844px = 13.3% <= 15% cap) */}
+      {/* Main cloth workspace — all views stay mounted so state never drops */}
+      <main className="flex-1 px-4 sm:px-8 lg:px-12 py-6 sm:py-9 pb-24 lg:pb-12 max-w-6xl w-full mx-auto space-y-5">
+        {storageError && (
+          <div
+            role="alert"
+            className="border border-[var(--madder)] bg-[var(--madder-wash)] px-4 py-3 flex items-start justify-between gap-4 text-sm text-[var(--madder)]"
+          >
+            <span>Storage error: {storageError}</span>
+            <button
+              type="button"
+              onClick={() => setStorageError(null)}
+              className="text-xs underline shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {notice && (
+          <div
+            role="status"
+            className="border-l-4 border-[var(--verdigris)] bg-[var(--verdigris-wash)] px-4 py-2 text-sm text-[var(--cloth-ink)]"
+          >
+            {notice}
+          </div>
+        )}
+
+        <div className={activeTab === 'today' ? '' : 'hidden'}>
+          <TodayClothView
+            events={vault.events}
+            gaps={vault.captureGaps}
+            onOpenEvent={(ev) => setSelectedEventId(ev.id)}
+            onForgetLast15Min={handleForgetLast15Min}
+            onOpenAddDialog={() => setShowAddModal(true)}
+            onGoToSettings={() => setActiveTab('settings')}
+          />
+        </div>
+
+        <div className={activeTab === 'ask' ? '' : 'hidden'}>
+          <LoomAskView
+            draft={vault.askDraft}
+            history={vault.askHistory}
+            onDraftChange={(text) => setVault((prev) => ({ ...prev, askDraft: text }))}
+            onSubmitQuestion={handleAskSubmit}
+            onOpenEvent={(ev) => setSelectedEventId(ev.id)}
+            onClearHistory={() => setVault((prev) => ({ ...prev, askHistory: [] }))}
+          />
+        </div>
+
+        <div className={activeTab === 'photos' ? '' : 'hidden'}>
+          <LoomPhotosView
+            images={vault.images}
+            events={vault.events}
+            onOpenEvent={(ev) => setSelectedEventId(ev.id)}
+            onOpenAddDialog={() => setShowAddModal(true)}
+          />
+        </div>
+
+        <div className={activeTab === 'threads' ? '' : 'hidden'}>
+          <LoomThreadsView
+            events={vault.events}
+            images={vault.images}
+            faceGroups={vault.faceGroups}
+            onOpenEvent={(ev) => setSelectedEventId(ev.id)}
+          />
+        </div>
+
+        <div className={activeTab === 'loose_ends' ? '' : 'hidden'}>
+          <LoomLooseEndsView
+            events={vault.events}
+            onOpenEvent={(ev) => setSelectedEventId(ev.id)}
+            onResolveLooseEnd={handleResolveLooseEnd}
+          />
+        </div>
+
+        <div className={activeTab === 'settings' ? '' : 'hidden'}>
+          <LoomSettingsView
+            vault={vault}
+            nightMode={nightMode}
+            onToggleNightMode={() => setNightMode((v) => !v)}
+            onSelectLogoStudy={handleSelectLogoStudy}
+            onForgetLast15Min={handleForgetLast15Min}
+            onEraseVault={() => void handleEraseVault()}
+            onRestoreBackup={(parsed) => {
+              setVault({ ...createEmptyVault(), ...parsed });
+              flashNotice(`Restored ${parsed.events.length} record${parsed.events.length === 1 ? '' : 's'}.`);
+            }}
+            onReportError={(msg) => setStorageError(msg)}
+          />
+        </div>
+      </main>
+
+      {/* Mobile bottom bar (slim <= 62px height, never blocks main view) */}
       <nav
         aria-label="Mobile navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-14 mn-glass border-t border-[var(--border)] grid grid-cols-5 items-center px-1"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[var(--cloth-surface)] border-t border-dashed border-[var(--stitch)] grid grid-cols-6"
       >
-        {mobileTabs.map((item) => {
-          const Icon = item.icon;
-          const active = activeTab === item.key;
+        {NAV_ITEMS.map(({ id, label, Icon }) => {
+          const active = activeTab === id;
+          const shortLabel = id === 'loose_ends' ? 'Loose' : label;
           return (
             <button
-              key={item.key}
+              key={id}
               type="button"
-              onClick={() => setActiveTab(item.key)}
+              onClick={() => setActiveTab(id)}
               aria-current={active ? 'page' : undefined}
-              className={`flex flex-col items-center justify-center gap-0.5 h-full text-[10px] font-medium transition-colors ${
-                active ? 'text-[var(--violet)]' : 'text-[var(--text-muted)]'
+              className={`flex flex-col items-center justify-center py-2 px-1 text-[11px] leading-tight ${
+                active ? 'text-[var(--madder)] font-medium' : 'text-[var(--cloth-ink-soft)]'
               }`}
             >
-              <Icon className="h-[18px] w-[18px]" />
-              <span>{item.label}</span>
+              <Icon className="w-4 h-4 mb-0.5" />
+              <span className="truncate max-w-full">{shortLabel}</span>
             </button>
           );
         })}
       </nav>
 
-      {/* Mobile Secondary Drawer */}
-      {mobileMenuOpen && (
-        <div
-          className="lg:hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex"
-          role="dialog"
-          aria-modal="true"
-          aria-label="More navigation options"
-        >
-          <div className="w-72 max-w-[82vw] bg-[var(--surface)] border-r border-[var(--border)] h-full p-5 flex flex-col justify-between">
-            <div className="space-y-6">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2.5">
-                  <MemoryKnotLogo variant={vault.logoVariant} size={28} />
-                  <span className="font-display text-base font-semibold">Mnemora</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setMobileMenuOpen(false)}
-                  aria-label="Close navigation menu"
-                  className="h-9 w-9 rounded-xl border border-[var(--border)] flex items-center justify-center"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              <div className="space-y-1">
-                {navItems.map((item) => {
-                  const Icon = item.icon;
-                  const active = activeTab === item.key;
-                  return (
-                    <button
-                      key={item.key}
-                      type="button"
-                      onClick={() => {
-                        setActiveTab(item.key);
-                        setMobileMenuOpen(false);
-                      }}
-                      className={`w-full flex items-center justify-between rounded-xl px-3.5 py-2.5 text-sm font-medium ${
-                        active ? 'bg-[var(--violet-soft)] text-[var(--violet)]' : 'text-[var(--text-secondary)]'
-                      }`}
-                    >
-                      <span className="flex items-center gap-3">
-                        <Icon className="h-4 w-4" />
-                        <span>{item.label}</span>
-                      </span>
-                      {item.badge !== undefined && (
-                        <span className="font-mono tabular-nums text-xs text-[var(--gold)]">
-                          {item.badge}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="space-y-2 pt-4 border-t border-[var(--border)]">
-              <button
-                type="button"
-                onClick={handleToggleCapture}
-                className="w-full rounded-xl border border-[var(--border)] px-3.5 py-2.5 text-xs font-medium text-left"
-              >
-                {vault.capturing ? 'Pause capture' : 'Resume capture'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsDark((d) => !d)}
-                className="w-full rounded-xl border border-[var(--border)] px-3.5 py-2.5 text-xs font-medium text-left"
-              >
-                Switch to {isDark ? 'light' : 'dark'} theme
-              </button>
-            </div>
-          </div>
-          <button
-            type="button"
-            className="flex-1"
-            aria-label="Dismiss menu backdrop"
-            onClick={() => setMobileMenuOpen(false)}
-          />
-        </div>
-      )}
-
-      {/* Modals */}
-      {!vault.onboardingComplete && (
-        <OnboardingModal
-          permissions={vault.permissions}
-          logoVariant={vault.logoVariant}
-          onTogglePermission={(key) =>
-            setVault((prev) => ({
-              ...prev,
-              permissions: { ...prev.permissions, [key]: !prev.permissions[key] },
-            }))
-          }
-          onComplete={() => setVault((prev) => ({ ...prev, onboardingComplete: true }))}
-        />
-      )}
-
-      {saveModalOpen && (
-        <SaveMemoryModal
+      {showAddModal && (
+        <AddMemoryModal
           existingImages={vault.images}
-          onClose={() => setSaveModalOpen(false)}
-          onSave={handleSaveMemory}
+          correctionRules={vault.correctionRules}
+          onClose={() => setShowAddModal(false)}
+          onSave={handleSaveNewMemory}
         />
       )}
 
       {selectedEvent && (
-        <MemoryDetailModal
+        <LoomDetailModal
           event={selectedEvent}
+          image={selectedImage}
           allEvents={vault.events}
-          images={vault.images}
           onClose={() => setSelectedEventId(null)}
-          onFocusGraph={(id) => {
-            setGraphCenterId(id);
-            setActiveTab('graph');
-          }}
-          onDeleteEvent={handleDeleteEvent}
-          onCorrectEvent={handleCorrectEvent}
+          onToggleHeirloom={handleToggleHeirloom}
+          onToggleLooseEnd={handleToggleLooseEnd}
+          onApplyCorrection={handleApplyCorrection}
+          onDelete={handleDeleteEvent}
         />
       )}
     </div>

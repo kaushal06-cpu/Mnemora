@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Remembrance String: one uneven madder-red thread tied in a finger knot forming a subtle lowercase m with one loose end. No gradients, sparks, or dots. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Left entry thread and first arch of lowercase m -->
+    <path
+        android:pathData="M24,72 C24,52 29,34 39,35 C47,36 48,58 49,68"
+        android:strokeColor="#A3342B"
+        android:strokeWidth="6.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000" />
+    <!-- Over-and-under knock-out gap on raw silk ground for clear crossing -->
+    <path
+        android:pathData="M43,53 C49,47 58,47 64,53"
+        android:strokeColor="#E4E7E4"
+        android:strokeWidth="10.5"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <!-- Middle dip and second arch forming the knot loop + loose end -->
+    <path
+        android:pathData="M49,68 C50,51 56,33 65,34 C74,35 76,51 74,64 C72,73 82,78 88,73"
+        android:strokeColor="#A3342B"
+        android:strokeWidth="6.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000" />
+    <!-- Cross-tie loop around the finger-knot center -->
+    <path
+        android:pathData="M25,62 C34,47 70,45 77,58"
+        android:strokeColor="#A3342B"
+        android:strokeWidth="5.4"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+</vector>

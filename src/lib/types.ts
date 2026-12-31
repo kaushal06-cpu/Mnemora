@@ -38,18 +38,20 @@ export type AppName =
   | 'Notes'
   | 'Other';
 
+export type DyeColor = 'madder' | 'weld' | 'woad' | 'verdigris';
+
 export interface LayerProvenance {
   layer: string;
   label: string;
-  confidence: number; // 0..1
+  confidence: number;
   modelVersion: string;
 }
 
 export interface MemoryEvent {
   id: string;
-  startTime: string; // ISO string
-  endTime: string; // ISO string
-  timezone: string; // e.g. 'America/Los_Angeles'
+  startTime: string;
+  endTime: string;
+  timezone: string;
   app: AppName;
   screenTitle: string;
   folder?: string;
@@ -57,15 +59,15 @@ export interface MemoryEvent {
   urlOrDeepLink?: string;
   filePath?: string;
   visibleText: string;
-  thumbnail?: string; // URL path, data URL, or empty for procedural card
+  thumbnail?: string;
   visualKind?: 'image' | 'search' | 'document' | 'receipt' | 'code' | 'chart' | 'chat';
   visualMeta?: Record<string, string>;
   captureMethod: CaptureMethod;
-  confidence: number; // 0..1 overall confidence
+  confidence: number;
   imageId?: string;
   sessionId: string;
   contentType: ContentType;
-  categoryPath: string[]; // e.g. ['Nature', 'Botany', 'Fern']
+  categoryPath: string[];
   tags: string[];
   caption: string;
   mood?: string;
@@ -82,23 +84,22 @@ export interface MemoryEvent {
     progressLabel: string;
   };
   searchQuery?: string;
-  linkedFromEventId?: string; // e.g. searched then opened
-  isSample?: boolean;
-  isCurrent?: boolean;
-  isPrevious?: boolean;
+  linkedFromEventId?: string;
+  sourceOrigin?: 'live' | 'imported' | 'shared';
+  isHeirloom?: boolean;
   hasPromptInjectionSample?: boolean;
 }
 
 export interface UniqueImage {
   id: string;
   sha256: string;
-  dhash: string; // 16 hex chars (64-bit)
+  dhash: string;
   width: number;
   height: number;
   mimeType: string;
   thumbnail: string;
   dominantColors: string[];
-  sightingIds: string[]; // ordered chronologically
+  sightingIds: string[];
   fileName?: string;
   sizeBytes: number;
 }
@@ -109,7 +110,7 @@ export interface FaceGroup {
   confirmed: boolean;
   unsure: boolean;
   eventIds: string[];
-  similarityMargin: number; // min gap to next closest cluster
+  similarityMargin: number;
   modelVersion: string;
 }
 
@@ -151,18 +152,9 @@ export interface ExclusionRule {
   enabled: boolean;
 }
 
-export interface Session {
-  id: string;
-  startTime: string;
-  endTime: string;
-  primaryApp: AppName;
-  title: string;
-  eventIds: string[];
-}
-
 export type RetentionPolicy = 30 | 90 | 365 | 'never';
 
-export type LogoVariant = 'ribbon' | 'folded' | 'aperture';
+export type LogoStudy = 'finger_knot' | 'double_loop' | 'loose_tie';
 
 export type GraphNodeType =
   | 'image'
@@ -232,15 +224,16 @@ export interface StructuredQuery {
 }
 
 export interface AskResult {
+  id: string;
+  createdAt: string;
   query: StructuredQuery;
   answer: string;
-  mode: 'local' | 'cloud_synthesis';
+  mode: 'local';
   totalMatches: number;
   events: MemoryEvent[];
   sightingTrail?: { event: MemoryEvent; order: number; isFirstSeen: boolean }[];
   gaps: CaptureGap[];
   hasNoRecords: boolean;
-  error?: string;
 }
 
 export interface VaultState {
@@ -251,19 +244,40 @@ export interface VaultState {
   correctionRules: CorrectionRule[];
   captureGaps: CaptureGap[];
   exclusions: ExclusionRule[];
-  capturing: boolean;
-  lastPausedAt?: string;
+  askHistory: AskResult[];
+  askDraft: string;
   retentionDays: RetentionPolicy;
-  storageLimitMb: number;
-  appLockEnabled: boolean;
-  cloudSynthesisEnabled: boolean;
-  onboardingComplete: boolean;
-  logoVariant: LogoVariant;
-  permissions: {
-    usageAccess: boolean;
-    screenReading: boolean;
-    mediaIndex: boolean;
-    notifications: boolean;
-  };
-  sampleDataActive: boolean;
+  logoStudy: LogoStudy;
+}
+
+export function dyeForApp(app: AppName): DyeColor {
+  switch (app) {
+    case 'Gallery':
+    case 'Google Photos':
+    case 'Pinterest':
+      return 'madder';
+    case 'Chrome':
+    case 'Google':
+    case 'Reddit':
+      return 'woad';
+    case 'Telegram':
+    case 'WhatsApp':
+    case 'Notes':
+      return 'verdigris';
+    default:
+      return 'weld';
+  }
+}
+
+export function patternLabelForDye(dye: DyeColor): string {
+  switch (dye) {
+    case 'madder':
+      return 'diagonal weave';
+    case 'weld':
+      return 'vertical dash';
+    case 'woad':
+      return 'cross-hatch';
+    case 'verdigris':
+      return 'horizontal stitch';
+  }
 }

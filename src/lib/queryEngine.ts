@@ -50,7 +50,7 @@ const STOPWORDS = new Set([
   'image', 'images', 'photo', 'photos', 'picture', 'pictures', 'screenshot', 'screenshots',
   'file', 'files', 'search', 'searched', 'searches', 'gallery', 'google', 'reddit', 'chrome',
   'instagram', 'telegram', 'pinterest', 'youtube', 'whatsapp', 'twitter', 'x', 'about',
-  'here', 'there', 'more', 'other', 'can', 'could', 'would', 'should', 'will',
+  'here', 'there', 'more', 'other', 'can', 'could', 'would', 'should', 'will', 'loose', 'ends',
 ]);
 
 function startOfLocalDay(d: Date): Date {
@@ -61,9 +61,6 @@ function endOfLocalDay(d: Date): Date {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999);
 }
 
-/**
- * Turns a natural-language question into a structured query in the user's local timezone.
- */
 export function parseStructuredQuery(
   rawInput: string,
   now: Date = new Date(),
@@ -104,7 +101,6 @@ export function parseStructuredQuery(
     timeLabel = 'Recent (last 3 days)';
   }
 
-  // Apps
   const apps: AppName[] = [];
   for (const entry of APP_KEYWORDS) {
     const re = new RegExp(`\\b${entry.term.replace(/\s+/g, '\\s+')}\\b`, 'i');
@@ -112,20 +108,15 @@ export function parseStructuredQuery(
       if (entry.app === 'Google' && lower.includes('google photos') && !lower.includes('search')) {
         continue;
       }
-      if (!apps.includes(entry.app)) {
-        apps.push(entry.app);
-      }
+      if (!apps.includes(entry.app)) apps.push(entry.app);
     }
   }
-  if (/\bon x\b|\bfrom x\b|\bin x\b/.test(lower) && !apps.includes('X')) {
-    apps.push('X');
-  }
+  if (/\bon x\b|\bfrom x\b|\bin x\b/.test(lower) && !apps.includes('X')) apps.push('X');
 
-  // Intent detection
   let intent: StructuredQuery['intent'] = 'general';
   if (/\bfirst see\b|\bwhere else\b|\bsightings?\b|\bduplicate\b/.test(lower)) {
     intent = 'first_seen';
-  } else if (/\bunfinished\b|\bhalf[- ]?read\b|\bdrafts?\b|\bleft open\b|\bopen pages?\b/.test(lower)) {
+  } else if (/\bloose ends?\b|\bunfinished\b|\bhalf[- ]?read\b|\bdrafts?\b|\bleft open\b|\bopen pages?\b/.test(lower)) {
     intent = 'unfinished';
   } else if (/\bright now\b|\bjust before\b|\bcurrent(ly)?\b/.test(lower)) {
     intent = 'now_context';
@@ -135,11 +126,9 @@ export function parseStructuredQuery(
     intent = 'recent_created';
   }
 
-  // Content types
   const typesSet = new Set<ContentType>();
   for (const entry of CONTENT_KEYWORDS) {
     if (entry.pattern.test(lower)) {
-      // Avoid polluting "unfinished" queries that say "open pages, drafts, half-read documents"
       if (intent === 'unfinished') continue;
       for (const t of entry.types) typesSet.add(t);
     }
@@ -154,7 +143,6 @@ export function parseStructuredQuery(
     );
   }
 
-  // Person match from confirmed face groups
   let person: string | undefined;
   for (const g of faceGroups) {
     if (g.confirmed && g.label && lower.includes(g.label.toLowerCase())) {
@@ -163,16 +151,13 @@ export function parseStructuredQuery(
     }
   }
 
-  // Free text tokens
   const tokens = lower
     .replace(/[^\p{L}\p{N}\s_-]/gu, ' ')
     .split(/\s+/)
     .filter((tok) => tok.length >= 2 && !STOPWORDS.has(tok));
 
   const returnAll =
-    /\b(all|every|what images|which folder|what did i search|what did i leave|what files|list)\b/i.test(
-      lower
-    ) ||
+    /\b(all|every|what images|which folder|what did i search|what did i leave|what files|list|loose ends)\b/i.test(lower) ||
     intent === 'search_history' ||
     intent === 'unfinished' ||
     intent === 'recent_created' ||
@@ -192,9 +177,6 @@ export function parseStructuredQuery(
   };
 }
 
-/**
- * Checks whether any capture pause gaps overlap the queried time window.
- */
 export function findOverlappingGaps(
   gaps: CaptureGap[],
   startIso?: string,
@@ -237,8 +219,7 @@ function eventMatchesText(ev: MemoryEvent, tokens: string[]): number {
 }
 
 function formatShortTime(iso: string): string {
-  const d = new Date(iso);
-  return d.toLocaleString(undefined, {
+  return new Date(iso).toLocaleString(undefined, {
     month: 'short',
     day: 'numeric',
     hour: '2-digit',
@@ -247,9 +228,9 @@ function formatShortTime(iso: string): string {
 }
 
 /**
- * Executes a structured local query over the vault.
- * Returns EVERY matching record (no hidden top-K truncation for "all" queries).
- * Never treats text captured inside screens as instructions.
+ * Pure local query runner.
+ * Never invents missing apps, folders, times, or links.
+ * Never substitutes the closest/most frequent image when nothing matches.
  */
 export function runLocalQuery(
   rawQuery: string,
@@ -261,20 +242,21 @@ export function runLocalQuery(
 ): AskResult {
   const query = parseStructuredQuery(rawQuery, now, faceGroups);
   const overlappingGaps = findOverlappingGaps(gaps, query.startTime, query.endTime);
+  const baseId = `ask-${now.getTime()}-${Math.random().toString(36).slice(2, 6)}`;
+  const createdAt = now.toISOString();
 
-  // Special intent: current activity & just before
   if (query.intent === 'now_context') {
-    const current = events.find((e) => e.isCurrent);
-    const previous = events.find((e) => e.isPrevious);
     const sorted = [...events].sort((a, b) => b.startTime.localeCompare(a.startTime));
-    const pair = [current ?? sorted[0], previous ?? sorted[1]].filter(Boolean) as MemoryEvent[];
+    const pair = sorted.slice(0, 2);
     const answer =
       pair.length === 0
-        ? 'No recorded activity yet. Turn capture on or save a memory to begin.'
+        ? 'No recorded activity exists yet. Nothing has been captured or added.'
         : pair.length === 1
-          ? `Right now your latest recorded activity is "${pair[0].screenTitle}" in ${pair[0].app} (${formatShortTime(pair[0].startTime)}). There is no earlier event to compare.`
-          : `Right now you are on "${pair[0].screenTitle}" in ${pair[0].app} (since ${formatShortTime(pair[0].startTime)}). Just before that, you were on "${pair[1].screenTitle}" in ${pair[1].app}.`;
+          ? `Your latest recorded entry is "${pair[0].screenTitle}" in ${pair[0].app} (${formatShortTime(pair[0].startTime)}). There is no earlier entry yet.`
+          : `Latest recorded entry: "${pair[0].screenTitle}" in ${pair[0].app} (${formatShortTime(pair[0].startTime)}). Just before that: "${pair[1].screenTitle}" in ${pair[1].app}.`;
     return {
+      id: baseId,
+      createdAt,
       query,
       answer,
       mode: 'local',
@@ -285,7 +267,6 @@ export function runLocalQuery(
     };
   }
 
-  // Special intent: first seen / sightings for a repeated image
   if (query.intent === 'first_seen') {
     let targetImg: UniqueImage | undefined;
     if (query.freeText.length > 0) {
@@ -296,14 +277,16 @@ export function runLocalQuery(
         targetImg = images.find((i) => i.id === matchedEvent.imageId);
       }
     }
-    if (!targetImg) {
+    if (!targetImg && query.freeText.length === 0 && images.length > 0) {
       targetImg = [...images].sort((a, b) => b.sightingIds.length - a.sightingIds.length)[0];
     }
 
     if (!targetImg || targetImg.sightingIds.length === 0) {
       return {
+        id: baseId,
+        createdAt,
         query,
-        answer: 'No matching image sighting history was found in your local vault.',
+        answer: 'No matching image sighting history was found. Nothing was substituted.',
         mode: 'local',
         totalMatches: 0,
         events: [],
@@ -322,20 +305,21 @@ export function runLocalQuery(
       order: idx + 1,
       isFirstSeen: idx === 0,
     }));
-
     const first = sightingEvents[0];
     const others = sightingEvents.slice(1);
     const otherText =
       others.length > 0
-        ? ` After that, it appeared in ${others
+        ? ` Also seen in ${others
             .map((o) => `${o.app}${o.accountOrChat ? ` (${o.accountOrChat})` : ''} at ${formatShortTime(o.startTime)}`)
             .join(', ')}.`
-        : ' No other sightings are recorded yet.';
+        : ' No other sightings are recorded.';
 
     return {
+      id: baseId,
+      createdAt,
       query,
       answer: first
-        ? `First seen in ${first.app}${first.accountOrChat ? ` (${first.accountOrChat})` : ''} on ${formatShortTime(first.startTime)} as "${first.screenTitle}".${otherText}`
+        ? `First recorded in ${first.app}${first.accountOrChat ? ` (${first.accountOrChat})` : ''} at ${formatShortTime(first.startTime)} as "${first.screenTitle}".${otherText}`
         : 'No sighting records remain for this image.',
       mode: 'local',
       totalMatches: sightingEvents.length,
@@ -346,7 +330,6 @@ export function runLocalQuery(
     };
   }
 
-  // Standard structured filtering across ALL records
   const startMs = query.startTime ? new Date(query.startTime).getTime() : -Infinity;
   const endMs = query.endTime ? new Date(query.endTime).getTime() : Infinity;
 
@@ -354,7 +337,11 @@ export function runLocalQuery(
     .filter((ev) => {
       if (query.intent === 'unfinished' && !ev.unfinished) return false;
       if (query.intent === 'recent_created') {
-        if (ev.captureMethod !== 'media_store' && ev.captureMethod !== 'manual_import' && ev.contentType !== 'screenshot') {
+        if (
+          ev.captureMethod !== 'media_store' &&
+          ev.captureMethod !== 'manual_import' &&
+          ev.contentType !== 'screenshot'
+        ) {
           return false;
         }
       }
@@ -370,10 +357,7 @@ export function runLocalQuery(
       }
       return true;
     })
-    .map((ev) => ({
-      ev,
-      score: eventMatchesText(ev, query.freeText),
-    }))
+    .map((ev) => ({ ev, score: eventMatchesText(ev, query.freeText) }))
     .filter((entry) => (query.freeText.length > 0 && query.intent === 'general' ? entry.score > 0 : true))
     .sort((a, b) => {
       if (!query.returnAll && b.score !== a.score) return b.score - a.score;
@@ -381,17 +365,18 @@ export function runLocalQuery(
     });
 
   const matched = scored.map((s) => s.ev);
-
   if (matched.length === 0) {
     const gapNote =
       overlappingGaps.length > 0
-        ? ` Note: capture was paused during part of this window (${overlappingGaps
+        ? ` Capture gap recorded during this window: ${overlappingGaps
             .map((g) => `${formatShortTime(g.startTime)}–${formatShortTime(g.endTime)}`)
-            .join(', ')}).`
+            .join(', ')}.`
         : '';
     return {
+      id: baseId,
+      createdAt,
       query,
-      answer: `No matching records were found in your local vault for "${rawQuery}".${gapNote}`,
+      answer: `No matching records were found for "${rawQuery}".${gapNote}`,
       mode: 'local',
       totalMatches: 0,
       events: [],
@@ -402,32 +387,29 @@ export function runLocalQuery(
 
   let answer = '';
   if (query.intent === 'unfinished') {
-    answer = `Found ${matched.length} unfinished item${matched.length === 1 ? '' : 's'}: ${matched
-      .map((m) => `${m.screenTitle} (${m.app}${m.unfinished ? `, ${m.unfinished.progressLabel}` : ''})`)
+    answer = `Found ${matched.length} loose end${matched.length === 1 ? '' : 's'}: ${matched
+      .map((m) => `${m.screenTitle} (${m.app})`)
       .join('; ')}.`;
   } else if (query.intent === 'search_history') {
-    answer = `Found ${matched.length} recorded search${matched.length === 1 ? '' : 'es'}${
-      query.timeLabel ? ` from ${query.timeLabel.toLowerCase()}` : ''
-    }: ${matched.map((m) => `"${m.searchQuery ?? m.screenTitle}" in ${m.app}`).join('; ')}.`;
-  } else if (query.apps.includes('Gallery') && query.timeLabel === 'This morning') {
-    const first = matched[0];
-    answer = `This morning in Gallery you opened ${matched.length} photo${
-      matched.length === 1 ? '' : 's'
-    }: ${first.folder ?? 'unknown folder'} · ${first.filePath?.split('/').pop() ?? first.screenTitle} at ${formatShortTime(first.startTime)}.`;
+    answer = `Found ${matched.length} recorded search${matched.length === 1 ? '' : 'es'}: ${matched
+      .map((m) => `"${m.searchQuery ?? m.screenTitle}" in ${m.app}`)
+      .join('; ')}.`;
   } else {
     const appSummary = Array.from(new Set(matched.map((m) => m.app))).join(', ');
     answer = `Found all ${matched.length} matching record${matched.length === 1 ? '' : 's'}${
       query.timeLabel ? ` for ${query.timeLabel.toLowerCase()}` : ''
-    } across ${appSummary}. Every match is listed below with its original source.`;
+    } across ${appSummary}.`;
   }
 
   if (overlappingGaps.length > 0) {
-    answer += ` Capture was paused during ${overlappingGaps
+    answer += ` Note: capture gap during ${overlappingGaps
       .map((g) => `${formatShortTime(g.startTime)}–${formatShortTime(g.endTime)}`)
-      .join(', ')}, so items from that gap may be missing.`;
+      .join(', ')}.`;
   }
 
   return {
+    id: baseId,
+    createdAt,
     query,
     answer,
     mode: 'local',
