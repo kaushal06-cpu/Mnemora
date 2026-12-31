@@ -1,52 +1,104 @@
 package app.mnemora.ui
 
+import android.Manifest
 import android.content.Context
-import android.content.Intent
-import android.os.PowerManager
-import android.provider.Settings
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import app.mnemora.capture.CaptureKeepAliveService
+import app.mnemora.capture.PermissionHelpers
+import app.mnemora.capture.PermissionSnapshot
+import app.mnemora.capture.UsageAndMediaImporter
+import app.mnemora.data.AppSwitchStore
+import app.mnemora.domain.AppSwitchFormatter
+import app.mnemora.domain.AppSwitchRecord
+import app.mnemora.domain.CaptureGapRecord
+import app.mnemora.domain.CaptureHealthState
+import app.mnemora.domain.DayBookBuilder
+import app.mnemora.domain.DayBookPage
+import app.mnemora.domain.Phase5Insights
+import app.mnemora.domain.ScreenItemRecord
 import kotlinx.coroutines.flow.StateFlow
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
 
 enum class LoomTab(val label: String) {
     TODAY("Today"),
     ASK("Ask"),
-    PHOTOS("Photos"),
-    THREADS("Threads"),
+    SEEN("Seen"),
+    FLOW("Flow"),
     LOOSE_ENDS("Loose ends"),
     SETTINGS("Settings"),
 }
 
-/**
- * State persisted via SavedStateHandle so rotating, changing tabs, or process death
- * never drops typed questions, active tab, or filters.
- */
 class MnemoraViewModel(private val savedState: SavedStateHandle) : ViewModel() {
     val activeTab: StateFlow<String> = savedState.getStateFlow("active_tab", LoomTab.TODAY.name)
+    val selectedDateIso: StateFlow<String> = savedState.getStateFlow(
+        "selected_date_iso",
+        LocalDate.now().toString(),
+    )
     val askDraft: StateFlow<String> = savedState.getStateFlow("ask_draft", "")
 
     fun selectTab(tab: LoomTab) {
         savedState["active_tab"] = tab.name
+    }
+
+    fun selectDate(date: LocalDate) {
+        savedState["selected_date_iso"] = date.toString()
     }
 
     fun updateAskDraft(text: String) {
@@ -57,76 +109,1071 @@ class MnemoraViewModel(private val savedState: SavedStateHandle) : ViewModel() {
 @Composable
 fun MnemoraApp(vm: MnemoraViewModel = viewModel()) {
     val context = LocalContext.current
-    val tabName by vm.activeTab.collectAsStateCompat()
-    val askDraft by vm.askDraft.collectAsStateCompat()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val store = remember(context) { AppSwitchStore.get(context) }
+
+    val tabName by vm.activeTab.collectAsState()
+    val selectedDateIso by vm.selectedDateIso.collectAsState()
+    val askDraft by vm.askDraft.collectAsState()
     val currentTab = runCatching { LoomTab.valueOf(tabName) }.getOrDefault(LoomTab.TODAY)
+    val selectedDate = runCatching { LocalDate.parse(selectedDateIso) }.getOrDefault(LocalDate.now())
+
+    val switches by store.switches.collectAsState()
+    val screenItems by store.screenItems.collectAsState()
+    val gaps by store.gaps.collectAsState()
+    val askHistory by store.askHistory.collectAsState()
+    val imageAnalyses by store.imageAnalyses.collectAsState()
+    val health by store.health.collectAsState()
+
+    val dayPage = remember(selectedDate, switches, gaps) {
+        DayBookBuilder.build(
+            date = selectedDate,
+            allRecords = switches,
+            allGaps = gaps,
+            zoneId = ZoneId.systemDefault(),
+        )
+    }
+
+    var permissions by remember { mutableStateOf(PermissionHelpers.checkAll(context)) }
+    var selectedSession by remember { mutableStateOf<AppSwitchRecord?>(null) }
+
+    val notificationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ ->
+        permissions = PermissionHelpers.checkAll(context)
+        CaptureKeepAliveService.ensureRunning(context)
+    }
+
+    val mediaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { _ ->
+        permissions = PermissionHelpers.checkAll(context)
+        UsageAndMediaImporter(context).syncRecentCreatedMediaFiles(store, lookbackHours = 24)
+    }
+
+    fun refreshState() {
+        permissions = PermissionHelpers.checkAll(context)
+        val importer = UsageAndMediaImporter(context)
+        importer.syncRecentUsageSwitches(store, hoursBack = 24)
+        importer.syncRecentCreatedMediaFiles(store, lookbackHours = 24)
+        CaptureKeepAliveService.ensureRunning(context)
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refreshState()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    selectedSession?.let { record ->
+        val endBound = record.endTimeMs ?: Long.MAX_VALUE
+        val matchedItems = screenItems
+            .filter { it.packageName == record.packageName && it.startTimeMs in record.startTimeMs..endBound }
+            .sortedBy { it.startTimeMs }
+        val ledHere = Phase5Insights.whatLedMeHere(record.startTimeMs, switches)
+        SessionDetailDialog(
+            record = record,
+            sessionItems = matchedItems,
+            ledHereChain = ledHere,
+            store = store,
+            onDismiss = { selectedSession = null },
+        )
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
             NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                listOf(LoomTab.TODAY, LoomTab.ASK, LoomTab.PHOTOS, LoomTab.THREADS, LoomTab.SETTINGS).forEach { tab ->
+                LoomTab.entries.forEach { tab ->
+                    val selected = currentTab == tab
+                    val tint = if (selected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
+                    }
                     NavigationBarItem(
-                        selected = currentTab == tab,
+                        selected = selected,
                         onClick = { vm.selectTab(tab) },
-                        icon = { Text(tab.label.take(1)) },
-                        label = { Text(tab.label) },
+                        icon = { LoomTabIcon(tab = tab, tint = tint) },
+                        label = {
+                            Text(
+                                text = tab.label,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        },
                     )
                 }
             }
-        }
+        },
     ) { padding ->
         Surface(
-            modifier = Modifier.fillMaxSize().padding(padding).padding(20.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
             color = MaterialTheme.colorScheme.background,
         ) {
             when (currentTab) {
-                LoomTab.TODAY -> EmptyFirstRunScreen(context)
-                LoomTab.ASK -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Ask", style = MaterialTheme.typography.headlineMedium)
-                    OutlinedTextField(
-                        value = askDraft,
-                        onValueChange = vm::updateAskDraft,
-                        label = { Text("Ask about what really happened on your phone") },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Text(
-                        "No records stored yet. Questions only search real events recorded after permissions are granted.",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-                else -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(currentTab.label, style = MaterialTheme.typography.headlineMedium)
-                    Text("Empty — no demo or sample data is ever loaded.")
-                }
+                LoomTab.TODAY -> Phase1DayBookScreen(
+                    context = context,
+                    store = store,
+                    selectedDate = selectedDate,
+                    dayPage = dayPage,
+                    allScreenItems = screenItems,
+                    health = health,
+                    permissions = permissions,
+                    onSelectDate = vm::selectDate,
+                    onOpenSession = { selectedSession = it },
+                    onRefresh = ::refreshState,
+                    onTogglePause = {
+                        CaptureKeepAliveService.setPaused(context, !health.isPaused)
+                    },
+                    onRequestNotifications = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            PermissionHelpers.openNotificationSettings(context)
+                        }
+                    },
+                    onRequestMedia = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            mediaLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.READ_MEDIA_IMAGES,
+                                    Manifest.permission.READ_MEDIA_VIDEO,
+                                )
+                            )
+                        } else {
+                            mediaLauncher.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE))
+                        }
+                    },
+                )
+
+                LoomTab.FLOW -> FlowGraphScreen(
+                    selectedDate = selectedDate,
+                    dayPage = dayPage,
+                    onSelectDate = vm::selectDate,
+                    onOpenSession = { selectedSession = it },
+                )
+
+                LoomTab.SETTINGS -> Phase1SettingsScreen(
+                    context = context,
+                    store = store,
+                    health = health,
+                    permissions = permissions,
+                    onRefresh = ::refreshState,
+                    onTogglePause = {
+                        CaptureKeepAliveService.setPaused(context, !health.isPaused)
+                    },
+                    onRequestNotifications = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            PermissionHelpers.openNotificationSettings(context)
+                        }
+                    },
+                    onRequestMedia = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            mediaLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.READ_MEDIA_IMAGES,
+                                    Manifest.permission.READ_MEDIA_VIDEO,
+                                )
+                            )
+                        } else {
+                            mediaLauncher.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE))
+                        }
+                    },
+                )
+
+                LoomTab.ASK -> AskScreen(
+                    store = store,
+                    draft = askDraft,
+                    onDraftChange = vm::updateAskDraft,
+                    switches = switches,
+                    items = screenItems,
+                    gaps = gaps,
+                    analyses = imageAnalyses,
+                    history = askHistory,
+                )
+
+                LoomTab.SEEN -> SeenScreen(
+                    store = store,
+                    items = screenItems,
+                )
+
+                LoomTab.LOOSE_ENDS -> LooseEndsAndInsightsScreen(
+                    store = store,
+                    selectedDate = selectedDate,
+                    switches = switches,
+                    items = screenItems,
+                    askHistory = askHistory,
+                    analyses = imageAnalyses,
+                )
             }
         }
     }
 }
 
 @Composable
-private fun EmptyFirstRunScreen(context: Context) {
-    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-    val batteryExempt = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+private fun Phase1DayBookScreen(
+    context: Context,
+    store: AppSwitchStore,
+    selectedDate: LocalDate,
+    dayPage: DayBookPage,
+    allScreenItems: List<ScreenItemRecord>,
+    health: CaptureHealthState,
+    permissions: PermissionSnapshot,
+    onSelectDate: (LocalDate) -> Unit,
+    onOpenSession: (AppSwitchRecord) -> Unit,
+    onRefresh: () -> Unit,
+    onTogglePause: () -> Unit,
+    onRequestNotifications: () -> Unit,
+    onRequestMedia: () -> Unit,
+) {
+    val sessionsOrdered = remember(dayPage.sessions) { dayPage.sessions.asReversed() }
+    val dayItems = remember(selectedDate, allScreenItems) {
+        val zoneId = ZoneId.systemDefault()
+        val startMs = selectedDate.atStartOfDay(zoneId).toInstant().toEpochMilli()
+        val endMs = selectedDate.atTime(LocalTime.MAX).atZone(zoneId).toInstant().toEpochMilli()
+        allScreenItems.filter { it.startTimeMs in startMs..endMs }
+    }
 
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text("Today's cloth is empty", style = MaterialTheme.typography.headlineMedium)
-        Text(
-            "Mnemora holds no sample data. Turn on the Android permissions below to start weaving real activity on your phone.",
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        Button(onClick = { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }) {
-            Text("Open Usage access settings")
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FingerKnotLogo(size = 28.dp)
+                    Text(
+                        text = "Day Book",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                }
+                DayDateSelectorBar(
+                    selectedDate = selectedDate,
+                    onSelectDate = onSelectDate,
+                )
+            }
         }
-        Button(onClick = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
-            Text("Open Accessibility settings")
+
+        item {
+            HealthCard(
+                health = health,
+                permissions = permissions,
+                onRefresh = onRefresh,
+                onTogglePause = onTogglePause,
+            )
         }
-        Button(onClick = { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }) {
-            Text(if (batteryExempt) "Battery exemption active" else "Disable battery limits")
+
+        if (!permissions.usageAccessGranted ||
+            !permissions.accessibilityEnabled ||
+            !permissions.notificationsGranted ||
+            !permissions.batteryOptimizationExempt ||
+            !permissions.notificationListenerEnabled ||
+            !permissions.mediaReadGranted
+        ) {
+            item {
+                PermissionGuideCard(
+                    context = context,
+                    permissions = permissions,
+                    onRequestNotifications = onRequestNotifications,
+                    onRequestMedia = onRequestMedia,
+                )
+            }
+        }
+
+        if (dayItems.size >= 2 || dayPage.sessions.size >= 2) {
+            item {
+                RewindSliderCard(
+                    dayItems = dayItems,
+                    daySessions = dayPage.sessions,
+                    store = store,
+                )
+            }
+        }
+
+        if (dayPage.appTotals.isNotEmpty()) {
+            item {
+                AppTotalsCard(appTotals = dayPage.appTotals)
+            }
+        }
+
+        if (dayPage.gaps.isNotEmpty()) {
+            item {
+                Text(
+                    text = "Recorded gaps (${dayPage.gaps.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+            }
+            items(dayPage.gaps.take(8), key = { it.id }) { gap ->
+                GapRow(gap)
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Sessions (${dayPage.sessions.size})",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+                Text(
+                    text = "Newest first · tap for details",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f),
+                )
+            }
+        }
+
+        if (sessionsOrdered.isEmpty()) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            width = 1.dp,
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.25f),
+                            shape = RoundedCornerShape(8.dp),
+                        )
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "No app sessions recorded on this day",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        text = "No demo data is ever loaded. Switch through other apps after granting permissions, or pick another date above.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.8f),
+                    )
+                }
+            }
+        } else {
+            items(sessionsOrdered, key = { "${it.id}-${it.stepNumber}" }) { record ->
+                AppSwitchRow(record = record, onClick = { onOpenSession(record) })
+            }
         }
     }
 }
 
 @Composable
-private fun <T> StateFlow<T>.collectAsStateCompat(): androidx.compose.runtime.State<T> =
-    this.collectAsState()
+private fun HealthCard(
+    health: CaptureHealthState,
+    permissions: PermissionSnapshot,
+    onRefresh: () -> Unit,
+    onTogglePause: () -> Unit,
+) {
+    val statusColor = when {
+        health.lastError != null -> Madder
+        health.isPaused -> Weld
+        permissions.accessibilityEnabled || permissions.usageAccessGranted -> Verdigris
+        else -> Madder
+    }
+    val statusLabel = when {
+        health.isPaused -> "Paused"
+        health.accessibilityConnected -> "Recording live (Accessibility + UsageEvents)"
+        permissions.usageAccessGranted -> "Partial (UsageEvents active; Accessibility off)"
+        else -> "Waiting for permissions"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+            .border(1.dp, statusColor.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = statusLabel,
+            style = MaterialTheme.typography.titleMedium,
+            color = statusColor,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = if (health.databaseEncrypted) {
+                "Vault: SQLCipher encrypted (Android Keystore key) · ${health.totalSwitches} total switch(es)"
+            } else {
+                "Vault: encrypted database not yet open"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = if (health.databaseEncrypted) Verdigris else Madder,
+        )
+        if (health.lastAppLabel != null && health.lastSwitchMs != null) {
+            Text(
+                text = "Last captured: ${health.lastAppLabel} (${health.lastSourceOrigin ?: "unknown"})",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Text(
+                text = AppSwitchFormatter.formatFullTimestamp(health.lastSwitchMs),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
+            )
+        } else {
+            Text(
+                text = "Last captured: none yet",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
+            )
+        }
+        health.lastSyncMs?.let { syncMs ->
+            Text(
+                text = "Last UsageEvents sync: ${AppSwitchFormatter.formatClockTime(syncMs)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+            )
+        }
+        health.lastError?.let { err ->
+            Text(
+                text = err,
+                style = MaterialTheme.typography.bodySmall,
+                color = Madder,
+            )
+        }
+        Spacer(modifier = Modifier.height(2.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = onTogglePause,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (health.isPaused) Verdigris else Madder,
+                ),
+            ) {
+                Text(if (health.isPaused) "Resume" else "Pause")
+            }
+            OutlinedButton(onClick = onRefresh) {
+                Text("Sync UsageEvents")
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionGuideCard(
+    context: Context,
+    permissions: PermissionSnapshot,
+    onRequestNotifications: () -> Unit,
+    onRequestMedia: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+            .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = "Permissions setup",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+
+        PermissionStepRow(
+            title = "1. Usage access",
+            granted = permissions.usageAccessGranted,
+            detail = "Reads ordered app switch history via UsageStatsManager.queryEvents.",
+            actionLabel = "Open Usage access",
+            onClick = { PermissionHelpers.openUsageAccessSettings(context) },
+        )
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = "2. Allow restricted settings (Android 13+ sideloaded APK)",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = "If Accessibility is greyed out: tap below to open App info, tap the three-dot menu (⋮) in the top right, then tap \"Allow restricted settings\".",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
+            )
+            OutlinedButton(onClick = { PermissionHelpers.openAppDetailsForRestrictedSettings(context) }) {
+                Text("Open App info")
+            }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+
+        PermissionStepRow(
+            title = "3. Accessibility service",
+            granted = permissions.accessibilityEnabled,
+            detail = "Enable \"Mnemora Memory Capture\" to record app switches, screen items, and cropped pictures.",
+            actionLabel = "Open Accessibility",
+            onClick = { PermissionHelpers.openAccessibilitySettings(context) },
+        )
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+
+        PermissionStepRow(
+            title = "4. Persistent status notification",
+            granted = permissions.notificationsGranted,
+            detail = "Shows when recording is active with a one-tap Pause button.",
+            actionLabel = "Allow notifications",
+            onClick = onRequestNotifications,
+        )
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+
+        PermissionStepRow(
+            title = "5. Battery exemption",
+            granted = permissions.batteryOptimizationExempt,
+            detail = "Helps keep Mnemora running without the system stopping capture.",
+            actionLabel = "Open Battery settings",
+            onClick = { PermissionHelpers.openBatteryOptimizationSettings(context) },
+        )
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+
+        PermissionStepRow(
+            title = "6. Notification access (video metadata)",
+            granted = permissions.notificationListenerEnabled,
+            detail = "Reads active MediaSession title, channel, length, and position for YouTube and media apps.",
+            actionLabel = "Open Notification access",
+            onClick = { PermissionHelpers.openNotificationListenerSettings(context) },
+        )
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+
+        PermissionStepRow(
+            title = "7. Photos & videos access (MediaStore)",
+            granted = permissions.mediaReadGranted,
+            detail = "Matches Gallery / Google Photos items to real filenames & folders and tracks newly saved files.",
+            actionLabel = "Allow media access",
+            onClick = onRequestMedia,
+        )
+    }
+}
+
+@Composable
+private fun PermissionStepRow(
+    title: String,
+    granted: Boolean,
+    detail: String,
+    actionLabel: String,
+    onClick: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = if (granted) "Granted" else "Needed",
+                style = MaterialTheme.typography.labelMedium,
+                color = if (granted) Verdigris else Madder,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        Text(
+            text = detail,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
+        )
+        if (!granted) {
+            OutlinedButton(onClick = onClick) {
+                Text(actionLabel)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppSwitchRow(
+    record: AppSwitchRecord,
+    onClick: () -> Unit,
+) {
+    val dur = record.durationMs()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp))
+            .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f), RoundedCornerShape(6.dp))
+            .clickable { onClick() }
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "#${record.stepNumber}  ${record.appLabel}",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = dur?.let { AppSwitchFormatter.formatDuration(it) } ?: "Active",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = Woad,
+            )
+        }
+        Text(
+            text = "Start: ${AppSwitchFormatter.formatFullTimestamp(record.startTimeMs, record.timezoneId)}",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+            text = "Source: ${record.sourceOrigin} · ${record.packageName}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun GapRow(gap: CaptureGapRecord) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, Weld.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = "Gap: ${gap.reason.replace('_', ' ')}",
+            style = MaterialTheme.typography.labelMedium,
+            color = Weld,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = "${AppSwitchFormatter.formatFullTimestamp(gap.startTimeMs)} → ${AppSwitchFormatter.formatFullTimestamp(gap.endTimeMs)}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
+        )
+    }
+}
+
+@Composable
+private fun Phase1SettingsScreen(
+    context: Context,
+    store: AppSwitchStore,
+    health: CaptureHealthState,
+    permissions: PermissionSnapshot,
+    onRefresh: () -> Unit,
+    onTogglePause: () -> Unit,
+    onRequestNotifications: () -> Unit,
+    onRequestMedia: () -> Unit,
+) {
+    val externalBrowsers = remember(context) {
+        app.mnemora.browser.LinkInterceptorActivity.listExternalBrowsers(context)
+    }
+    var selectedBrowserPkg by remember { mutableStateOf(store.getPreferredBrowserPackage().orEmpty()) }
+    var apiKeyDraft by remember { mutableStateOf(store.getYouTubeApiKey().orEmpty()) }
+    var keySavedNote by remember { mutableStateOf<String?>(null) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Text(
+                text = "Settings",
+                style = MaterialTheme.typography.headlineMedium,
+            )
+        }
+        item {
+            HealthCard(
+                health = health,
+                permissions = permissions,
+                onRefresh = onRefresh,
+                onTogglePause = onTogglePause,
+            )
+        }
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+                    .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Browser & exact links (Phase 3)",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Internet is used only by the built-in browser and the optional YouTube link lookup below. Google blocks sign-in inside embedded browsers.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { app.mnemora.browser.MnemoraBrowserActivity.open(context, "https://duckduckgo.com") }
+                    ) {
+                        Text("Open Browser")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    android.content.Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS).apply {
+                                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                )
+                            }
+                        }
+                    ) {
+                        Text("Default browser")
+                    }
+                }
+                if (externalBrowsers.isNotEmpty()) {
+                    Text(
+                        text = "Forward tapped links to:",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                    externalBrowsers.take(6).forEach { browser ->
+                        val active = selectedBrowserPkg == browser.packageName
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    selectedBrowserPkg = browser.packageName
+                                    store.setPreferredBrowserPackage(browser.packageName)
+                                }
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(browser.label, style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                text = if (active) "Selected" else "Choose",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (active) Verdigris else Woad,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+                Text(
+                    text = "Optional YouTube Data API v3 key",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Stored encrypted inside SQLCipher. Sends only video title & channel when you tap Find YouTube link.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                )
+                androidx.compose.material3.OutlinedTextField(
+                    value = apiKeyDraft,
+                    onValueChange = { apiKeyDraft = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("YouTube API key (optional)") },
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(
+                        onClick = {
+                            store.setYouTubeApiKey(apiKeyDraft)
+                            keySavedNote = if (apiKeyDraft.isBlank()) "Cleared." else "Saved in encrypted vault."
+                        }
+                    ) {
+                        Text("Save key")
+                    }
+                    keySavedNote?.let {
+                        Text(it, style = MaterialTheme.typography.labelSmall, color = Verdigris)
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+                val faceEnabled = remember { mutableStateOf(store.isFaceGroupingEnabled()) }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Face grouping (opt-in, off by default)",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Safety rule prevents merging two different people. Neural face embedding model is not bundled yet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val next = !faceEnabled.value
+                            faceEnabled.value = next
+                            store.setFaceGroupingEnabled(next)
+                        }
+                    ) {
+                        Text(if (faceEnabled.value) "On" else "Off")
+                    }
+                }
+            }
+        }
+        item {
+            Phase5PrivacyControlsCard(context = context, store = store, onChanged = onRefresh)
+        }
+        item {
+            PermissionGuideCard(
+                context = context,
+                permissions = permissions,
+                onRequestNotifications = onRequestNotifications,
+                onRequestMedia = onRequestMedia,
+            )
+        }
+        item {
+            Text(
+                text = "Excluded automatically: banking, payment, wallet, UPI, password managers, and authenticator packages. Add private chat or custom apps above if you do not want them recorded.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.75f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun Phase5PrivacyControlsCard(
+    context: Context,
+    store: AppSwitchStore,
+    onChanged: () -> Unit,
+) {
+    var statusNote by remember { mutableStateOf<String?>(null) }
+    var excludedDraft by remember { mutableStateOf(store.getUserExcludedPackages().sorted().joinToString(", ")) }
+    var storageLimitDraft by remember { mutableStateOf(store.getStorageLimitMb().toString()) }
+    var autoDeleteDraft by remember { mutableStateOf(store.getAutoDeleteDays().toString()) }
+    var biometricEnabled by remember { mutableStateOf(store.isBiometricLockEnabled()) }
+    var usedMb by remember { mutableStateOf(store.estimateSnapshotStorageMb()) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+            .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = "Privacy, lock & retention",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = {
+                    store.pauseFor15Minutes()
+                    CaptureKeepAliveService.setPaused(context, true)
+                    statusNote = "Paused for 15 minutes (auto-resumes)."
+                    onChanged()
+                },
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("Pause 15 min", maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = {
+                    store.forgetLast15Minutes()
+                    usedMb = store.estimateSnapshotStorageMb()
+                    statusNote = "Deleted last 15 min of events & snapshots (gap logged)."
+                    onChanged()
+                },
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("Forget 15 min", maxLines = 1)
+            }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Biometric / PIN app lock", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Locks Mnemora on launch using fingerprint, face, or device PIN.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                )
+            }
+            OutlinedButton(
+                onClick = {
+                    val next = !biometricEnabled
+                    biometricEnabled = next
+                    store.setBiometricLockEnabled(next)
+                    statusNote = if (next) "App lock enabled." else "App lock disabled."
+                }
+            ) {
+                Text(if (biometricEnabled) "On" else "Off")
+            }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+
+        Text("Excluded apps (package names)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+        Text(
+            "Comma-separated (for example: com.whatsapp, org.telegram.messenger). Skipped by Accessibility and UsageEvents.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+        )
+        androidx.compose.material3.OutlinedTextField(
+            value = excludedDraft,
+            onValueChange = { excludedDraft = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Extra excluded packages") },
+            singleLine = true,
+        )
+        OutlinedButton(
+            onClick = {
+                val parsed = excludedDraft.split(',').map { it.trim() }.filter { it.isNotBlank() }.toSet()
+                store.setUserExcludedPackages(parsed)
+                statusNote = "Saved ${parsed.size} excluded app(s)."
+            }
+        ) {
+            Text("Save exclusions")
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+
+        Text(
+            text = "Encrypted snapshot storage: %.2f MB used".format(usedMb),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            androidx.compose.material3.OutlinedTextField(
+                value = storageLimitDraft,
+                onValueChange = { storageLimitDraft = it.filter { ch -> ch.isDigit() } },
+                modifier = Modifier.weight(1f),
+                label = { Text("Limit (MB)") },
+                singleLine = true,
+            )
+            androidx.compose.material3.OutlinedTextField(
+                value = autoDeleteDraft,
+                onValueChange = { autoDeleteDraft = it.filter { ch -> ch.isDigit() } },
+                modifier = Modifier.weight(1f),
+                label = { Text("Auto-delete (days)") },
+                singleLine = true,
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = {
+                    val limit = storageLimitDraft.toIntOrNull() ?: store.getStorageLimitMb()
+                    val days = autoDeleteDraft.toIntOrNull() ?: store.getAutoDeleteDays()
+                    store.setStorageLimitMb(limit)
+                    store.setAutoDeleteDays(days)
+                    storageLimitDraft = store.getStorageLimitMb().toString()
+                    autoDeleteDraft = store.getAutoDeleteDays().toString()
+                    statusNote = "Retention saved ($limit MB max, $days days)."
+                }
+            ) {
+                Text("Save retention")
+            }
+            OutlinedButton(
+                onClick = {
+                    Thread {
+                        store.enforceRetentionPolicySync()
+                        val updatedUsed = store.estimateSnapshotStorageMb()
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            usedMb = updatedUsed
+                            statusNote = "Retention applied."
+                        }
+                    }.start()
+                }
+            ) {
+                Text("Clean up now")
+            }
+        }
+
+        statusNote?.let {
+            Text(it, style = MaterialTheme.typography.labelSmall, color = Verdigris)
+        }
+    }
+}
+
+@Composable
+private fun LoomTabIcon(tab: LoomTab, tint: Color) {
+    Canvas(modifier = Modifier.size(20.dp)) {
+        val stroke = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val w = size.width
+        val h = size.height
+        when (tab) {
+            LoomTab.TODAY -> {
+                drawLine(tint, Offset(w * 0.2f, h * 0.2f), Offset(w * 0.8f, h * 0.2f), stroke.width, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.2f, h * 0.5f), Offset(w * 0.8f, h * 0.5f), stroke.width, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.2f, h * 0.8f), Offset(w * 0.6f, h * 0.8f), stroke.width, StrokeCap.Round)
+            }
+            LoomTab.ASK -> {
+                drawCircle(tint, radius = w * 0.3f, center = Offset(w * 0.44f, h * 0.44f), style = stroke)
+                drawLine(tint, Offset(w * 0.66f, h * 0.66f), Offset(w * 0.86f, h * 0.86f), stroke.width, StrokeCap.Round)
+            }
+            LoomTab.SEEN -> {
+                drawRect(tint, topLeft = Offset(w * 0.14f, h * 0.2f), size = Size(w * 0.72f, h * 0.6f), style = stroke)
+                val path = Path().apply {
+                    moveTo(w * 0.22f, h * 0.68f)
+                    lineTo(w * 0.44f, h * 0.45f)
+                    lineTo(w * 0.62f, h * 0.62f)
+                    lineTo(w * 0.74f, h * 0.5f)
+                    lineTo(w * 0.82f, h * 0.68f)
+                }
+                drawPath(path, tint, style = stroke)
+            }
+            LoomTab.FLOW -> {
+                drawCircle(tint, radius = w * 0.12f, center = Offset(w * 0.5f, h * 0.2f), style = stroke)
+                drawLine(tint, Offset(w * 0.5f, h * 0.32f), Offset(w * 0.5f, h * 0.66f), stroke.width, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.36f, h * 0.54f), Offset(w * 0.5f, h * 0.68f), stroke.width, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.64f, h * 0.54f), Offset(w * 0.5f, h * 0.68f), stroke.width, StrokeCap.Round)
+                drawCircle(tint, radius = w * 0.12f, center = Offset(w * 0.5f, h * 0.82f), style = stroke)
+            }
+            LoomTab.LOOSE_ENDS -> {
+                drawLine(tint, Offset(w * 0.18f, h * 0.32f), Offset(w * 0.82f, h * 0.32f), stroke.width, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.18f, h * 0.68f), Offset(w * 0.56f, h * 0.68f), stroke.width, StrokeCap.Round)
+                drawCircle(tint, radius = w * 0.1f, center = Offset(w * 0.76f, h * 0.68f), style = stroke)
+            }
+            LoomTab.SETTINGS -> {
+                drawLine(tint, Offset(w * 0.18f, h * 0.3f), Offset(w * 0.82f, h * 0.3f), stroke.width, StrokeCap.Round)
+                drawCircle(tint, radius = w * 0.11f, center = Offset(w * 0.38f, h * 0.3f), style = stroke)
+                drawLine(tint, Offset(w * 0.18f, h * 0.7f), Offset(w * 0.82f, h * 0.7f), stroke.width, StrokeCap.Round)
+                drawCircle(tint, radius = w * 0.11f, center = Offset(w * 0.66f, h * 0.7f), style = stroke)
+            }
+        }
+    }
+}

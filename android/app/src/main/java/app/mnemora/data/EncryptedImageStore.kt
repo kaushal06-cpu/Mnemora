@@ -1,0 +1,238 @@
+package app.mnemora.data
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Rect
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import app.mnemora.domain.HashingAndSafety
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.security.KeyStore
+import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+data class SavedEncryptedImage(
+    val uniqueImageId: String,
+    val sha256: String,
+    val dhash: String,
+    val encryptedFilePath: String,
+    val width: Int,
+    val height: Int,
+    val deduplicated: Boolean,
+)
+
+/**
+ * Encrypts captured cropped screenshots with an Android Keystore AES-256-GCM key.
+ * Plaintext images are NEVER written to internal storage, cache, or external storage.
+ */
+object EncryptedImageStore {
+    private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+    private const val KEY_ALIAS = "mnemora_snapshot_media_key_v1"
+    private const val TRANSFORMATION = "AES/GCM/NoPadding"
+    private const val GCM_TAG_BITS = 128
+    private const val MAX_DIM_PX = 960
+    private const val JPEG_QUALITY = 76
+    private const val SNAPSHOTS_DIR = "snapshots"
+
+    fun cropCompressAndSave(
+        context: Context,
+        dao: MemoryVaultDao,
+        sourceBitmap: Bitmap,
+        cropBounds: Rect?,
+        capturedAtMs: Long = System.currentTimeMillis(),
+    ): SavedEncryptedImage? {
+        val cropped = cropSafely(sourceBitmap, cropBounds)
+        val scaled = scaleDownIfNeeded(cropped, MAX_DIM_PX)
+        val compressedBytes = ByteArrayOutputStream().use { out ->
+            scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+            out.toByteArray()
+        }
+        val sha256 = HashingAndSafety.sha256Hex(compressedBytes)
+        val dhash = computeDHash(scaled)
+        val width = scaled.width
+        val height = scaled.height
+
+        if (scaled !== cropped && !scaled.isRecycled) scaled.recycle()
+        if (cropped !== sourceBitmap && !cropped.isRecycled) cropped.recycle()
+
+        // Exact SHA-256 deduplication inside SQLCipher
+        val existingExact = dao.findImageBySha256(sha256)
+        if (existingExact != null) {
+            return SavedEncryptedImage(
+                uniqueImageId = existingExact.id,
+                sha256 = existingExact.sha256,
+                dhash = existingExact.dhash,
+                encryptedFilePath = existingExact.encryptedFilePath,
+                width = existingExact.width,
+                height = existingExact.height,
+                deduplicated = true,
+            )
+        }
+
+        // Near-duplicate check across recent images (hamming distance <= 4)
+        val nearDup = dao.getRecentImages().firstOrNull { candidate ->
+            HashingAndSafety.hammingDistance(candidate.dhash, dhash) <= 4
+        }
+        if (nearDup != null) {
+            return SavedEncryptedImage(
+                uniqueImageId = nearDup.id,
+                sha256 = nearDup.sha256,
+                dhash = nearDup.dhash,
+                encryptedFilePath = nearDup.encryptedFilePath,
+                width = nearDup.width,
+                height = nearDup.height,
+                deduplicated = true,
+            )
+        }
+
+        val dir = File(context.noBackupFilesDir, SNAPSHOTS_DIR).apply { mkdirs() }
+        val imageId = "img-${UUID.randomUUID()}"
+        val targetFile = File(dir, "$imageId.enc")
+        val encrypted = encryptBytes(compressedBytes)
+
+        val tmp = File(dir, "$imageId.enc.tmp")
+        FileOutputStream(tmp).use { fos ->
+            fos.write(encrypted)
+            fos.flush()
+            fos.fd.sync()
+        }
+        if (!tmp.renameTo(targetFile)) {
+            tmp.copyTo(targetFile, overwrite = true)
+            tmp.delete()
+        }
+
+        dao.upsertImage(
+            UniqueImageEntity(
+                id = imageId,
+                sha256 = sha256,
+                dhash = dhash,
+                encryptedFilePath = targetFile.absolutePath,
+                mimeType = "image/jpeg",
+                width = width,
+                height = height,
+                firstSeenMs = capturedAtMs,
+            )
+        )
+
+        return SavedEncryptedImage(
+            uniqueImageId = imageId,
+            sha256 = sha256,
+            dhash = dhash,
+            encryptedFilePath = targetFile.absolutePath,
+            width = width,
+            height = height,
+            deduplicated = false,
+        )
+    }
+
+    /**
+     * Decrypts an encrypted screenshot directly into an in-memory Bitmap for display.
+     * Never writes plaintext bytes to disk.
+     */
+    fun decodeEncryptedBitmap(encryptedFilePath: String): Bitmap? = runCatching {
+        val file = File(encryptedFilePath)
+        if (!file.exists()) return null
+        val payload = file.readBytes()
+        val plaintext = decryptBytes(payload)
+        BitmapFactory.decodeByteArray(plaintext, 0, plaintext.size)
+    }.getOrNull()
+
+    fun deleteEncryptedFile(encryptedFilePath: String) {
+        runCatching {
+            val file = File(encryptedFilePath)
+            if (file.exists()) file.delete()
+        }
+    }
+
+    private fun cropSafely(bitmap: Bitmap, bounds: Rect?): Bitmap {
+        if (bounds == null) return bitmap
+        val left = bounds.left.coerceIn(0, (bitmap.width - 1).coerceAtLeast(0))
+        val top = bounds.top.coerceIn(0, (bitmap.height - 1).coerceAtLeast(0))
+        val right = bounds.right.coerceIn(left + 1, bitmap.width)
+        val bottom = bounds.bottom.coerceIn(top + 1, bitmap.height)
+        val w = right - left
+        val h = bottom - top
+        if (w < 120 || h < 120) return bitmap
+        // Avoid cropping out tiny sub-elements; keep full frame if crop is almost identical.
+        if (w >= (bitmap.width * 0.96f).toInt() && h >= (bitmap.height * 0.96f).toInt()) {
+            return bitmap
+        }
+        return runCatching { Bitmap.createBitmap(bitmap, left, top, w, h) }.getOrDefault(bitmap)
+    }
+
+    private fun scaleDownIfNeeded(bitmap: Bitmap, maxDim: Int): Bitmap {
+        val largest = maxOf(bitmap.width, bitmap.height)
+        if (largest <= maxDim) return bitmap
+        val ratio = maxDim.toFloat() / largest.toFloat()
+        val targetW = (bitmap.width * ratio).toInt().coerceAtLeast(1)
+        val targetH = (bitmap.height * ratio).toInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+    }
+
+    private fun computeDHash(bitmap: Bitmap): String {
+        val tiny = Bitmap.createScaledBitmap(bitmap, 9, 8, true)
+        val gray = IntArray(72)
+        for (row in 0 until 8) {
+            for (col in 0 until 9) {
+                val pixel = tiny.getPixel(col, row)
+                val r = Color.red(pixel)
+                val g = Color.green(pixel)
+                val b = Color.blue(pixel)
+                gray[row * 9 + col] = (0.299 * r + 0.587 * g + 0.114 * b).toInt()
+            }
+        }
+        if (tiny !== bitmap && !tiny.isRecycled) tiny.recycle()
+        return HashingAndSafety.dHashFromLuminance(gray)
+    }
+
+    private fun encryptBytes(plaintext: ByteArray): ByteArray {
+        val key = getOrCreateKey()
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val iv = cipher.iv
+        val ciphertext = cipher.doFinal(plaintext)
+        return ByteArray(1 + iv.size + ciphertext.size).apply {
+            this[0] = iv.size.toByte()
+            System.arraycopy(iv, 0, this, 1, iv.size)
+            System.arraycopy(ciphertext, 0, this, 1 + iv.size, ciphertext.size)
+        }
+    }
+
+    private fun decryptBytes(payload: ByteArray): ByteArray {
+        require(payload.size > 2) { "Encrypted image payload too short" }
+        val ivLength = payload[0].toInt() and 0xFF
+        require(payload.size > 1 + ivLength) { "Corrupt encrypted image payload" }
+        val iv = payload.copyOfRange(1, 1 + ivLength)
+        val ciphertext = payload.copyOfRange(1 + ivLength, payload.size)
+        val key = getOrCreateKey()
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+        return cipher.doFinal(ciphertext)
+    }
+
+    private fun getOrCreateKey(): SecretKey {
+        val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+        val existing = keyStore.getKey(KEY_ALIAS, null)
+        if (existing is SecretKey) return existing
+
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+        val spec = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setRandomizedEncryptionRequired(true)
+            .build()
+        generator.init(spec)
+        return generator.generateKey()
+    }
+}

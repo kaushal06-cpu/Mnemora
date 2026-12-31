@@ -1,0 +1,436 @@
+package app.mnemora.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import app.mnemora.domain.AppSwitchFormatter
+import app.mnemora.domain.AppSwitchRecord
+import app.mnemora.domain.AppUsageTotal
+import app.mnemora.domain.DayBookBuilder
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DayDateSelectorBar(
+    selectedDate: LocalDate,
+    onSelectDate: (LocalDate) -> Unit,
+) {
+    var showPicker by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+            .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TextButton(onClick = { onSelectDate(selectedDate.minusDays(1)) }) {
+            Text("Prev")
+        }
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .weight(1f)
+                .clickable { showPicker = true }
+                .padding(vertical = 4.dp),
+        ) {
+            Text(
+                text = DayBookBuilder.formatDateHeader(selectedDate),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "Tap to pick date",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+            )
+        }
+        TextButton(
+            onClick = { onSelectDate(selectedDate.plusDays(1)) },
+            enabled = selectedDate < LocalDate.now(),
+        ) {
+            Text("Next")
+        }
+    }
+
+    if (showPicker) {
+        val initialMillis = selectedDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        val pickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+        DatePickerDialog(
+            onDismissRequest = { showPicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pickerState.selectedDateMillis?.let { millis ->
+                            val picked = Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate()
+                            onSelectDate(picked)
+                        }
+                        showPicker = false
+                    }
+                ) {
+                    Text("Open day")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPicker = false }) {
+                    Text("Cancel")
+                }
+            },
+        ) {
+            DatePicker(state = pickerState)
+        }
+    }
+}
+
+@Composable
+fun AppTotalsCard(appTotals: List<AppUsageTotal>) {
+    if (appTotals.isEmpty()) return
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+            .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f), RoundedCornerShape(8.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = "Totals per app",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+        )
+        appTotals.take(8).forEachIndexed { idx, total ->
+            if (idx > 0) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = total.appLabel,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${total.visitCount} visit(s)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                    )
+                }
+                Text(
+                    text = if (total.totalDurationMs > 0L) {
+                        AppSwitchFormatter.formatDuration(total.totalDurationMs)
+                    } else {
+                        "Active"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = Woad,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun RewindSliderCard(
+    dayItems: List<app.mnemora.domain.ScreenItemRecord>,
+    daySessions: List<AppSwitchRecord>,
+    store: app.mnemora.data.AppSwitchStore,
+) {
+    val entries = remember(dayItems, daySessions) {
+        if (dayItems.isNotEmpty()) {
+            dayItems.sortedBy { it.startTimeMs }.map { item ->
+                RewindEntry(
+                    label = "${item.appLabel} · ${item.contentType}",
+                    detail = item.title ?: item.caption ?: item.fileName ?: "",
+                    timestampMs = item.startTimeMs,
+                    timezoneId = item.timezoneId,
+                    encryptedPath = item.encryptedSnapshotPath,
+                )
+            }
+        } else {
+            daySessions.sortedBy { it.startTimeMs }.map { sw ->
+                RewindEntry(
+                    label = "#${sw.stepNumber} ${sw.appLabel}",
+                    detail = sw.screenTitle ?: sw.packageName,
+                    timestampMs = sw.startTimeMs,
+                    timezoneId = sw.timezoneId,
+                    encryptedPath = null,
+                )
+            }
+        }
+    }
+    if (entries.size < 2) return
+
+    var position by remember(entries.size) { mutableStateOf((entries.size - 1).toFloat()) }
+    val index = position.toInt().coerceIn(0, entries.lastIndex)
+    val active = entries[index]
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+            .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f), RoundedCornerShape(8.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Rewind day",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = "${index + 1} / ${entries.size}",
+                style = MaterialTheme.typography.labelSmall,
+                color = Woad,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        if (!active.encryptedPath.isNullOrBlank()) {
+            EncryptedSnapshotImage(
+                store = store,
+                encryptedPath = active.encryptedPath,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(170.dp)
+                    .clip(RoundedCornerShape(6.dp)),
+            )
+        }
+        Text(
+            text = active.label,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.SemiBold,
+        )
+        if (active.detail.isNotBlank()) {
+            Text(
+                text = active.detail,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
+            )
+        }
+        Text(
+            text = AppSwitchFormatter.formatFullTimestamp(active.timestampMs, active.timezoneId),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f),
+        )
+        androidx.compose.material3.Slider(
+            value = position,
+            onValueChange = { position = it },
+            valueRange = 0f..entries.lastIndex.toFloat(),
+            steps = (entries.size - 2).coerceAtLeast(0),
+        )
+    }
+}
+
+private data class RewindEntry(
+    val label: String,
+    val detail: String,
+    val timestampMs: Long,
+    val timezoneId: String,
+    val encryptedPath: String?,
+)
+
+@Composable
+fun SessionDetailDialog(
+    record: AppSwitchRecord,
+    sessionItems: List<app.mnemora.domain.ScreenItemRecord> = emptyList(),
+    ledHereChain: List<AppSwitchRecord> = emptyList(),
+    store: app.mnemora.data.AppSwitchStore? = null,
+    onDismiss: () -> Unit,
+) {
+    val dur = record.durationMs()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text("#${record.stepNumber}  ${record.appLabel}")
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                DetailLine("App package", record.packageName)
+                DetailLine("Start time", AppSwitchFormatter.formatFullTimestamp(record.startTimeMs, record.timezoneId))
+                DetailLine(
+                    "End time",
+                    record.endTimeMs?.let { AppSwitchFormatter.formatFullTimestamp(it, record.timezoneId) } ?: "",
+                )
+                DetailLine("Duration", dur?.let { AppSwitchFormatter.formatDuration(it) } ?: "")
+                DetailLine("Time zone", record.timezoneId)
+                DetailLine("Captured by", record.sourceOrigin)
+                if (ledHereChain.isNotEmpty()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+                    Text(
+                        text = "What led me here",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    val chainText = ledHereChain.joinToString(" → ") { prev ->
+                        buildString {
+                            append(prev.appLabel)
+                            if (prev.openedViaLink) append(" (opened link)")
+                        }
+                    } + " → ${record.appLabel}" + if (record.openedViaLink) " (opened link)" else ""
+                    Text(
+                        text = chainText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Woad,
+                    )
+                }
+                if (sessionItems.isNotEmpty() && store != null) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+                    Text(
+                        text = "Items inside this session (${sessionItems.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    sessionItems.take(20).forEach { item ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f), RoundedCornerShape(6.dp))
+                                .padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text(
+                                text = buildString {
+                                    append(item.contentType)
+                                    if (item.skimmed) append(" · skimmed")
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (item.skimmed) Weld else Woad,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            if (!item.title.isNullOrBlank()) {
+                                Text(item.title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                            }
+                            if (!item.accountOrChannel.isNullOrBlank()) {
+                                Text(item.accountOrChannel, style = MaterialTheme.typography.labelSmall)
+                            }
+                            if (!item.folder.isNullOrBlank()) {
+                                Text("Folder: ${item.folder}", style = MaterialTheme.typography.labelSmall)
+                            }
+                            Text(
+                                text = AppSwitchFormatter.formatFullTimestamp(item.startTimeMs, item.timezoneId),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                            )
+                            if (!item.urlOrDeepLink.isNullOrBlank()) {
+                                Text(
+                                    text = if (item.linkOrigin == "chrome_bar_partial") {
+                                        "partial: ${item.urlOrDeepLink}"
+                                    } else {
+                                        item.urlOrDeepLink
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Verdigris,
+                                )
+                            } else if (item.linkOrigin == "not_captured") {
+                                Text("link not captured", style = MaterialTheme.typography.labelSmall, color = Weld)
+                            }
+                        }
+                    }
+                } else {
+                    DetailLine("Item title", record.screenTitle.orEmpty())
+                    DetailLine("Account / channel", record.accountOrChat.orEmpty())
+                    DetailLine("Folder / file", record.folder.orEmpty())
+                    DetailLine("Link", record.urlOrDeepLink.orEmpty())
+                    DetailLine("How link obtained", record.linkOrigin.orEmpty())
+                    DetailLine("Search words", record.searchWords.orEmpty())
+                    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+                    Text(
+                        text = "No screen items captured inside this session. Empty fields stay empty.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            OutlinedButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        },
+    )
+}
+
+@Composable
+private fun DetailLine(label: String, value: String) {
+    if (value.isBlank()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+            )
+            Text(
+                text = "—",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
+            )
+        }
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f),
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+    }
+}

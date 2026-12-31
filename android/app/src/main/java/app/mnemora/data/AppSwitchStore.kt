@@ -1,0 +1,941 @@
+package app.mnemora.data
+
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Rect
+import app.mnemora.domain.AppSwitchRecord
+import app.mnemora.domain.AppSwitchSequence
+import app.mnemora.domain.CaptureGapRecord
+import app.mnemora.domain.CaptureHealthState
+import app.mnemora.domain.ScreenItemRecord
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.time.ZoneId
+import java.util.UUID
+import java.util.concurrent.Executors
+
+/**
+ * Persistent store backed by Room + SQLCipher (Android Keystore AES-256-GCM wrapped key).
+ * All SQLite and screenshot-encryption operations run serialized on a single background executor.
+ */
+class AppSwitchStore private constructor(private val appContext: Context) {
+
+    private val dbExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "mnemora-vault-io").apply { isDaemon = true }
+    }
+    private val lock = Any()
+
+    private val _switches = MutableStateFlow<List<AppSwitchRecord>>(emptyList())
+    val switches: StateFlow<List<AppSwitchRecord>> = _switches.asStateFlow()
+
+    private val _screenItems = MutableStateFlow<List<ScreenItemRecord>>(emptyList())
+    val screenItems: StateFlow<List<ScreenItemRecord>> = _screenItems.asStateFlow()
+
+    private val _gaps = MutableStateFlow<List<CaptureGapRecord>>(emptyList())
+    val gaps: StateFlow<List<CaptureGapRecord>> = _gaps.asStateFlow()
+
+    private val _askHistory = MutableStateFlow<List<app.mnemora.domain.MemoryQueryAnswer>>(emptyList())
+    val askHistory: StateFlow<List<app.mnemora.domain.MemoryQueryAnswer>> = _askHistory.asStateFlow()
+
+    private val _imageAnalyses = MutableStateFlow<Map<String, app.mnemora.domain.ImageAnalysisResult>>(emptyMap())
+    val imageAnalyses: StateFlow<Map<String, app.mnemora.domain.ImageAnalysisResult>> = _imageAnalyses.asStateFlow()
+
+    private val _health = MutableStateFlow(CaptureHealthState())
+    val health: StateFlow<CaptureHealthState> = _health.asStateFlow()
+
+    @Volatile
+    private var paused: Boolean = false
+    @Volatile
+    private var pausedAtMs: Long? = null
+    @Volatile
+    private var accessibilityConnected: Boolean = false
+    @Volatile
+    private var databaseEncrypted: Boolean = false
+    @Volatile
+    private var lastSyncMs: Long? = null
+    @Volatile
+    private var lastError: String? = null
+    @Volatile
+    private var preferredBrowserPkg: String? = null
+    @Volatile
+    private var youtubeApiKey: String? = null
+    @Volatile
+    private var faceGroupingEnabled: Boolean = false
+    @Volatile
+    private var pauseUntilMs: Long? = null
+    @Volatile
+    private var userExcludedPackages: Set<String> = emptySet()
+    @Volatile
+    private var storageLimitMb: Int = 500
+    @Volatile
+    private var autoDeleteDays: Int = 90
+    @Volatile
+    private var biometricLockEnabled: Boolean = false
+
+    private var dao: MemoryVaultDao? = null
+
+    init {
+        dbExecutor.execute { initializeVault() }
+    }
+
+    fun isPaused(): Boolean {
+        val until = pauseUntilMs
+        if (paused && until != null && System.currentTimeMillis() >= until) {
+            pauseUntilMs = null
+            setPaused(false)
+            return false
+        }
+        return paused
+    }
+
+    fun setPaused(pause: Boolean, nowMs: Long = System.currentTimeMillis()) {
+        dbExecutor.execute {
+            synchronized(lock) {
+                if (paused == pause) return@execute
+                if (pause) {
+                    paused = true
+                    pausedAtMs = nowMs
+                    closeLastOpenSwitchLocked(nowMs)
+                } else {
+                    val gapStart = pausedAtMs
+                    paused = false
+                    pausedAtMs = null
+                    if (gapStart != null && nowMs > gapStart + 1_000L) {
+                        appendGapLocked(
+                            CaptureGapRecord(
+                                id = "gap-${UUID.randomUUID()}",
+                                startTimeMs = gapStart,
+                                endTimeMs = nowMs,
+                                reason = "paused",
+                            )
+                        )
+                    }
+                }
+                persistMetaLocked()
+                emitHealthLocked()
+            }
+        }
+    }
+
+    fun setAccessibilityConnected(connected: Boolean, nowMs: Long = System.currentTimeMillis()) {
+        val wasConnected = accessibilityConnected
+        accessibilityConnected = connected
+        dbExecutor.execute {
+            synchronized(lock) {
+                if (wasConnected && !connected && !paused) {
+                    closeLastOpenSwitchLocked(nowMs)
+                }
+                emitHealthLocked()
+            }
+        }
+    }
+
+    fun recordError(message: String?) {
+        synchronized(lock) {
+            lastError = message
+            emitHealthLocked()
+        }
+    }
+
+    fun recordAppSwitch(
+        packageName: String,
+        startTimeMs: Long,
+        endTimeMs: Long? = null,
+        sourceOrigin: String,
+        explicitLabel: String? = null,
+        openedViaLink: Boolean = false,
+        timezoneId: String = ZoneId.systemDefault().id,
+    ): Boolean {
+        if (packageName.isBlank() || startTimeMs <= 0L) return false
+        if (paused && sourceOrigin == "accessibility") return false
+
+        dbExecutor.execute {
+            synchronized(lock) {
+                if (paused && sourceOrigin == "accessibility") return@execute
+                val label = explicitLabel?.takeIf { it.isNotBlank() } ?: resolveAppLabel(packageName)
+                val incoming = AppSwitchRecord(
+                    id = "sw-${startTimeMs}-${packageName.hashCode()}",
+                    stepNumber = 0,
+                    packageName = packageName,
+                    appLabel = label,
+                    startTimeMs = startTimeMs,
+                    endTimeMs = endTimeMs,
+                    timezoneId = timezoneId,
+                    sourceOrigin = sourceOrigin,
+                    openedViaLink = openedViaLink,
+                )
+                val current = _switches.value.toMutableList()
+                val prevCount = current.size
+                val lastBefore = current.lastOrNull()
+                current.add(incoming)
+                val normalized = AppSwitchSequence.normalizeAndNumber(current)
+
+                val lastAfter = normalized.lastOrNull()
+                if (normalized.size == prevCount &&
+                    lastBefore?.packageName == lastAfter?.packageName &&
+                    lastBefore?.endTimeMs == lastAfter?.endTimeMs &&
+                    lastBefore?.startTimeMs == lastAfter?.startTimeMs
+                ) {
+                    return@execute
+                }
+
+                persistSwitchesLocked(normalized, lastBefore)
+                _switches.value = normalized
+                lastError = null
+                emitHealthLocked()
+            }
+        }
+        return true
+    }
+
+    fun upsertScreenItem(item: ScreenItemRecord) {
+        if (paused && item.sourceOrigin == "accessibility") return
+        dbExecutor.execute {
+            synchronized(lock) {
+                val activeDao = dao ?: return@execute
+                runCatching { activeDao.upsertEvent(item.toEntity()) }
+                    .onFailure { lastError = "Failed to save screen item: ${it.message}" }
+                val updated = (_screenItems.value.filterNot { it.id == item.id } + item)
+                    .sortedByDescending { it.startTimeMs }
+                    .take(1_000)
+                _screenItems.value = updated
+                emitHealthLocked()
+            }
+        }
+    }
+
+    fun upsertScreenItems(items: List<ScreenItemRecord>) {
+        if (items.isEmpty()) return
+        dbExecutor.execute {
+            synchronized(lock) {
+                val activeDao = dao ?: return@execute
+                runCatching { activeDao.upsertEvents(items.map { it.toEntity() }) }
+                    .onFailure { lastError = "Failed to save media items: ${it.message}" }
+                val incomingIds = items.map { it.id }.toSet()
+                val updated = (_screenItems.value.filterNot { it.id in incomingIds } + items)
+                    .sortedByDescending { it.startTimeMs }
+                    .take(1_000)
+                _screenItems.value = updated
+                emitHealthLocked()
+            }
+        }
+    }
+
+    /**
+     * Crops, compresses, deduplicates, encrypts a screenshot off the main thread,
+     * and attaches it to the matching screen item inside SQLCipher.
+     * Always recycles [softwareBitmap] after processing.
+     */
+    fun attachEncryptedScreenshot(
+        itemId: String,
+        softwareBitmap: Bitmap,
+        cropBounds: Rect?,
+        capturedAtMs: Long,
+    ) {
+        dbExecutor.execute {
+            try {
+                synchronized(lock) {
+                    val activeDao = dao ?: return@execute
+                    val saved = EncryptedImageStore.cropCompressAndSave(
+                        context = appContext,
+                        dao = activeDao,
+                        sourceBitmap = softwareBitmap,
+                        cropBounds = cropBounds,
+                        capturedAtMs = capturedAtMs,
+                    ) ?: return@execute
+
+                    val existing = _screenItems.value.firstOrNull { it.id == itemId } ?: return@execute
+                    val updatedItem = existing.copy(
+                        uniqueImageId = saved.uniqueImageId,
+                        encryptedSnapshotPath = saved.encryptedFilePath,
+                    )
+                    runCatching { activeDao.upsertEvent(updatedItem.toEntity()) }
+                        .onFailure { lastError = "Failed to attach screenshot: ${it.message}" }
+                    _screenItems.value = _screenItems.value.map {
+                        if (it.id == itemId) updatedItem else it
+                    }
+                    emitHealthLocked()
+                }
+            } catch (e: Throwable) {
+                lastError = "Screenshot encryption error: ${e.message}"
+                emitHealthLocked()
+            } finally {
+                if (!softwareBitmap.isRecycled) softwareBitmap.recycle()
+            }
+        }
+    }
+
+    fun decodeSnapshot(encryptedFilePath: String): Bitmap? =
+        EncryptedImageStore.decodeEncryptedBitmap(encryptedFilePath)
+
+    fun getPreferredBrowserPackage(): String? = preferredBrowserPkg
+
+    fun setPreferredBrowserPackage(pkg: String?) {
+        preferredBrowserPkg = pkg?.takeIf { it.isNotBlank() }
+        dbExecutor.execute {
+            synchronized(lock) {
+                runCatching { dao?.setMeta(CaptureMetaEntity(META_PREFERRED_BROWSER, preferredBrowserPkg.orEmpty())) }
+            }
+        }
+    }
+
+    fun getYouTubeApiKey(): String? = youtubeApiKey
+
+    fun setYouTubeApiKey(key: String) {
+        val cleaned = key.trim().ifBlank { null }
+        youtubeApiKey = cleaned
+        dbExecutor.execute {
+            synchronized(lock) {
+                runCatching { dao?.setMeta(CaptureMetaEntity(META_YOUTUBE_API_KEY, cleaned.orEmpty())) }
+            }
+        }
+    }
+
+    fun getEncryptedMeta(key: String): String? = synchronized(lock) {
+        runCatching { dao?.getMeta(key) }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
+    fun setEncryptedMeta(key: String, value: String) {
+        dbExecutor.execute {
+            synchronized(lock) {
+                runCatching { dao?.setMeta(CaptureMetaEntity(key, value)) }
+            }
+        }
+    }
+
+    fun updateItemLink(itemId: String, url: String, linkOrigin: String, note: String? = null) {
+        dbExecutor.execute {
+            synchronized(lock) {
+                val activeDao = dao ?: return@execute
+                val existing = _screenItems.value.firstOrNull { it.id == itemId } ?: return@execute
+                val updated = existing.copy(
+                    urlOrDeepLink = url,
+                    linkOrigin = linkOrigin,
+                    caption = if (note != null) {
+                        listOfNotNull(existing.caption?.takeIf { it.isNotBlank() }, note).distinct().joinToString(" · ")
+                    } else {
+                        existing.caption
+                    },
+                )
+                runCatching { activeDao.upsertEvent(updated.toEntity()) }
+                _screenItems.value = _screenItems.value.map { if (it.id == itemId) updated else it }
+            }
+        }
+    }
+
+    fun isFaceGroupingEnabled(): Boolean = faceGroupingEnabled
+
+    fun setFaceGroupingEnabled(enabled: Boolean) {
+        faceGroupingEnabled = enabled
+        dbExecutor.execute {
+            synchronized(lock) {
+                runCatching { dao?.setMeta(CaptureMetaEntity(META_FACE_GROUPING, if (enabled) "1" else "0")) }
+            }
+        }
+    }
+
+    fun pauseFor15Minutes(nowMs: Long = System.currentTimeMillis()) {
+        val until = nowMs + 15 * 60_000L
+        pauseUntilMs = until
+        dbExecutor.execute {
+            synchronized(lock) {
+                runCatching { dao?.setMeta(CaptureMetaEntity(META_PAUSE_UNTIL_MS, until.toString())) }
+            }
+        }
+        setPaused(true, nowMs)
+    }
+
+    fun forgetLast15Minutes(nowMs: Long = System.currentTimeMillis()) {
+        val startMs = nowMs - 15 * 60_000L
+        dbExecutor.execute {
+            synchronized(lock) {
+                val activeDao = dao ?: return@execute
+                runCatching { activeDao.deleteEventsInRange(startMs, nowMs) }
+                val doomedImages = runCatching { activeDao.getImagesInRange(startMs, nowMs) }.getOrDefault(emptyList())
+                for (img in doomedImages) {
+                    EncryptedImageStore.deleteEncryptedFile(img.encryptedFilePath)
+                    runCatching { activeDao.deleteImageById(img.id) }
+                }
+                appendGapLocked(
+                    CaptureGapRecord(
+                        id = "gap-${UUID.randomUUID()}",
+                        startTimeMs = startMs,
+                        endTimeMs = nowMs,
+                        reason = "forgotten",
+                    )
+                )
+                _switches.value = AppSwitchSequence.normalizeAndNumber(
+                    runCatching { activeDao.getAllAppSwitches().map { it.toSwitchDomain() } }.getOrDefault(emptyList())
+                )
+                _screenItems.value = runCatching { activeDao.getRecentScreenItems().map { it.toScreenItemDomain() } }
+                    .getOrDefault(emptyList())
+                emitHealthLocked()
+            }
+        }
+    }
+
+    fun getUserExcludedPackages(): Set<String> = userExcludedPackages
+
+    fun setUserExcludedPackages(packages: Set<String>) {
+        val normalized = packages.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
+        userExcludedPackages = normalized
+        dbExecutor.execute {
+            synchronized(lock) {
+                runCatching { dao?.setMeta(CaptureMetaEntity(META_EXCLUDED_PKGS, normalized.joinToString(","))) }
+            }
+        }
+    }
+
+    fun getStorageLimitMb(): Int = storageLimitMb
+
+    fun setStorageLimitMb(limitMb: Int) {
+        storageLimitMb = limitMb.coerceIn(50, 10_000)
+        dbExecutor.execute {
+            synchronized(lock) {
+                runCatching { dao?.setMeta(CaptureMetaEntity(META_STORAGE_LIMIT_MB, storageLimitMb.toString())) }
+            }
+            enforceRetentionPolicySync()
+        }
+    }
+
+    fun getAutoDeleteDays(): Int = autoDeleteDays
+
+    fun setAutoDeleteDays(days: Int) {
+        autoDeleteDays = days.coerceIn(7, 3_650)
+        dbExecutor.execute {
+            synchronized(lock) {
+                runCatching { dao?.setMeta(CaptureMetaEntity(META_AUTO_DELETE_DAYS, autoDeleteDays.toString())) }
+            }
+            enforceRetentionPolicySync()
+        }
+    }
+
+    fun isBiometricLockEnabled(): Boolean = biometricLockEnabled
+
+    fun setBiometricLockEnabled(enabled: Boolean) {
+        biometricLockEnabled = enabled
+        dbExecutor.execute {
+            synchronized(lock) {
+                runCatching { dao?.setMeta(CaptureMetaEntity(META_BIOMETRIC_LOCK, if (enabled) "1" else "0")) }
+            }
+        }
+    }
+
+    fun estimateSnapshotStorageMb(): Float {
+        val dir = File(appContext.noBackupFilesDir, "snapshots")
+        val bytes = dir.listFiles()?.sumOf { it.length() } ?: 0L
+        return bytes / (1024f * 1024f)
+    }
+
+    fun enforceRetentionPolicySync() {
+        synchronized(lock) {
+            val activeDao = dao ?: return
+            val cutoffMs = System.currentTimeMillis() - autoDeleteDays * 86_400_000L
+            runCatching { activeDao.deleteEventsInRange(0L, cutoffMs) }
+            val expiredImages = runCatching { activeDao.getImagesBefore(cutoffMs) }.getOrDefault(emptyList())
+            for (img in expiredImages) {
+                EncryptedImageStore.deleteEncryptedFile(img.encryptedFilePath)
+                runCatching { activeDao.deleteImageById(img.id) }
+            }
+
+            // Enforce max encrypted snapshot storage size by pruning oldest images first.
+            val maxBytes = storageLimitMb * 1024L * 1024L
+            val dir = File(appContext.noBackupFilesDir, "snapshots")
+            val files = dir.listFiles()?.sortedBy { it.lastModified() } ?: emptyList()
+            var totalBytes = files.sumOf { it.length() }
+            for (f in files) {
+                if (totalBytes <= maxBytes) break
+                totalBytes -= f.length()
+                f.delete()
+            }
+        }
+    }
+
+    fun saveAskAnswer(answer: app.mnemora.domain.MemoryQueryAnswer) {
+        val current = listOf(answer) + _askHistory.value.filterNot { it.id == answer.id }
+        _askHistory.value = current.take(100)
+        dbExecutor.execute {
+            synchronized(lock) {
+                runCatching {
+                    dao?.upsertAskHistory(
+                        AskHistoryEntity(
+                            id = answer.id,
+                            question = answer.question,
+                            answer = answer.summary,
+                            matchedEventIdsCsv = answer.matches.joinToString(",") { it.id },
+                            createdAtMs = answer.createdAtMs,
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun runPendingImageAnalysisAsync() {
+        dbExecutor.execute { runPendingImageAnalysisSync() }
+    }
+
+    fun runPendingImageAnalysisSync(): Int {
+        val snapshotItems = _screenItems.value
+        val existingMap = _imageAnalyses.value.toMutableMap()
+        var analyzed = 0
+        for (item in snapshotItems) {
+            val imgId = item.uniqueImageId ?: continue
+            val encPath = item.encryptedSnapshotPath ?: continue
+            if (existingMap.containsKey(imgId)) continue
+            val bmp = EncryptedImageStore.decodeEncryptedBitmap(encPath) ?: continue
+            try {
+                val res = app.mnemora.capture.OnDeviceImageAnalyzer.analyze(
+                    uniqueImageId = imgId,
+                    bitmap = bmp,
+                    appLabel = item.appLabel,
+                    contentType = item.contentType,
+                )
+                existingMap[imgId] = res
+                val payload = JSONObject().apply {
+                    put("colours", JSONArray(res.dominantColours))
+                    put("desc", res.description)
+                    put("uncertain", res.uncertain)
+                    put("at", res.analyzedAtMs)
+                }.toString()
+                synchronized(lock) {
+                    runCatching { dao?.setMeta(CaptureMetaEntity("img_an_$imgId", payload)) }
+                }
+                analyzed++
+            } finally {
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+        }
+        if (analyzed > 0) {
+            _imageAnalyses.value = existingMap
+        }
+        return analyzed
+    }
+
+    fun mergeImportedSwitches(
+        incoming: List<AppSwitchRecord>,
+        syncTimestampMs: Long = System.currentTimeMillis(),
+    ): Int {
+        val beforeCount = _switches.value.size
+        dbExecutor.execute {
+            synchronized(lock) {
+                lastSyncMs = syncTimestampMs
+                if (incoming.isEmpty()) {
+                    persistMetaLocked()
+                    emitHealthLocked()
+                    return@execute
+                }
+                val labeled = incoming.map { record ->
+                    if (record.appLabel.isBlank()) {
+                        record.copy(appLabel = resolveAppLabel(record.packageName))
+                    } else {
+                        record
+                    }
+                }
+                val combined = AppSwitchSequence.normalizeAndNumber(_switches.value + labeled)
+                persistAllSwitchesLocked(combined)
+                _switches.value = combined
+                persistMetaLocked()
+                lastError = null
+                emitHealthLocked()
+            }
+        }
+        return (incoming.size.coerceAtLeast(0)).takeIf { beforeCount >= 0 } ?: 0
+    }
+
+    fun recordGap(startTimeMs: Long, endTimeMs: Long, reason: String) {
+        if (endTimeMs <= startTimeMs + 1_000L) return
+        dbExecutor.execute {
+            synchronized(lock) {
+                appendGapLocked(
+                    CaptureGapRecord(
+                        id = "gap-${UUID.randomUUID()}",
+                        startTimeMs = startTimeMs,
+                        endTimeMs = endTimeMs,
+                        reason = reason,
+                    )
+                )
+                emitHealthLocked()
+            }
+        }
+    }
+
+    fun resolveAppLabel(packageName: String): String {
+        val pm = appContext.packageManager
+        return try {
+            val info = pm.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(0))
+            pm.getApplicationLabel(info).toString().ifBlank { packageName }
+        } catch (_: NoSuchMethodError) {
+            @Suppress("DEPRECATION")
+            runCatching {
+                val info = pm.getApplicationInfo(packageName, 0)
+                pm.getApplicationLabel(info).toString().ifBlank { packageName }
+            }.getOrDefault(packageName)
+        } catch (_: Throwable) {
+            packageName
+        }
+    }
+
+    private fun initializeVault() {
+        synchronized(lock) {
+            try {
+                val db = EncryptedVaultDatabase.get(appContext)
+                val activeDao = db.vaultDao()
+                dao = activeDao
+                databaseEncrypted = true
+
+                migratePhase0FilesIfPresent(activeDao)
+
+                paused = activeDao.getMeta(META_PAUSED) == "1"
+                pausedAtMs = activeDao.getMeta(META_PAUSED_AT_MS)?.toLongOrNull()
+                lastSyncMs = activeDao.getMeta(META_LAST_SYNC_MS)?.toLongOrNull()
+                preferredBrowserPkg = activeDao.getMeta(META_PREFERRED_BROWSER)?.takeIf { it.isNotBlank() }
+                youtubeApiKey = activeDao.getMeta(META_YOUTUBE_API_KEY)?.takeIf { it.isNotBlank() }
+                faceGroupingEnabled = activeDao.getMeta(META_FACE_GROUPING) == "1"
+                pauseUntilMs = activeDao.getMeta(META_PAUSE_UNTIL_MS)?.toLongOrNull()
+                userExcludedPackages = activeDao.getMeta(META_EXCLUDED_PKGS)
+                    ?.split(',')
+                    ?.map { it.trim().lowercase() }
+                    ?.filter { it.isNotBlank() }
+                    ?.toSet()
+                    ?: emptySet()
+                storageLimitMb = activeDao.getMeta(META_STORAGE_LIMIT_MB)?.toIntOrNull()?.coerceIn(50, 10_000) ?: 500
+                autoDeleteDays = activeDao.getMeta(META_AUTO_DELETE_DAYS)?.toIntOrNull()?.coerceIn(7, 3_650) ?: 90
+                biometricLockEnabled = activeDao.getMeta(META_BIOMETRIC_LOCK) == "1"
+
+                val switchEntities = activeDao.getAllAppSwitches()
+                _switches.value = AppSwitchSequence.normalizeAndNumber(switchEntities.map { it.toSwitchDomain() })
+
+                val itemEntities = activeDao.getRecentScreenItems()
+                _screenItems.value = itemEntities.map { it.toScreenItemDomain() }
+
+                val loadedAnalyses = mutableMapOf<String, app.mnemora.domain.ImageAnalysisResult>()
+                for (item in _screenItems.value) {
+                    val imgId = item.uniqueImageId ?: continue
+                    if (loadedAnalyses.containsKey(imgId)) continue
+                    val raw = activeDao.getMeta("img_an_$imgId")?.takeIf { it.isNotBlank() } ?: continue
+                    runCatching {
+                        val obj = JSONObject(raw)
+                        val coloursArr = obj.optJSONArray("colours")
+                        val colours = mutableListOf<String>()
+                        if (coloursArr != null) {
+                            for (i in 0 until coloursArr.length()) colours.add(coloursArr.optString(i))
+                        }
+                        loadedAnalyses[imgId] = app.mnemora.domain.ImageAnalysisResult(
+                            uniqueImageId = imgId,
+                            dominantColours = colours,
+                            description = obj.optString("desc"),
+                            uncertain = obj.optBoolean("uncertain", true),
+                            analyzedAtMs = obj.optLong("at", 0L),
+                        )
+                    }
+                }
+                _imageAnalyses.value = loadedAnalyses
+
+                val gapEntities = activeDao.getAllGaps()
+                _gaps.value = gapEntities.map { it.toDomain() }.sortedByDescending { it.startTimeMs }
+
+                val askRows = activeDao.getRecentAskHistory()
+                _askHistory.value = askRows.map { row ->
+                    val matchedIds = row.matchedEventIdsCsv.split(',').filter { it.isNotBlank() }.toSet()
+                    val rebuiltMatches = _screenItems.value
+                        .filter { it.id in matchedIds }
+                        .map { it ->
+                            app.mnemora.domain.QueryMatchItem(
+                                id = it.id,
+                                appLabel = it.appLabel,
+                                contentType = it.contentType,
+                                title = it.title ?: it.caption ?: it.fileName ?: "${it.appLabel} ${it.contentType}",
+                                accountOrChannel = it.accountOrChannel,
+                                startTimeMs = it.startTimeMs,
+                                timezoneId = it.timezoneId,
+                                urlOrDeepLink = it.urlOrDeepLink,
+                                linkOrigin = it.linkOrigin,
+                                encryptedSnapshotPath = it.encryptedSnapshotPath,
+                                description = it.uniqueImageId?.let { id -> loadedAnalyses[id]?.description },
+                                matchReason = "saved answer source",
+                            )
+                        }
+                    app.mnemora.domain.MemoryQueryAnswer(
+                        id = row.id,
+                        question = row.question,
+                        summary = row.answer,
+                        matches = rebuiltMatches,
+                        overlappingGaps = emptyList(),
+                        createdAtMs = row.createdAtMs,
+                    )
+                }
+                lastError = null
+            } catch (e: Throwable) {
+                databaseEncrypted = false
+                dao = null
+                lastError = "Encrypted database failed to open: ${e.javaClass.simpleName}: ${e.message}"
+            }
+            emitHealthLocked()
+        }
+    }
+
+    private fun migratePhase0FilesIfPresent(activeDao: MemoryVaultDao) {
+        val switchesFile = File(appContext.filesDir, "phase0_app_switches.json")
+        val gapsFile = File(appContext.filesDir, "phase0_capture_gaps.json")
+        val stateFile = File(appContext.filesDir, "phase0_capture_state.json")
+
+        if (switchesFile.exists()) {
+            runCatching {
+                val arr = JSONArray(switchesFile.readText(Charsets.UTF_8))
+                val entities = mutableListOf<MemoryEventEntity>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    entities.add(
+                        MemoryEventEntity(
+                            id = obj.getString("id"),
+                            startTimeMs = obj.getLong("startTimeMs"),
+                            endTimeMs = if (obj.has("endTimeMs") && !obj.isNull("endTimeMs")) {
+                                obj.optLong("endTimeMs")
+                            } else null,
+                            timezoneId = obj.optString("timezoneId", ZoneId.systemDefault().id),
+                            appLabel = obj.optString("appLabel", obj.getString("packageName")),
+                            packageName = obj.getString("packageName"),
+                            sourceOrigin = obj.optString("sourceOrigin", "usage_events"),
+                            eventKind = "app_switch",
+                        )
+                    )
+                }
+                if (entities.isNotEmpty()) activeDao.upsertEvents(entities)
+                switchesFile.delete()
+            }
+        }
+
+        if (gapsFile.exists()) {
+            runCatching {
+                val arr = JSONArray(gapsFile.readText(Charsets.UTF_8))
+                val gapEntities = mutableListOf<CaptureGapEntity>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    gapEntities.add(
+                        CaptureGapEntity(
+                            id = obj.getString("id"),
+                            startTimeMs = obj.getLong("startTimeMs"),
+                            endTimeMs = obj.getLong("endTimeMs"),
+                            reason = obj.optString("reason", "service_stopped"),
+                        )
+                    )
+                }
+                if (gapEntities.isNotEmpty()) activeDao.upsertGaps(gapEntities)
+                gapsFile.delete()
+            }
+        }
+
+        if (stateFile.exists()) {
+            runCatching {
+                val obj = JSONObject(stateFile.readText(Charsets.UTF_8))
+                activeDao.setMeta(CaptureMetaEntity(META_PAUSED, if (obj.optBoolean("paused", false)) "1" else "0"))
+                if (obj.has("pausedAtMs") && !obj.isNull("pausedAtMs")) {
+                    activeDao.setMeta(CaptureMetaEntity(META_PAUSED_AT_MS, obj.optLong("pausedAtMs").toString()))
+                }
+                if (obj.has("lastSyncMs") && !obj.isNull("lastSyncMs")) {
+                    activeDao.setMeta(CaptureMetaEntity(META_LAST_SYNC_MS, obj.optLong("lastSyncMs").toString()))
+                }
+                stateFile.delete()
+            }
+        }
+    }
+
+    private fun closeLastOpenSwitchLocked(endTimeMs: Long) {
+        val current = _switches.value.toMutableList()
+        val last = current.lastOrNull() ?: return
+        if (last.endTimeMs == null && endTimeMs >= last.startTimeMs) {
+            val closed = last.copy(endTimeMs = endTimeMs)
+            current[current.lastIndex] = closed
+            runCatching { dao?.upsertEvent(closed.toEntity()) }
+            _switches.value = current
+        }
+    }
+
+    private fun appendGapLocked(gap: CaptureGapRecord) {
+        val updated = (_gaps.value + gap).sortedByDescending { it.startTimeMs }.take(500)
+        runCatching { dao?.upsertGap(gap.toEntity()) }
+            .onFailure { lastError = "Failed to save gap to encrypted DB: ${it.message}" }
+        _gaps.value = updated
+    }
+
+    private fun persistSwitchesLocked(normalized: List<AppSwitchRecord>, previousLast: AppSwitchRecord?) {
+        val activeDao = dao ?: return
+        try {
+            val tail = normalized.takeLast(2).map { it.toEntity() }
+            if (tail.isNotEmpty()) activeDao.upsertEvents(tail)
+            if (previousLast != null && tail.none { it.id == previousLast.id }) {
+                normalized.firstOrNull { it.id == previousLast.id }?.let { activeDao.upsertEvent(it.toEntity()) }
+            }
+        } catch (e: Throwable) {
+            lastError = "Failed to write to encrypted DB: ${e.message}"
+        }
+    }
+
+    private fun persistAllSwitchesLocked(records: List<AppSwitchRecord>) {
+        val activeDao = dao ?: return
+        try {
+            activeDao.upsertEvents(records.map { it.toEntity() })
+        } catch (e: Throwable) {
+            lastError = "Failed to sync switches to encrypted DB: ${e.message}"
+        }
+    }
+
+    private fun persistMetaLocked() {
+        val activeDao = dao ?: return
+        try {
+            activeDao.setMeta(CaptureMetaEntity(META_PAUSED, if (paused) "1" else "0"))
+            activeDao.setMeta(CaptureMetaEntity(META_PAUSED_AT_MS, pausedAtMs?.toString() ?: ""))
+            activeDao.setMeta(CaptureMetaEntity(META_LAST_SYNC_MS, lastSyncMs?.toString() ?: ""))
+        } catch (e: Throwable) {
+            lastError = "Failed to save capture metadata: ${e.message}"
+        }
+    }
+
+    private fun emitHealthLocked() {
+        val last = _switches.value.lastOrNull()
+        _health.value = CaptureHealthState(
+            isPaused = paused,
+            accessibilityConnected = accessibilityConnected,
+            databaseEncrypted = databaseEncrypted,
+            lastSwitchMs = last?.startTimeMs,
+            lastAppLabel = last?.appLabel,
+            lastPackageName = last?.packageName,
+            lastSourceOrigin = last?.sourceOrigin,
+            totalSwitches = _switches.value.size,
+            lastSyncMs = lastSyncMs,
+            lastError = lastError,
+        )
+    }
+
+    private fun MemoryEventEntity.toSwitchDomain(): AppSwitchRecord = AppSwitchRecord(
+        id = id,
+        stepNumber = 0,
+        packageName = packageName,
+        appLabel = appLabel,
+        startTimeMs = startTimeMs,
+        endTimeMs = endTimeMs,
+        timezoneId = timezoneId,
+        sourceOrigin = sourceOrigin,
+        screenTitle = screenTitle,
+        accountOrChat = accountOrChat,
+        folder = folder,
+        urlOrDeepLink = urlOrDeepLink,
+        linkOrigin = linkOrigin,
+        openedViaLink = openedViaLink,
+        searchWords = searchWords,
+        skimmed = skimmed,
+    )
+
+    private fun MemoryEventEntity.toScreenItemDomain(): ScreenItemRecord = ScreenItemRecord(
+        id = id,
+        eventKind = eventKind,
+        contentType = contentType ?: "item",
+        packageName = packageName,
+        appLabel = appLabel,
+        title = screenTitle,
+        caption = captionText,
+        accountOrChannel = accountOrChat,
+        folder = folder,
+        fileName = fileName,
+        urlOrDeepLink = urlOrDeepLink,
+        linkOrigin = linkOrigin,
+        searchWords = searchWords,
+        startTimeMs = startTimeMs,
+        endTimeMs = endTimeMs,
+        timezoneId = timezoneId,
+        sourceOrigin = sourceOrigin,
+        uniqueImageId = uniqueImageId,
+        encryptedSnapshotPath = encryptedSnapshotPath,
+        mediaDurationMs = mediaDurationMs,
+        mediaPositionMs = mediaPositionMs,
+        skimmed = skimmed,
+        uncertain = uncertain,
+    )
+
+    private fun AppSwitchRecord.toEntity(): MemoryEventEntity = MemoryEventEntity(
+        id = id,
+        startTimeMs = startTimeMs,
+        endTimeMs = endTimeMs,
+        timezoneId = timezoneId,
+        appLabel = appLabel,
+        packageName = packageName,
+        screenTitle = screenTitle,
+        folder = folder,
+        accountOrChat = accountOrChat,
+        urlOrDeepLink = urlOrDeepLink,
+        linkOrigin = linkOrigin,
+        openedViaLink = openedViaLink,
+        searchWords = searchWords,
+        sourceOrigin = sourceOrigin,
+        skimmed = skimmed,
+        eventKind = "app_switch",
+    )
+
+    private fun ScreenItemRecord.toEntity(): MemoryEventEntity = MemoryEventEntity(
+        id = id,
+        startTimeMs = startTimeMs,
+        endTimeMs = endTimeMs,
+        timezoneId = timezoneId,
+        appLabel = appLabel,
+        packageName = packageName,
+        screenTitle = title,
+        captionText = caption,
+        folder = folder,
+        fileName = fileName,
+        accountOrChat = accountOrChannel,
+        urlOrDeepLink = urlOrDeepLink,
+        linkOrigin = linkOrigin,
+        searchWords = searchWords,
+        encryptedSnapshotPath = encryptedSnapshotPath,
+        uniqueImageId = uniqueImageId,
+        contentType = contentType,
+        sourceOrigin = sourceOrigin,
+        mediaDurationMs = mediaDurationMs,
+        mediaPositionMs = mediaPositionMs,
+        skimmed = skimmed,
+        uncertain = uncertain,
+        eventKind = eventKind,
+    )
+
+    private fun CaptureGapEntity.toDomain(): CaptureGapRecord = CaptureGapRecord(
+        id = id,
+        startTimeMs = startTimeMs,
+        endTimeMs = endTimeMs,
+        reason = reason,
+    )
+
+    private fun CaptureGapRecord.toEntity(): CaptureGapEntity = CaptureGapEntity(
+        id = id,
+        startTimeMs = startTimeMs,
+        endTimeMs = endTimeMs,
+        reason = reason,
+    )
+
+    companion object {
+        private const val META_PAUSED = "paused"
+        private const val META_PAUSED_AT_MS = "paused_at_ms"
+        private const val META_LAST_SYNC_MS = "last_sync_ms"
+        private const val META_PREFERRED_BROWSER = "preferred_browser_pkg"
+        private const val META_YOUTUBE_API_KEY = "youtube_api_key"
+        private const val META_FACE_GROUPING = "face_grouping_enabled"
+        private const val META_PAUSE_UNTIL_MS = "pause_until_ms"
+        private const val META_EXCLUDED_PKGS = "user_excluded_pkgs"
+        private const val META_STORAGE_LIMIT_MB = "storage_limit_mb"
+        private const val META_AUTO_DELETE_DAYS = "auto_delete_days"
+        private const val META_BIOMETRIC_LOCK = "biometric_lock_enabled"
+
+        @Volatile
+        private var instance: AppSwitchStore? = null
+
+        fun get(context: Context): AppSwitchStore =
+            instance ?: synchronized(this) {
+                instance ?: AppSwitchStore(context.applicationContext).also { instance = it }
+            }
+    }
+}

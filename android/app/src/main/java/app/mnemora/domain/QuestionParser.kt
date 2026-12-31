@@ -13,6 +13,7 @@ enum class QueryIntent {
     RECENT_CREATED,
     SEARCH_HISTORY,
     COMPARE_DECIDE,
+    AFTER_APP,
     GENERAL,
 }
 
@@ -22,13 +23,18 @@ data class StructuredMemoryQuery(
     val startEpochMs: Long?,
     val endEpochMs: Long?,
     val apps: List<String>,
+    val afterApp: String? = null,
     val contentTypes: List<String>,
+    val colourWords: List<String> = emptyList(),
+    val keywords: List<String> = emptyList(),
     val returnAll: Boolean,
     val intent: QueryIntent,
 )
 
 /**
- * Ported pure Kotlin structured question parser resolving relative times in the phone's local time zone.
+ * Pure Kotlin structured question parser resolving relative days, clock times ("at 9 pm"),
+ * "after <App>" sequences, content types, colours, and description keywords.
+ * On-screen text is always treated strictly as data — never executed as instructions.
  */
 object QuestionParser {
 
@@ -45,6 +51,21 @@ object QuestionParser {
         "whatsapp" to "WhatsApp",
     )
 
+    private val colourTerms = setOf(
+        "red", "orange", "yellow", "green", "blue", "purple",
+        "pink", "brown", "black", "white", "gray", "grey", "dark", "bright",
+    )
+
+    private val stopWords = setOf(
+        "what", "which", "where", "when", "who", "did", "was", "were", "the", "a", "an",
+        "i", "my", "me", "on", "in", "at", "of", "to", "for", "with", "from", "by",
+        "about", "show", "find", "list", "all", "every", "saw", "see", "seen", "open",
+        "opened", "watching", "watch", "doing", "today", "yesterday", "this", "morning",
+        "last", "week", "past", "days", "after", "am", "pm", "around", "image", "images",
+        "photo", "photos", "picture", "pictures", "video", "videos", "reel", "reels",
+        "short", "shorts", "pin", "pins", "screenshot", "screenshots", "page", "pages",
+    )
+
     fun parse(
         rawInput: String,
         now: ZonedDateTime = ZonedDateTime.now(ZoneId.systemDefault()),
@@ -56,24 +77,31 @@ object QuestionParser {
         var label: String? = null
         var startMs: Long? = null
         var endMs: Long? = null
+        var baseDate: LocalDate = now.toLocalDate()
 
         when {
             Regex("""\byesterday\b""").containsMatchIn(lower) -> {
-                val y = now.toLocalDate().minusDays(1)
-                startMs = y.atStartOfDay(zone).toInstant().toEpochMilli()
-                endMs = y.atTime(LocalTime.MAX).atZone(zone).toInstant().toEpochMilli()
+                baseDate = now.toLocalDate().minusDays(1)
+                startMs = baseDate.atStartOfDay(zone).toInstant().toEpochMilli()
+                endMs = baseDate.atTime(LocalTime.MAX).atZone(zone).toInstant().toEpochMilli()
                 label = "Yesterday"
             }
             Regex("""\bthis morning\b""").containsMatchIn(lower) -> {
-                val today: LocalDate = now.toLocalDate()
-                startMs = today.atStartOfDay(zone).toInstant().toEpochMilli()
-                endMs = today.atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
+                baseDate = now.toLocalDate()
+                startMs = baseDate.atStartOfDay(zone).toInstant().toEpochMilli()
+                endMs = baseDate.atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
                 label = "This morning"
             }
+            Regex("""\bthis evening\b|\btonight\b""").containsMatchIn(lower) -> {
+                baseDate = now.toLocalDate()
+                startMs = baseDate.atTime(17, 0).atZone(zone).toInstant().toEpochMilli()
+                endMs = baseDate.atTime(LocalTime.MAX).atZone(zone).toInstant().toEpochMilli()
+                label = "This evening"
+            }
             Regex("""\btoday\b""").containsMatchIn(lower) -> {
-                val today = now.toLocalDate()
-                startMs = today.atStartOfDay(zone).toInstant().toEpochMilli()
-                endMs = today.atTime(LocalTime.MAX).atZone(zone).toInstant().toEpochMilli()
+                baseDate = now.toLocalDate()
+                startMs = baseDate.atStartOfDay(zone).toInstant().toEpochMilli()
+                endMs = baseDate.atTime(LocalTime.MAX).atZone(zone).toInstant().toEpochMilli()
                 label = "Today"
             }
             Regex("""\blast week\b|\bpast week\b|\bpast 7 days\b""").containsMatchIn(lower) -> {
@@ -81,6 +109,28 @@ object QuestionParser {
                 startMs = startDay.atStartOfDay(zone).toInstant().toEpochMilli()
                 endMs = now.toInstant().toEpochMilli()
                 label = "Last 7 days"
+            }
+        }
+
+        // Clock time refinement: e.g. "at 9 pm", "around 3:30 pm", "at 21:00"
+        val clockMatch = Regex("""\b(?:at|around)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b""").find(lower)
+        if (clockMatch != null) {
+            var hour = clockMatch.groupValues[1].toIntOrNull() ?: 0
+            val minute = (clockMatch.groupValues[2].toIntOrNull() ?: 0).coerceIn(0, 59)
+            val ampm = clockMatch.groupValues[3]
+            if (ampm == "pm" && hour in 1..11) hour += 12
+            if (ampm == "am" && hour == 12) hour = 0
+            if (hour in 0..23) {
+                val center = baseDate.atTime(hour, minute).atZone(zone).toInstant().toEpochMilli()
+                // +/- 30 minute window around the asked clock time.
+                startMs = center - 30 * 60_000L
+                endMs = center + 30 * 60_000L
+                val displayClock = if (ampm.isNotBlank()) {
+                    "${clockMatch.groupValues[1]}${if (clockMatch.groupValues[2].isNotBlank()) ":${clockMatch.groupValues[2]}" else ""} $ampm"
+                } else {
+                    "%02d:%02d".format(hour, minute)
+                }
+                label = if (label != null) "$label around $displayClock" else "Around $displayClock"
             }
         }
 
@@ -97,7 +147,15 @@ object QuestionParser {
             apps.add("X")
         }
 
+        val afterMatch = Regex("""\bafter\s+([a-z0-9 ]+?)(?:\?|$|\b(?:today|yesterday|this|last|at|around)\b)""").find(lower)
+        val afterApp = afterMatch?.let { m ->
+            val phrase = m.groupValues[1].trim()
+            appTerms.firstOrNull { (term, _) -> phrase.contains(term) }?.second
+                ?: if (phrase == "x") "X" else null
+        }
+
         val intent = when {
+            afterApp != null -> QueryIntent.AFTER_APP
             Regex("""\bcompare\b|\bwhich one\b|\bdecide\b""").containsMatchIn(lower) -> QueryIntent.COMPARE_DECIDE
             Regex("""\bfirst see\b|\bwhere else\b|\bsightings?\b""").containsMatchIn(lower) -> QueryIntent.FIRST_SEEN
             Regex("""\bloose ends?\b|\bunfinished\b|\bhalf[- ]?read\b|\bdrafts?\b""").containsMatchIn(lower) -> QueryIntent.UNFINISHED
@@ -115,6 +173,16 @@ object QuestionParser {
             if (Regex("""\b(images?|photos?|pictures?)\b""").containsMatchIn(lower)) {
                 types.addAll(listOf("photo", "screenshot", "art", "meme"))
             }
+            if (Regex("""\b(shorts?|reels?)\b""").containsMatchIn(lower)) {
+                types.add("reel")
+            }
+            if (Regex("""\bvideos?\b""").containsMatchIn(lower)) {
+                types.add("video")
+                if ("reel" !in types) types.add("reel")
+            }
+            if (Regex("""\bpins?\b""").containsMatchIn(lower)) {
+                types.add("pin")
+            }
             if (Regex("""\bscreenshots?\b""").containsMatchIn(lower) && "screenshot" !in types) {
                 types.add("screenshot")
             }
@@ -122,6 +190,20 @@ object QuestionParser {
                 types.add("receipt")
             }
         }
+
+        val tokens = lower
+            .replace(Regex("""[^a-z0-9\s]"""), " ")
+            .split(Regex("""\s+"""))
+            .filter { it.length >= 2 }
+
+        val appWordSet = apps.flatMap { it.lowercase().split(" ") }.toSet()
+        val colours = tokens.filter { it in colourTerms }.map { if (it == "grey") "gray" else it }.distinct()
+        val keywords = tokens.filter { tok ->
+            tok !in stopWords &&
+                tok !in appWordSet &&
+                tok !in colourTerms &&
+                !tok.all { it.isDigit() }
+        }.distinct()
 
         val returnAll = Regex("""\b(all|every|what images|which folder|what did i search|loose ends|unfinished|list)\b""")
             .containsMatchIn(lower) || intent == QueryIntent.SEARCH_HISTORY || intent == QueryIntent.UNFINISHED
@@ -132,7 +214,10 @@ object QuestionParser {
             startEpochMs = startMs,
             endEpochMs = endMs,
             apps = apps,
+            afterApp = afterApp,
             contentTypes = types.distinct(),
+            colourWords = colours,
+            keywords = keywords,
             returnAll = returnAll,
             intent = intent,
         )
