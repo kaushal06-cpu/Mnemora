@@ -63,7 +63,7 @@ object BrowserAndLinkRules {
     fun extractShareableSocialUrl(rawText: String?): Pair<String, String>? {
         if (rawText.isNullOrBlank()) return null
         val match = Regex("""https?://[^\s"'<>]+""").find(rawText) ?: return null
-        val url = match.value.trimEnd('.', ',', ';', ')', ']')
+        val url = match.value.trimEnd('.', ',', ';', ')', ']', '!')
         val lower = url.lowercase()
         return when {
             lower.contains("instagram.com/") -> url to "Instagram"
