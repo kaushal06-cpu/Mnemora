@@ -191,6 +191,13 @@ class UsageAndMediaImporter(private val context: Context) {
 
     /**
      * Records newly added/changed images & videos in MediaStore since the last check.
+     *
+     * Timestamp fix: this now stores and keys items by DATE_ADDED (when the file was first
+     * created), not DATE_MODIFIED. DATE_MODIFIED is bumped by things that are not the original
+     * event — a cloud backup touching the file, a gallery edit, a media rescan — and the id used
+     * to carry DATE_MODIFIED too, so every such touch created a brand-new duplicate row stamped
+     * "now" instead of updating the one row already saved for that file. That is why an old photo
+     * could appear to happen today. DATE_MODIFIED is still used only to find what changed recently.
      */
     fun syncRecentCreatedMediaFiles(store: AppSwitchStore, lookbackHours: Int = 24) {
         if (!store.isFirstRunExclusionsCompleted()) return
@@ -203,11 +210,12 @@ class UsageAndMediaImporter(private val context: Context) {
             MediaStore.MediaColumns._ID,
             MediaStore.MediaColumns.DISPLAY_NAME,
             MediaStore.MediaColumns.RELATIVE_PATH,
+            MediaStore.MediaColumns.DATE_ADDED,
             MediaStore.MediaColumns.DATE_MODIFIED,
         )
         val selection = "${MediaStore.MediaColumns.DATE_MODIFIED} >= ?"
         val args = arrayOf(cutoffSec.toString())
-        val sort = "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+        val sort = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
 
         listOf(
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI to "photo",
@@ -218,16 +226,19 @@ class UsageAndMediaImporter(private val context: Context) {
                     val idIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
                     val nameIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
                     val pathIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.RELATIVE_PATH)
-                    val modIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
+                    val addedIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
                     var count = 0
                     while (cursor.moveToNext() && count < 40) {
                         val id = cursor.getLong(idIdx)
                         val name = cursor.getString(nameIdx) ?: continue
                         val relPath = cursor.getString(pathIdx)
-                        val modMs = cursor.getLong(modIdx) * 1_000L
+                        // True event time: when the file was first created, not last touched.
+                        val addedMs = cursor.getLong(addedIdx) * 1_000L
                         items.add(
                             ScreenItemRecord(
-                                id = "ms-$kind-$id-$modMs",
+                                // Stable id: one row per file. A later DATE_MODIFIED touch now
+                                // updates this same row instead of inserting a new, wrongly timed one.
+                                id = "ms-$kind-$id",
                                 eventKind = "file_change",
                                 contentType = kind,
                                 packageName = "android.mediastore",
@@ -240,8 +251,8 @@ class UsageAndMediaImporter(private val context: Context) {
                                 urlOrDeepLink = "$uri/$id",
                                 linkOrigin = "mediastore",
                                 searchWords = null,
-                                startTimeMs = modMs,
-                                endTimeMs = modMs,
+                                startTimeMs = addedMs,
+                                endTimeMs = addedMs,
                                 timezoneId = zoneId,
                                 sourceOrigin = "mediastore",
                                 uniqueImageId = null,
