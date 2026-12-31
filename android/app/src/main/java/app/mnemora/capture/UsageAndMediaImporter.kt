@@ -47,6 +47,30 @@ class UsageAndMediaImporter(private val context: Context) {
 
         while (events.hasNextEvent()) {
             events.getNextEvent(event)
+            if (event.eventType == UsageEvents.Event.SCREEN_NON_INTERACTIVE ||
+                event.eventType == UsageEvents.Event.KEYGUARD_SHOWN
+            ) {
+                val ts = event.timeStamp
+                val prevPkg = openPkg
+                if (prevPkg != null) {
+                    result.add(
+                        AppSwitchRecord(
+                            id = "ue-${openStartMs}-${prevPkg.hashCode()}",
+                            stepNumber = 0,
+                            packageName = prevPkg,
+                            appLabel = "",
+                            startTimeMs = openStartMs,
+                            endTimeMs = ts.coerceAtLeast(openStartMs),
+                            timezoneId = zoneId,
+                            sourceOrigin = "usage_events",
+                        )
+                    )
+                    openPkg = null
+                    openStartMs = 0L
+                }
+                continue
+            }
+
             val pkg = event.packageName ?: continue
             if (shouldIgnorePackage(pkg, keyboardPkg, userExcluded)) continue
 
@@ -119,6 +143,7 @@ class UsageAndMediaImporter(private val context: Context) {
         store: AppSwitchStore,
         hoursBack: Int = 24,
     ): Int {
+        if (!store.isFirstRunExclusionsCompleted()) return 0
         if (!PermissionHelpers.isUsageAccessGranted(context)) {
             return -1
         }
@@ -168,6 +193,7 @@ class UsageAndMediaImporter(private val context: Context) {
      * Records newly added/changed images & videos in MediaStore since the last check.
      */
     fun syncRecentCreatedMediaFiles(store: AppSwitchStore, lookbackHours: Int = 24) {
+        if (!store.isFirstRunExclusionsCompleted()) return
         if (!PermissionHelpers.hasMediaReadPermission(context)) return
         val cutoffSec = (System.currentTimeMillis() - lookbackHours * 3_600_000L) / 1_000L
         val zoneId = ZoneId.systemDefault().id

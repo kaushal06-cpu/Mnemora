@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import app.mnemora.capture.CaptureKeepAliveService
+import app.mnemora.capture.EveningSummaryWorker
 import app.mnemora.capture.RecognitionWorker
 import app.mnemora.capture.UsageAndMediaImporter
 import app.mnemora.data.AppSwitchStore
@@ -40,6 +41,7 @@ class MainActivity : FragmentActivity() {
 
         UsageAndMediaImporter(this).syncRecentUsageSwitches(store, hoursBack = 24)
         RecognitionWorker.scheduleWhileCharging(this)
+        EveningSummaryWorker.scheduleDaily(this)
         CaptureKeepAliveService.ensureRunning(this)
         Thread {
             store.enforceRetentionPolicySync()

@@ -85,4 +85,69 @@ object ScreenItemRules {
         url.orEmpty().trim().lowercase().take(120),
         searchWords.orEmpty().trim().lowercase().take(80),
     ).joinToString("|")
+
+    /**
+     * Privacy guard: only inspect a window when its own package matches the event package
+     * and neither is excluded, system UI, the active keyboard, or Mnemora itself.
+     */
+    fun shouldInspectWindow(
+        eventPackage: String?,
+        windowPackage: String?,
+        ownPackage: String,
+        keyboardPackage: String?,
+        isExcluded: (String) -> Boolean,
+    ): Boolean {
+        if (eventPackage.isNullOrBlank() || windowPackage.isNullOrBlank()) return false
+        if (windowPackage != eventPackage) return false
+        if (windowPackage == ownPackage || windowPackage == "com.android.systemui") return false
+        if (!keyboardPackage.isNullOrBlank() && windowPackage == keyboardPackage) return false
+        if (isExcluded(windowPackage)) return false
+        return true
+    }
+
+    /**
+     * Ends the currently open screen item on every app switch, including switches to excluded apps
+     * and to Mnemora itself. Ignores transient soft-keyboard popups and systemui overlays.
+     */
+    fun shouldCloseActiveItemOnAppChange(
+        activeItemPackage: String?,
+        incomingPackage: String?,
+        keyboardPackage: String?,
+    ): Boolean {
+        if (activeItemPackage.isNullOrBlank() || incomingPackage.isNullOrBlank()) return false
+        if (incomingPackage == activeItemPackage) return false
+        if (incomingPackage == "com.android.systemui") return false
+        if (!keyboardPackage.isNullOrBlank() && incomingPackage == keyboardPackage) return false
+        return true
+    }
+
+    /**
+     * Ranks Accessibility nodes so media areas and primary content are read before small UI chrome
+     * within MAX_NODES_PER_PASS.
+     */
+    fun nodePriorityScore(
+        className: String,
+        widthPx: Int,
+        heightPx: Int,
+        hasText: Boolean,
+        hasViewId: Boolean,
+        hasContentDesc: Boolean,
+    ): Int {
+        var score = 0
+        val area = widthPx.coerceAtLeast(0).toLong() * heightPx.coerceAtLeast(0).toLong()
+        val isMediaView = className.contains("VideoView", ignoreCase = true) ||
+            className.contains("TextureView", ignoreCase = true) ||
+            className.contains("SurfaceView", ignoreCase = true) ||
+            className.contains("ImageView", ignoreCase = true)
+        val isContainer = className.contains("RecyclerView", ignoreCase = true) ||
+            className.contains("ViewPager", ignoreCase = true) ||
+            className.contains("WebView", ignoreCase = true) ||
+            className.contains("ScrollView", ignoreCase = true)
+        if (isMediaView && widthPx >= 120 && heightPx >= 120) score += 100
+        if (isContainer) score += 60
+        if (hasViewId) score += 25
+        if (hasText || hasContentDesc) score += 20
+        if (area >= 48_000L) score += 15
+        return score
+    }
 }

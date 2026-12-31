@@ -124,6 +124,36 @@ fun MnemoraApp(vm: MnemoraViewModel = viewModel()) {
     val askHistory by store.askHistory.collectAsState()
     val imageAnalyses by store.imageAnalyses.collectAsState()
     val health by store.health.collectAsState()
+    val vaultReady by store.vaultReady.collectAsState()
+    val firstRunExclusionsDone by store.firstRunExclusionsDone.collectAsState()
+
+    if (!vaultReady) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+        ) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                FingerKnotLogo(size = 44.dp)
+            }
+        }
+        return
+    }
+
+    if (!firstRunExclusionsDone) {
+        FirstRunExclusionsScreen(
+            store = store,
+            onDone = {
+                UsageAndMediaImporter(context).syncRecentUsageSwitches(store, hoursBack = 24)
+                UsageAndMediaImporter(context).syncRecentCreatedMediaFiles(store, lookbackHours = 24)
+                CaptureKeepAliveService.ensureRunning(context)
+            },
+        )
+        return
+    }
 
     val dayPage = remember(selectedDate, switches, gaps) {
         DayBookBuilder.build(
@@ -224,6 +254,7 @@ fun MnemoraApp(vm: MnemoraViewModel = viewModel()) {
                     store = store,
                     selectedDate = selectedDate,
                     dayPage = dayPage,
+                    allSwitches = switches,
                     allScreenItems = screenItems,
                     health = health,
                     permissions = permissions,
@@ -326,6 +357,7 @@ private fun Phase1DayBookScreen(
     store: AppSwitchStore,
     selectedDate: LocalDate,
     dayPage: DayBookPage,
+    allSwitches: List<AppSwitchRecord>,
     allScreenItems: List<ScreenItemRecord>,
     health: CaptureHealthState,
     permissions: PermissionSnapshot,
@@ -337,6 +369,11 @@ private fun Phase1DayBookScreen(
     onRequestMedia: () -> Unit,
 ) {
     val sessionsOrdered = remember(dayPage.sessions) { dayPage.sessions.asReversed() }
+    val openSwitch = remember(allSwitches) { allSwitches.lastOrNull { it.endTimeMs == null } }
+    val openItem = remember(allScreenItems, openSwitch?.packageName) {
+        if (openSwitch == null) null
+        else allScreenItems.firstOrNull { it.endTimeMs == null && it.packageName == openSwitch.packageName }
+    }
     val dayItems = remember(selectedDate, allScreenItems) {
         val zoneId = ZoneId.systemDefault()
         val startMs = selectedDate.atStartOfDay(zoneId).toInstant().toEpochMilli()
@@ -367,6 +404,14 @@ private fun Phase1DayBookScreen(
                     onSelectDate = onSelectDate,
                 )
             }
+        }
+
+        item {
+            NowLiveCard(
+                openSwitch = openSwitch,
+                openItem = openItem,
+                isPaused = health.isPaused,
+            )
         }
 
         item {
@@ -538,6 +583,13 @@ private fun HealthCard(
         health.lastSyncMs?.let { syncMs ->
             Text(
                 text = "Last UsageEvents sync: ${AppSwitchFormatter.formatClockTime(syncMs)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+            )
+        }
+        if (health.lastPassNodes > 0) {
+            Text(
+                text = "Last screen pass: ${health.lastPassNodes} nodes in ${health.lastPassMs} ms",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
             )
@@ -946,6 +998,12 @@ private fun Phase1SettingsScreen(
             Phase5PrivacyControlsCard(context = context, store = store, onChanged = onRefresh)
         }
         item {
+            CaptureCheckCard(store = store)
+        }
+        item {
+            EveningSummaryAndBackupCard(context = context, store = store)
+        }
+        item {
             PermissionGuideCard(
                 context = context,
                 permissions = permissions,
@@ -1124,6 +1182,196 @@ private fun Phase5PrivacyControlsCard(
         }
 
         statusNote?.let {
+            Text(it, style = MaterialTheme.typography.labelSmall, color = Verdigris)
+        }
+    }
+}
+
+@Composable
+private fun CaptureCheckCard(store: AppSwitchStore) {
+    val armed by store.captureCheckArmed.collectAsState()
+    val rawReport by store.captureCheckReport.collectAsState()
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+            .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "Capture check",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = "Inspects what Mnemora can read from the next app window you open, so adapters can be tuned for your app versions. Saved only when you start it.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.76f),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { store.armCaptureCheck() }) {
+                Text(if (armed) "Armed — open an app" else "Check next app")
+            }
+            if (!rawReport.isNullOrBlank()) {
+                OutlinedButton(onClick = { store.deleteCaptureCheckReport() }) {
+                    Text("Delete result")
+                }
+            }
+        }
+        if (!rawReport.isNullOrBlank()) {
+            val formatted = remember(rawReport) {
+                runCatching {
+                    val o = org.json.JSONObject(rawReport)
+                    buildString {
+                        append("App: ${o.optString("appLabel")} (${o.optString("windowPkg")})\n")
+                        append("Event pkg: ${o.optString("eventPkg")}\n")
+                        append("Read: ${o.optInt("nodesVisited")} nodes in ${o.optLong("elapsedMs")} ms · ${o.optInt("mediaBoundsCount")} media area(s)\n")
+                        val ids = o.optJSONArray("viewIds")
+                        if (ids != null && ids.length() > 0) {
+                            append("View IDs (${ids.length()}): ")
+                            append((0 until minOf(ids.length(), 10)).joinToString(", ") { ids.optString(it) })
+                            append('\n')
+                        }
+                        val txts = o.optJSONArray("texts")
+                        if (txts != null && txts.length() > 0) {
+                            append("Sample texts (${txts.length()}): ")
+                            append((0 until minOf(txts.length(), 8)).joinToString(" | ") { txts.optString(it).take(40) })
+                        }
+                    }
+                }.getOrDefault(rawReport)
+            }
+            Text(
+                text = formatted,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun EveningSummaryAndBackupCard(
+    context: Context,
+    store: AppSwitchStore,
+) {
+    var passphrase by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf<String?>(null) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        if (passphrase.length < 6) {
+            status = "Enter a passphrase of at least 6 characters first."
+            return@rememberLauncherForActivityResult
+        }
+        Thread {
+            val result = runCatching {
+                val payload = store.exportBackupPayload()
+                val encrypted = app.mnemora.data.EncryptedBackupManager.encryptBackup(payload, passphrase)
+                context.contentResolver.openOutputStream(uri)?.use { it.write(encrypted) }
+                    ?: error("Could not open file for writing.")
+                "Exported ${payload.switches.size} switch(es), ${payload.items.size} item(s)."
+            }
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                status = result.getOrElse { "Export failed: ${it.message}" }
+            }
+        }.start()
+    }
+
+    val restoreLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        if (passphrase.length < 6) {
+            status = "Enter your backup passphrase first."
+            return@rememberLauncherForActivityResult
+        }
+        Thread {
+            val result = runCatching {
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: error("Could not read selected file.")
+                val payload = app.mnemora.data.EncryptedBackupManager.decryptBackup(bytes, passphrase)
+                store.mergeBackupPayload(payload)
+                "Restored ${payload.switches.size} switch(es), ${payload.items.size} item(s), ${payload.gaps.size} gap(s)."
+            }
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                status = result.getOrElse { "Restore failed: ${it.message}" }
+            }
+        }.start()
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+            .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "Evening summary & encrypted backup",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = "One daily notification around 9:00 pm with tracked apps and unfinished items.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.76f),
+        )
+        OutlinedButton(
+            onClick = {
+                val sent = app.mnemora.capture.EveningSummaryWorker.postSummaryNow(context)
+                status = if (sent) "Evening summary sent." else "Allow notification permission first."
+            },
+        ) {
+            Text("Send summary now")
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+
+        Text(
+            text = "Encrypted export & restore (metadata only; screenshot files stay on this device). Protected with PBKDF2 + AES-256-GCM.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.76f),
+        )
+        androidx.compose.material3.OutlinedTextField(
+            value = passphrase,
+            onValueChange = { passphrase = it },
+            singleLine = true,
+            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Backup passphrase (min 6 chars)") },
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = {
+                    if (passphrase.length < 6) {
+                        status = "Enter a passphrase of at least 6 characters first."
+                    } else {
+                        exportLauncher.launch("mnemora-backup.mnbk")
+                    }
+                },
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("Export backup", maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = {
+                    if (passphrase.length < 6) {
+                        status = "Enter your backup passphrase first."
+                    } else {
+                        restoreLauncher.launch(arrayOf("*/*"))
+                    }
+                },
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("Restore backup", maxLines = 1)
+            }
+        }
+        status?.let {
             Text(it, style = MaterialTheme.typography.labelSmall, color = Verdigris)
         }
     }

@@ -8,10 +8,10 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
 
-// Mnemora v2 runs strictly offline with zero outbound AI/cloud calls.
-// This server only serves the local Loom design & Remembrance String approval studio on port 3000.
+// Mnemora runs natively on Android (android/).
+// This server only serves the plain Android-notice landing page so the workspace stays runnable.
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, offlineOnly: true });
+  res.json({ ok: true, platform: 'android' });
 });
 
 async function startServer() {
@@ -21,7 +21,7 @@ async function startServer() {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
-      appType: 'spa',
+      appType: 'mpa',
     });
     app.use(vite.middlewares);
   } else {
@@ -33,7 +33,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Mnemora Loom studio listening on http://localhost:${PORT}`);
+    console.log(`Mnemora Android notice page listening on http://localhost:${PORT}`);
   });
 }
 

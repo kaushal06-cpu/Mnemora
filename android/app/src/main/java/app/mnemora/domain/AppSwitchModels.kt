@@ -46,6 +46,8 @@ data class CaptureHealthState(
     val lastSourceOrigin: String? = null,
     val totalSwitches: Int = 0,
     val lastSyncMs: Long? = null,
+    val lastPassNodes: Int = 0,
+    val lastPassMs: Long = 0L,
     val lastError: String? = null,
 )
 

@@ -1,9 +1,14 @@
 package app.mnemora.capture
 
 import android.accessibilityservice.AccessibilityService
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.os.Build
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -14,14 +19,15 @@ import java.time.ZoneId
 import java.util.UUID
 
 /**
- * Phase 2 AccessibilityService:
- * - Captures ordered app switches on TYPE_WINDOW_STATE_CHANGED.
- * - Extracts screen items (videos, reels, pins, photos, pages, searches, chats) using the 12 adapters.
- * - Combines YouTube/media metadata from MnemoraMediaListenerService (when Notification Access is granted).
- * - Matches Gallery / Google Photos items to MediaStore for real filenames & folders.
- * - Captures throttled cropped screenshots encrypted via Android Keystore AES-256-GCM.
- * - Marks short views (< 3 s) as "skimmed".
- * - Strictly skips excluded packages, password fields, Chrome incognito, and never bypasses FLAG_SECURE.
+ * AccessibilityService with v4 privacy & timing fixes:
+ * - Waits until first-run excluded-apps selection is complete before recording anything.
+ * - Ends open app sessions and items immediately on screen off (ACTION_SCREEN_OFF) and lock.
+ * - Ends the active screen item on EVERY app change, including switches to excluded apps,
+ *   Mnemora itself, and screens with nothing readable.
+ * - Reads the active window's own package name, validates it against the event package and
+ *   exclusions, and skips mismatches.
+ * - Traverses up to 450 nodes per pass with media/content areas prioritized first and measures
+ *   per-pass cost in milliseconds and node count.
  */
 class MnemoraAccessibilityService : AccessibilityService() {
 
@@ -32,15 +38,57 @@ class MnemoraAccessibilityService : AccessibilityService() {
     private var activeSignature: String? = null
     private var lastContentInspectMs: Long = 0L
     private var lastScreenshotMs: Long = 0L
+    private var receiverRegistered: Boolean = false
+
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val nowMs = System.currentTimeMillis()
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    closeActiveItem(nowMs)
+                    if (::store.isInitialized) {
+                        store.closeOpenAppSession(nowMs)
+                    }
+                }
+            }
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         store = AppSwitchStore.get(this)
         mediaImporter = UsageAndMediaImporter(this)
         store.setAccessibilityConnected(true)
-        mediaImporter.syncRecentUsageSwitches(store, hoursBack = 24)
-        mediaImporter.syncRecentCreatedMediaFiles(store, lookbackHours = 24)
+        registerScreenReceiver()
+        if (store.isFirstRunExclusionsCompleted()) {
+            mediaImporter.syncRecentUsageSwitches(store, hoursBack = 24)
+            mediaImporter.syncRecentCreatedMediaFiles(store, lookbackHours = 24)
+        }
         CaptureKeepAliveService.ensureRunning(this)
+    }
+
+    private fun registerScreenReceiver() {
+        if (receiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(screenStateReceiver, filter)
+            }
+            receiverRegistered = true
+        }
+    }
+
+    private fun unregisterScreenReceiver() {
+        if (!receiverRegistered) return
+        runCatching { unregisterReceiver(screenStateReceiver) }
+        receiverRegistered = false
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -49,19 +97,50 @@ class MnemoraAccessibilityService : AccessibilityService() {
             store = AppSwitchStore.get(this)
             mediaImporter = UsageAndMediaImporter(this)
         }
+
+        // Do not start any capture until the user completes the first-run excluded-apps choice.
+        if (!store.isFirstRunExclusionsCompleted()) return
         if (store.isPaused()) return
 
-        val pkg = ev.packageName?.toString() ?: return
-        if (pkg == packageName || pkg == "com.android.systemui") return
-
-        val keyboardPkg = PermissionHelpers.activeKeyboardPackage(this)
-        if (keyboardPkg != null && pkg == keyboardPkg) return
-        if (AppAdapterRegistry.isExcludedPackage(pkg, store.getUserExcludedPackages())) return
-
         val nowMs = System.currentTimeMillis()
+        val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        if (keyguard?.isKeyguardLocked == true) {
+            closeActiveItem(nowMs)
+            store.closeOpenAppSession(nowMs)
+            return
+        }
+
+        val eventPkg = ev.packageName?.toString() ?: return
+        val keyboardPkg = PermissionHelpers.activeKeyboardPackage(this)
+        val userExcluded = store.getUserExcludedPackages()
+
+        // Close the current item on EVERY app change (including excluded apps & Mnemora itself).
+        if (ev.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            ScreenItemRules.shouldCloseActiveItemOnAppChange(activeItem?.packageName, eventPkg, keyboardPkg)
+        ) {
+            closeActiveItem(nowMs)
+        }
+
+        if (eventPkg == packageName) {
+            if (ev.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                store.closeOpenAppSession(nowMs)
+            }
+            return
+        }
+        if (eventPkg == "com.android.systemui") return
+        if (keyboardPkg != null && eventPkg == keyboardPkg) return
+
+        if (AppAdapterRegistry.isExcludedPackage(eventPkg, userExcluded)) {
+            if (ev.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                closeActiveItem(nowMs)
+                store.closeOpenAppSession(nowMs)
+            }
+            return
+        }
+
         if (ev.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val recorded = store.recordAppSwitch(
-                packageName = pkg,
+                packageName = eventPkg,
                 startTimeMs = nowMs,
                 sourceOrigin = "accessibility",
             )
@@ -80,17 +159,50 @@ class MnemoraAccessibilityService : AccessibilityService() {
         lastContentInspectMs = nowMs
 
         val root = rootInActiveWindow ?: return
+        val passStartNs = System.nanoTime()
+        var inspectedCount = 0
         try {
+            val windowPkg = root.packageName?.toString()
+            val allowed = ScreenItemRules.shouldInspectWindow(
+                eventPackage = eventPkg,
+                windowPackage = windowPkg,
+                ownPackage = packageName,
+                keyboardPackage = keyboardPkg,
+                isExcluded = { pkg -> AppAdapterRegistry.isExcludedPackage(pkg, userExcluded) },
+            )
+            if (!allowed || windowPkg == null) {
+                if (ScreenItemRules.shouldCloseActiveItemOnAppChange(activeItem?.packageName, windowPkg, keyboardPkg)) {
+                    closeActiveItem(nowMs)
+                }
+                if (windowPkg != null && AppAdapterRegistry.isExcludedPackage(windowPkg, userExcluded)) {
+                    store.closeOpenAppSession(nowMs)
+                }
+                return
+            }
+
             val texts = mutableListOf<String>()
             val viewIds = mutableMapOf<String, String>()
             val mediaBounds = mutableListOf<Rect>()
-            var inspectedCount = 0
-            collectSafeNodes(root, texts, viewIds, mediaBounds) {
-                inspectedCount++
-                inspectedCount <= MAX_NODES_PER_PASS
-            }
+            inspectedCount = collectSafeNodesPrioritized(root, texts, viewIds, mediaBounds, MAX_NODES_PER_PASS)
 
-            val adapter = AppAdapterRegistry.forPackage(pkg)
+            val elapsedMs = (System.nanoTime() - passStartNs) / 1_000_000L
+            store.recordInspectionCost(inspectedCount, elapsedMs)
+
+            val adapter = AppAdapterRegistry.forPackage(windowPkg)
+            if (store.isCaptureCheckArmed()) {
+                val report = org.json.JSONObject().apply {
+                    put("eventPkg", eventPkg)
+                    put("windowPkg", windowPkg)
+                    put("appLabel", adapter.appLabel)
+                    put("nodesVisited", inspectedCount)
+                    put("elapsedMs", elapsedMs)
+                    put("mediaBoundsCount", mediaBounds.size)
+                    put("capturedAtMs", nowMs)
+                    put("viewIds", org.json.JSONArray(viewIds.keys.take(35)))
+                    put("texts", org.json.JSONArray(texts.take(35)))
+                }.toString()
+                store.saveCaptureCheckReport(report)
+            }
             var extracted = adapter.extract(texts, viewIds)
             if (extracted.isIncognito) {
                 closeActiveItem(nowMs)
@@ -99,8 +211,8 @@ class MnemoraAccessibilityService : AccessibilityService() {
 
             // Enrich video/audio apps with active MediaSession metadata (title, channel, duration, position).
             MnemoraMediaListenerService.refreshActiveSessions(this)
-            val mediaSnap = MnemoraMediaListenerService.latestForPackage(pkg)
-            if (mediaSnap != null && (pkg == "com.google.android.youtube" || extracted.contentType == "video")) {
+            val mediaSnap = MnemoraMediaListenerService.latestForPackage(windowPkg)
+            if (mediaSnap != null && (windowPkg == "com.google.android.youtube" || extracted.contentType == "video")) {
                 extracted = extracted.copy(
                     title = mediaSnap.title ?: extracted.title,
                     accountOrChat = mediaSnap.channelOrArtist ?: extracted.accountOrChat,
@@ -127,7 +239,13 @@ class MnemoraAccessibilityService : AccessibilityService() {
                 !extracted.searchQuery.isNullOrBlank() ||
                 matchedFileName != null
 
-            if (!hasMeaningfulData) return
+            if (!hasMeaningfulData) {
+                // Close any previous item when landing on a screen with nothing readable.
+                if (ev.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || activeItem?.packageName != windowPkg) {
+                    closeActiveItem(nowMs)
+                }
+                return
+            }
 
             val signature = ScreenItemRules.buildItemSignature(
                 appLabel = extracted.appLabel,
@@ -139,7 +257,7 @@ class MnemoraAccessibilityService : AccessibilityService() {
             )
 
             val prev = activeItem
-            if (!ScreenItemRules.isNewItem(prev?.packageName, activeSignature, pkg, signature)) {
+            if (!ScreenItemRules.isNewItem(prev?.packageName, activeSignature, windowPkg, signature)) {
                 // Same item still visible: refresh playback position if available.
                 if (prev != null && mediaSnap?.positionMs != null && mediaSnap.positionMs != prev.mediaPositionMs) {
                     val updated = prev.copy(
@@ -159,7 +277,7 @@ class MnemoraAccessibilityService : AccessibilityService() {
                 id = "item-${nowMs}-${UUID.randomUUID().toString().take(8)}",
                 eventKind = "screen_item",
                 contentType = extracted.contentType,
-                packageName = pkg,
+                packageName = windowPkg,
                 appLabel = extracted.appLabel,
                 title = extracted.title ?: matchedFileName,
                 caption = extracted.caption,
@@ -172,7 +290,7 @@ class MnemoraAccessibilityService : AccessibilityService() {
                 startTimeMs = nowMs,
                 endTimeMs = null,
                 timezoneId = ZoneId.systemDefault().id,
-                sourceOrigin = if (mediaSnap != null && pkg == "com.google.android.youtube") "media_session" else "accessibility",
+                sourceOrigin = if (mediaSnap != null && windowPkg == "com.google.android.youtube") "media_session" else "accessibility",
                 uniqueImageId = null,
                 encryptedSnapshotPath = null,
                 mediaDurationMs = mediaSnap?.durationMs,
@@ -244,68 +362,120 @@ class MnemoraAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun collectSafeNodes(
-        node: AccessibilityNodeInfo,
+    /**
+     * Priority-ordered traversal that visits media players, large containers, and labeled nodes
+     * before small UI chrome within [maxNodes]. Never recycles [root].
+     */
+    private fun collectSafeNodesPrioritized(
+        root: AccessibilityNodeInfo,
         texts: MutableList<String>,
         viewIds: MutableMap<String, String>,
         mediaBounds: MutableList<Rect>,
-        keepGoing: () -> Boolean,
-    ) {
-        if (!keepGoing()) return
-        if (node.isPassword) return // Never inspect password fields
+        maxNodes: Int,
+    ): Int {
+        data class Entry(val node: AccessibilityNodeInfo, val isRoot: Boolean, val score: Int)
+        val queue = ArrayDeque<Entry>()
+        queue.addFirst(Entry(root, isRoot = true, score = 1000))
+        var visited = 0
+        val scratchRect = Rect()
 
-        val className = node.className?.toString().orEmpty()
-        if (className.contains("ImageView", ignoreCase = true) ||
-            className.contains("VideoView", ignoreCase = true) ||
-            className.contains("TextureView", ignoreCase = true) ||
-            className.contains("SurfaceView", ignoreCase = true)
-        ) {
-            val rect = Rect()
-            node.getBoundsInScreen(rect)
-            if (rect.width() >= 240 && rect.height() >= 200) {
-                mediaBounds.add(rect)
+        while (queue.isNotEmpty() && visited < maxNodes) {
+            val current = queue.removeFirst()
+            val node = current.node
+            try {
+                if (node.isPassword) continue // Never inspect password fields
+                visited++
+
+                val className = node.className?.toString().orEmpty()
+                node.getBoundsInScreen(scratchRect)
+                if (className.contains("ImageView", ignoreCase = true) ||
+                    className.contains("VideoView", ignoreCase = true) ||
+                    className.contains("TextureView", ignoreCase = true) ||
+                    className.contains("SurfaceView", ignoreCase = true)
+                ) {
+                    if (scratchRect.width() >= 240 && scratchRect.height() >= 200) {
+                        mediaBounds.add(Rect(scratchRect))
+                    }
+                }
+
+                val text = node.text?.toString()?.trim()
+                if (!text.isNullOrEmpty()) {
+                    texts.add(text)
+                    node.viewIdResourceName?.let { id ->
+                        if (!viewIds.containsKey(id)) viewIds[id] = text
+                    }
+                } else {
+                    val desc = node.contentDescription?.toString()?.trim()
+                    if (!desc.isNullOrEmpty() && desc.length in 2..140) {
+                        texts.add(desc)
+                    }
+                }
+
+                val childCount = node.childCount
+                for (i in 0 until childCount) {
+                    if (queue.size + visited >= maxNodes * 2) break
+                    val child = node.getChild(i) ?: continue
+                    if (child.isPassword) {
+                        child.recycle()
+                        continue
+                    }
+                    child.getBoundsInScreen(scratchRect)
+                    val score = ScreenItemRules.nodePriorityScore(
+                        className = child.className?.toString().orEmpty(),
+                        widthPx = scratchRect.width(),
+                        heightPx = scratchRect.height(),
+                        hasText = !child.text.isNullOrBlank(),
+                        hasViewId = !child.viewIdResourceName.isNullOrBlank(),
+                        hasContentDesc = !child.contentDescription.isNullOrBlank(),
+                    )
+                    val entry = Entry(child, isRoot = false, score = score)
+                    if (score >= 60) {
+                        queue.addFirst(entry)
+                    } else {
+                        queue.addLast(entry)
+                    }
+                }
+            } finally {
+                if (!current.isRoot) {
+                    node.recycle()
+                }
             }
         }
 
-        val text = node.text?.toString()?.trim()
-        if (!text.isNullOrEmpty()) {
-            texts.add(text)
-            node.viewIdResourceName?.let { id ->
-                if (!viewIds.containsKey(id)) viewIds[id] = text
-            }
-        } else {
-            val desc = node.contentDescription?.toString()?.trim()
-            if (!desc.isNullOrEmpty() && desc.length in 2..140) {
-                texts.add(desc)
-            }
+        // Recycle any leftover queued children when maxNodes cap is reached.
+        while (queue.isNotEmpty()) {
+            val remaining = queue.removeFirst()
+            if (!remaining.isRoot) remaining.node.recycle()
         }
-
-        for (i in 0 until node.childCount) {
-            if (!keepGoing()) break
-            val child = node.getChild(i) ?: continue
-            collectSafeNodes(child, texts, viewIds, mediaBounds, keepGoing)
-            child.recycle()
-        }
+        return visited
     }
 
     override fun onInterrupt() {
-        closeActiveItem(System.currentTimeMillis())
+        val nowMs = System.currentTimeMillis()
+        closeActiveItem(nowMs)
         if (::store.isInitialized) {
+            store.closeOpenAppSession(nowMs)
             store.setAccessibilityConnected(false)
         }
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
-        closeActiveItem(System.currentTimeMillis())
+        val nowMs = System.currentTimeMillis()
+        closeActiveItem(nowMs)
+        unregisterScreenReceiver()
         if (::store.isInitialized) {
+            store.closeOpenAppSession(nowMs)
             store.setAccessibilityConnected(false)
         }
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
-        closeActiveItem(System.currentTimeMillis())
+        val nowMs = System.currentTimeMillis()
+        closeActiveItem(nowMs)
+        unregisterScreenReceiver()
         if (::store.isInitialized) {
+            store.closeOpenAppSession(nowMs)
             store.setAccessibilityConnected(false)
         }
         super.onDestroy()
@@ -314,6 +484,6 @@ class MnemoraAccessibilityService : AccessibilityService() {
     companion object {
         private const val CONTENT_THROTTLE_MS = 450L
         private const val SCREENSHOT_THROTTLE_MS = 1_200L
-        private const val MAX_NODES_PER_PASS = 140
+        private const val MAX_NODES_PER_PASS = 450
     }
 }

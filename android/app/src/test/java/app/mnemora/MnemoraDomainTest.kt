@@ -1,5 +1,6 @@
 package app.mnemora
 
+import app.mnemora.capture.AppAdapterRegistry
 import app.mnemora.domain.AppSwitchFormatter
 import app.mnemora.domain.AppSwitchRecord
 import app.mnemora.domain.AppSwitchSequence
@@ -11,12 +12,14 @@ import app.mnemora.domain.ImageAnalysisResult
 import app.mnemora.domain.MemoryQueryAnswer
 import app.mnemora.domain.MemoryQueryEngine
 import app.mnemora.domain.Phase5Insights
+import app.mnemora.domain.Phase6Insights
 import app.mnemora.domain.QueryIntent
 import app.mnemora.domain.QuestionParser
 import app.mnemora.domain.ScreenItemRecord
 import app.mnemora.domain.ScreenItemRules
 import app.mnemora.domain.YouTubeCandidate
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -272,5 +275,151 @@ class MnemoraDomainTest {
         val otd = Phase5Insights.onThisDay(today, switches, utc)
         assertNotNull(otd)
         assertTrue(otd?.title?.contains("2025") == true)
+    }
+
+    @Test
+    fun paymentAppsAreAlwaysExcludedByExactPackage() {
+        assertTrue(AppAdapterRegistry.isAlwaysExcludedPackage("com.phonepe.app"))
+        assertTrue(AppAdapterRegistry.isAlwaysExcludedPackage("com.google.android.apps.nbu.paisa.user"))
+        assertTrue(AppAdapterRegistry.isAlwaysExcludedPackage("com.sbi.lotusintouch"))
+        assertTrue(AppAdapterRegistry.isExcludedPackage("com.phonepe.app", emptySet()))
+        assertTrue(AppAdapterRegistry.isExcludedPackage("com.google.android.apps.nbu.paisa.user", emptySet()))
+        assertTrue(AppAdapterRegistry.isExcludedPackage("com.sbi.lotusintouch", emptySet()))
+        assertFalse(AppAdapterRegistry.isAlwaysExcludedPackage("com.android.chrome"))
+        assertTrue(AppAdapterRegistry.isExcludedPackage("com.example.privatechat", setOf("com.example.privatechat")))
+    }
+
+    @Test
+    fun windowPrivacyGuardRejectsMismatchesAndExcludedWindows() {
+        val excluded = { pkg: String -> AppAdapterRegistry.isExcludedPackage(pkg, setOf("com.example.secret")) }
+        assertTrue(ScreenItemRules.shouldInspectWindow("com.android.chrome", "com.android.chrome", "app.mnemora", "com.gboard", excluded))
+        assertFalse(ScreenItemRules.shouldInspectWindow("com.android.chrome", "com.phonepe.app", "app.mnemora", "com.gboard", excluded))
+        assertFalse(ScreenItemRules.shouldInspectWindow("com.android.chrome", null, "app.mnemora", "com.gboard", excluded))
+        assertFalse(ScreenItemRules.shouldInspectWindow("com.phonepe.app", "com.phonepe.app", "app.mnemora", "com.gboard", excluded))
+        assertFalse(ScreenItemRules.shouldInspectWindow("com.example.secret", "com.example.secret", "app.mnemora", "com.gboard", excluded))
+        assertFalse(ScreenItemRules.shouldInspectWindow("app.mnemora", "app.mnemora", "app.mnemora", "com.gboard", excluded))
+        assertFalse(ScreenItemRules.shouldInspectWindow("com.gboard", "com.gboard", "app.mnemora", "com.gboard", excluded))
+    }
+
+    @Test
+    fun activeItemClosesOnAppChangeIncludingExcludedApps() {
+        assertTrue(ScreenItemRules.shouldCloseActiveItemOnAppChange("com.instagram.android", "com.phonepe.app", "com.gboard"))
+        assertTrue(ScreenItemRules.shouldCloseActiveItemOnAppChange("com.instagram.android", "app.mnemora", "com.gboard"))
+        assertTrue(ScreenItemRules.shouldCloseActiveItemOnAppChange("com.instagram.android", "com.android.chrome", "com.gboard"))
+        assertFalse(ScreenItemRules.shouldCloseActiveItemOnAppChange("com.instagram.android", "com.gboard", "com.gboard"))
+        assertFalse(ScreenItemRules.shouldCloseActiveItemOnAppChange("com.instagram.android", "com.android.systemui", "com.gboard"))
+        assertFalse(ScreenItemRules.shouldCloseActiveItemOnAppChange("com.instagram.android", "com.instagram.android", "com.gboard"))
+    }
+
+    @Test
+    fun screenOffLockGapIsNotCountedInAppDuration() {
+        val t0 = 1_798_732_752_000L
+        val raw = listOf(
+            AppSwitchRecord("before-lock", 0, "com.android.chrome", "Chrome", t0, t0 + 60_000L, "UTC", "accessibility"),
+            AppSwitchRecord("after-lock", 0, "com.android.chrome", "Chrome", t0 + 360_000L, t0 + 420_000L, "UTC", "accessibility"),
+        )
+        val normalized = AppSwitchSequence.normalizeAndNumber(raw)
+        assertEquals(2, normalized.size)
+        assertEquals(60_000L, normalized[0].durationMs())
+        assertEquals(60_000L, normalized[1].durationMs())
+    }
+
+    @Test
+    fun mediaAreasRankAboveSmallChromeNodes() {
+        val videoScore = ScreenItemRules.nodePriorityScore("android.view.SurfaceView", 1080, 720, false, true, false)
+        val containerScore = ScreenItemRules.nodePriorityScore("androidx.recyclerview.widget.RecyclerView", 1080, 1800, false, true, false)
+        val buttonScore = ScreenItemRules.nodePriorityScore("android.widget.Button", 80, 80, false, false, false)
+        assertTrue(videoScore > containerScore)
+        assertTrue(containerScore > buttonScore)
+    }
+
+    @Test
+    fun followUpsMomentsSeenBeforeOcrAndEveningSummaryWork() {
+        val utc = ZoneId.of("UTC")
+        val today = LocalDate.of(2026, 12, 31)
+        val now = ZonedDateTime.of(2026, 12, 31, 20, 0, 0, 0, utc)
+        val t1 = ZonedDateTime.of(2026, 12, 31, 15, 0, 0, 0, utc).toInstant().toEpochMilli()
+
+        val switches = listOf(
+            AppSwitchRecord("s1", 1, "com.android.chrome", "Chrome", t1, t1 + 60_000L, "UTC", "accessibility"),
+            AppSwitchRecord("s2", 2, "com.google.android.youtube", "YouTube", t1 + 60_000L, t1 + 180_000L, "UTC", "accessibility"),
+            AppSwitchRecord("s3", 3, "com.instagram.android", "Instagram", t1 + 180_000L, t1 + 240_000L, "UTC", "accessibility"),
+        )
+        val items = listOf(
+            ScreenItemRecord(
+                id = "i1", eventKind = "screen_item", contentType = "search",
+                packageName = "com.google.android.googlequicksearchbox", appLabel = "Google",
+                title = "Pixel camera comparison", caption = null, accountOrChannel = null,
+                folder = null, fileName = null, urlOrDeepLink = null, linkOrigin = "not_captured",
+                searchWords = "pixel camera", startTimeMs = t1 + 10_000L, endTimeMs = t1 + 30_000L,
+                timezoneId = "UTC", sourceOrigin = "accessibility",
+                uniqueImageId = "same-img", encryptedSnapshotPath = null,
+                mediaDurationMs = null, mediaPositionMs = null, skimmed = false, uncertain = false,
+            ),
+            ScreenItemRecord(
+                id = "i2", eventKind = "screen_item", contentType = "video",
+                packageName = "com.google.android.youtube", appLabel = "YouTube",
+                title = "Pixel 10 camera test", caption = null, accountOrChannel = "@tech",
+                folder = null, fileName = null, urlOrDeepLink = "https://www.youtube.com/watch?v=9",
+                linkOrigin = "youtube_search", searchWords = null,
+                startTimeMs = t1 + 90_000L, endTimeMs = t1 + 150_000L,
+                timezoneId = "UTC", sourceOrigin = "media_session",
+                uniqueImageId = "same-img", encryptedSnapshotPath = null,
+                mediaDurationMs = 600_000L, mediaPositionMs = 120_000L, skimmed = false, uncertain = false,
+            ),
+            ScreenItemRecord(
+                id = "i3", eventKind = "screen_item", contentType = "reel",
+                packageName = "com.instagram.android", appLabel = "Instagram",
+                title = "Cooking pasta", caption = "Quick dinner", accountOrChannel = "@chef",
+                folder = null, fileName = null, urlOrDeepLink = null, linkOrigin = "not_captured",
+                searchWords = null, startTimeMs = t1 + 200_000L, endTimeMs = t1 + 220_000L,
+                timezoneId = "UTC", sourceOrigin = "accessibility",
+                uniqueImageId = "pasta-img", encryptedSnapshotPath = null,
+                mediaDurationMs = null, mediaPositionMs = null, skimmed = false, uncertain = false,
+            ),
+        )
+        val analyses = mapOf(
+            "pasta-img" to ImageAnalysisResult(
+                uniqueImageId = "pasta-img",
+                dominantColours = listOf("orange"),
+                description = "vertical bright image",
+                uncertain = false,
+                analyzedAtMs = t1 + 210_000L,
+                ocrText = "basil sauce recipe",
+                labels = listOf("food", "spaghetti"),
+            ),
+        )
+
+        // OCR text & image labels are searchable.
+        val ocrAns = MemoryQueryEngine.answer("spaghetti", switches, items, emptyList(), analyses, now)
+        assertEquals(1, ocrAns.matches.size)
+        assertEquals("i3", ocrAns.matches.first().id)
+
+        // Follow-up: "and after that?" uses the previous answer's time & app.
+        val firstAns = MemoryQueryEngine.answer("YouTube", switches, items, emptyList(), analyses, now)
+        val followAfter = MemoryQueryEngine.answer("and after that?", switches, items, emptyList(), analyses, now, previousAnswer = firstAns)
+        assertEquals(1, followAfter.matches.size)
+        assertEquals("Instagram", followAfter.matches.first().appLabel)
+
+        val followBefore = MemoryQueryEngine.answer("before that?", switches, items, emptyList(), analyses, now, previousAnswer = firstAns)
+        assertEquals(1, followBefore.matches.size)
+        assertEquals("Chrome", followBefore.matches.first().appLabel)
+
+        // Moments groups Google + YouTube on matched words ("pixel", "camera"), excludes unrelated pasta reel.
+        val moments = Phase6Insights.buildMoments(items, analyses)
+        assertEquals(1, moments.size)
+        assertTrue(moments.first().apps.containsAll(listOf("Google", "YouTube")))
+        assertTrue(moments.first().reason.contains("pixel"))
+
+        // Seen before lists the other sighting sharing "same-img".
+        val sightings = Phase6Insights.seenBefore(items[0], items)
+        assertEquals(1, sightings.size)
+        assertEquals("i2", sightings.first().id)
+
+        // Evening summary reports real app count and unfinished item count.
+        val evening = Phase6Insights.buildEveningSummary(today, switches, items, utc)
+        assertEquals(3, evening.appCount)
+        assertEquals(1, evening.unfinishedCount)
+        assertTrue(evening.body.contains("1 unfinished item(s)"))
     }
 }

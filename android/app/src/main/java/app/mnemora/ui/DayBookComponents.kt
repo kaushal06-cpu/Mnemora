@@ -172,6 +172,92 @@ fun AppTotalsCard(appTotals: List<AppUsageTotal>) {
 }
 
 @Composable
+fun NowLiveCard(
+    openSwitch: AppSwitchRecord?,
+    openItem: app.mnemora.domain.ScreenItemRecord?,
+    isPaused: Boolean,
+) {
+    var nowMs by remember(openSwitch?.id, openItem?.id, isPaused) {
+        mutableStateOf(System.currentTimeMillis())
+    }
+    androidx.compose.runtime.LaunchedEffect(openSwitch?.id, openItem?.id, isPaused) {
+        while (!isPaused && openSwitch != null) {
+            kotlinx.coroutines.delay(1_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+            .border(
+                1.dp,
+                if (isPaused || openSwitch == null) {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)
+                } else {
+                    Verdigris.copy(alpha = 0.65f)
+                },
+                RoundedCornerShape(8.dp),
+            )
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Now",
+                style = MaterialTheme.typography.labelMedium,
+                color = if (isPaused || openSwitch == null) Woad else Verdigris,
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (!isPaused && openSwitch != null) {
+                Text(
+                    text = AppSwitchFormatter.formatDuration((nowMs - openSwitch.startTimeMs).coerceAtLeast(0L)),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Verdigris,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+        when {
+            isPaused -> Text(
+                text = "Recording paused",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+            )
+            openSwitch == null -> Text(
+                text = "No active app session right now",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
+            )
+            else -> {
+                Text(
+                    text = openSwitch.appLabel,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val itemLine = openItem?.title ?: openItem?.caption ?: openItem?.fileName
+                if (!itemLine.isNullOrBlank()) {
+                    Text(
+                        text = itemLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun RewindSliderCard(
     dayItems: List<app.mnemora.domain.ScreenItemRecord>,
     daySessions: List<AppSwitchRecord>,

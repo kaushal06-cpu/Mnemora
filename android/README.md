@@ -2,45 +2,44 @@
 
 Private personal memory app for **Android 11+ (`minSdk = 30`, `targetSdk = 35`)**.
 
-## Current status: Phases 0–5 source complete (not yet compiled or tested on a device)
+## Current status: v4 Sections 1–5 source complete (awaiting GitHub APK build & phone verification)
 
-Everything requested across Phases 0–5 is implemented in source under `android/`:
-- **Phase 0 · Foundation & Permissions**: `gradle-wrapper.properties` (Gradle 8.10.2), removal of manual Share/Tile capture, `PermissionHelpers` (including Android 13+ "Allow restricted settings" guidance), `CaptureKeepAliveService` (persistent notification + Pause/Resume), `BootAndRestartReceiver`.
-- **Phase 1 · Encrypted Vault & Day Book**: Room + SQLCipher (v2) with Android Keystore AES-256-GCM passphrase wrapping and `MIGRATION_1_2`, `DayBookBuilder` date pages with per-app totals, session details, `FlowGraphScreen` numbered steps/arrows/`opened link` labels/dashed gaps.
-- **Phase 2 · Automatic Screen Capture**: 12 app adapters + general fallback, `MnemoraAccessibilityService` screen & feed capture, AES-256-GCM encrypted cropped screenshots with SHA-256 & 64-bit dHash dedup (`EncryptedImageStore`), `MnemoraMediaListenerService` (`MediaSession`), `UsageAndMediaImporter` (`UsageStatsManager.queryEvents` + `MediaStore` matching & file changes), `SeenScreen` with in-memory decryption & `skimmed` flag.
-- **Phase 3 · Browser & Exact Links**: `MnemoraBrowserActivity` with SPA route-change hook (`history.pushState`/`replaceState`/`popstate`), `LinkInterceptorActivity` default-browser forwarding without extra taps or loops, `YouTubeLookupClient` optional YouTube Data API v3 search with duration comparison & encrypted SQLCipher cache (`"matched by search"`), honest `"link not captured"` + Open account / Search in app buttons.
-- **Phase 4 · Search, Ask & On-Device Analysis**: `QuestionParser`, `MemoryQueryEngine`, `AskScreen` (typed + spoken via `RecognizerIntent`, persistent SQLCipher `ask_history`, encrypted previews, overlapping capture gaps), `OnDeviceImageAnalyzer` (local pixel colour/brightness/orientation, honestly flagged `uncertain = true`), charging-only `RecognitionWorker`.
-- **Phase 5 · Logo, Insights, Privacy & Widget**:
-  - Exact Study 1 `finger_knot` mark ported from `RemembranceStringLogo.tsx` to Android adaptive icon drawables (`ic_remembrance_string_fg.xml`, `ic_remembrance_string_mono.xml`, `mnemora_raw_silk = #E4E7E4`) and Compose `FingerKnotLogo`.
-  - **`LooseEndsAndInsightsScreen`** (`Loose ends` tab): **Continue** (unfinished videos at saved playback position & unskimmed pages), **Daily recap**, **Weekly story**, **On this day** (shown only when prior-year data exists), **Time truth** (scrolling spells ≥ 10 min), **Asked again** (repeated searches & questions), and side-by-side **Compare** using only recorded facts.
-  - **Rewind day** slider (`RewindSliderCard`) on `Today` and **What led me here** chain inside `SessionDetailDialog`.
-  - **Privacy, lock & retention** in `Settings`: **Pause 15 min** (auto-resumes), **Forget 15 min** (deletes SQLCipher events + encrypted snapshots and logs a gap), user-configurable **Excluded apps** (honored by both Accessibility and `UsageEvents`), **Storage limit (MB)** & **Auto-delete age (days)** with live usage readout & **Clean up now**, and **Biometric / PIN app lock** (`MainActivity` uses `FragmentActivity` + `BiometricPrompt`, safe fallback if no screen lock is enrolled).
-  - **Home-screen widget** (`MnemoraWidgetProvider`, `widget_mnemora.xml`, `mnemora_widget_info.xml`).
+Implemented in `android/`:
+- **Core vault & capture**: Encrypted Room + SQLCipher (v2) with Android Keystore AES-256-GCM passphrase wrapping, `AccessibilityService` with window-package verification & 450-node media-first traversal, `UsageStatsManager.queryEvents`, `MediaSession` listener, `MediaStore` matcher, AES-256-GCM cropped screenshots, first-run installed-app exclusion picker (PhonePe, Google Pay, SBI YONO always excluded), screen-off/lock ending, and closing active items on every app change.
+- **Browser & links**: Built-in browser with SPA URL hooks, default-browser link recorder/forwarder, optional YouTube Data API v3 search (`"matched by search"`), and honest `"link not captured"` labels on Instagram/Pinterest app items.
+- **Day Book, Flow, Seen, Ask, Loose ends**: Live **Now** card, **Rewind day** slider, **What led me here**, **Moments** (word-matched cross-app groups with explanation), **Seen before** (tap picture in detail dialog), **Continue**, **Daily recap**, **Weekly story**, **On this day**, scrolling spells, **Asked again**, **Compare**, typed/spoken **Ask** with follow-ups (`"and after that?"`, `"before that?"`).
+- **On-device OCR & image labeling**: Bundled ML Kit Latin OCR (`com.google.mlkit:text-recognition:16.0.1`) and image labeling (`com.google.mlkit:image-labeling:17.0.9`) combined with local pixel colour/brightness/orientation analysis.
+- **Controls & maintenance**: **Capture check** (user-armed, deletable), **Evening summary** daily notification (`EveningSummaryWorker`), user-initiated **Encrypted backup** (`PBKDF2WithHmacSHA256` + `AES-256-GCM`, metadata only), **Pause 15 min**, **Forget 15 min**, retention controls, **Biometric / PIN app lock**, and home-screen widget.
 
-No demo, sample, or seed data exists anywhere under `android/app/src/main/`. On-screen text is stored strictly as data.
+## Automated APK build on GitHub Actions
 
-## Build & test on your computer (Android Studio + USB phone)
+`.github/workflows/android.yml` runs on every push and on demand (`workflow_dispatch`):
+1. Uses JDK 17 (`temurin`) and Gradle `8.10.2` via `gradle/actions/setup-gradle`.
+2. Runs `gradle testDebugUnitTest` and `gradle assembleDebug` inside `android/`.
+3. Signs with your keystore secrets when set, or falls back to the standard debug key otherwise.
+4. Uploads the installable APK artifact named **`mnemora-apk`**.
 
+### Optional persistent signing (so updates keep your data)
+Run once on your computer (never commit the `.jks` file):
 ```bash
-cd android
-gradle wrapper --gradle-version 8.10.2
-./gradlew testDebugUnitTest
-./gradlew assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+keytool -genkeypair -v -keystore mnemora-signing.jks -alias mnemora -keyalg RSA -keysize 2048 -validity 10000
+base64 -w 0 mnemora-signing.jks   # macOS: base64 -i mnemora-signing.jks | tr -d '\n'
 ```
+Add four GitHub repository secrets under **Settings → Secrets and variables → Actions**:
+- `ANDROID_KEYSTORE_BASE64` — base64 output above
+- `ANDROID_KEYSTORE_PASSWORD` — keystore password
+- `ANDROID_KEY_ALIAS` — `mnemora`
+- `ANDROID_KEY_PASSWORD` — key password
 
-### Device verification checklist
-1. Open **Today** — confirm the Study 1 `finger_knot` mark renders beside **Day Book** in Loom Day/Night theme (no pure black theme).
-2. Grant Usage access, Allow restricted settings, Accessibility, Notifications, Battery exemption, Notification access, and Media access.
-3. Verify switching apps, YouTube videos, Instagram reels, Pinterest pins, Gallery photos, and built-in/default-browser links record cleanly with real timestamps and no fake entries.
-4. Test **Ask** (typed and **Speak**), **Loose ends** (Continue, recaps, scrolling spells, Asked again, Compare), **Rewind day**, and **What led me here** inside a session dialog.
-5. In **Settings**, test **Pause 15 min**, **Forget 15 min**, extra excluded packages, retention **Clean up now**, and **Biometric / PIN app lock**; add the **Mnemora** home-screen widget.
-6. Monitor battery usage over a day of normal capture and tune screenshot throttling or adapter node selectors on your specific phone.
+## Phone verification checklist (Section 4)
+1. Open Chrome, YouTube, and Instagram — confirm all three appear in order with arrows and full times.
+2. Watch one video and three reels — confirm each has a picture and time.
+3. Open a gallery photo — confirm the file and folder are correct.
+4. Lock the phone for five minutes — confirm that locked time is not counted.
+5. Open a payment app (PhonePe, Google Pay, SBI YONO) — confirm nothing from it is saved.
+6. Restart the phone — confirm everything is still there and capture resumes.
 
-## Known limits (honest list)
-
-- **Not compiled or device-tested here**: This AI Studio workspace has no JDK, `javac`, Gradle, Android SDK, or `adb`. `./gradlew testDebugUnitTest` and `./gradlew assembleDebug` must be run on a machine with Android Studio / SDK.
-- **No generated `gradlew` / `gradle-wrapper.jar`**: Only `gradle/wrapper/gradle-wrapper.properties` is committed; run `gradle wrapper --gradle-version 8.10.2` locally once.
-- **Lightweight on-device image analysis only**: Dominant colour, brightness, and orientation run locally with zero downloads and are always marked `uncertain`. Neural object detection (SigLIP 2 / MobileCLIP), OCR, and face-embedding model weights are not bundled.
-- **Web companion files kept intact**: The React web app (`src/`, `package.json`, `server.ts`, `index.html`) remains in the repo root so this AI Studio workspace continues to run.
-- **Per-app tuning required**: Android app layouts (YouTube, Instagram, Pinterest, Chrome, Gallery, WhatsApp, Telegram, Reddit, X) vary by version/manufacturer and should be verified on your phone.
+## Honest privacy & verification notes
+- **ML Kit telemetry disclosure**: Bundled ML Kit models run on-device with no runtime model download, and image pixels / OCR text are never uploaded — however, Google ML Kit's libraries may send non-content diagnostic telemetry (device model, OS version, inference latency, error codes) to Google.
+- **Encrypted backup scope**: Export/restore protects switches, screen items, and gaps with your passphrase (`PBKDF2` + `AES-256-GCM`); raw encrypted screenshot image files remain on this device.
+- **Not compiled or device-tested here**: This AI Studio workspace has no JDK, Gradle, Android SDK, or `adb`. Check the GitHub Actions run (`mnemora-apk`) and paste any build errors back to fix.

@@ -18,6 +18,26 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        getByName("debug") {
+            val keystorePath = System.getenv("MNEMORA_KEYSTORE_PATH")
+            val keystorePassword = System.getenv("MNEMORA_KEYSTORE_PASSWORD")
+            val keyAliasEnv = System.getenv("MNEMORA_KEY_ALIAS")
+            val keyPasswordEnv = System.getenv("MNEMORA_KEY_PASSWORD")
+            if (!keystorePath.isNullOrBlank() &&
+                !keystorePassword.isNullOrBlank() &&
+                !keyAliasEnv.isNullOrBlank() &&
+                !keyPasswordEnv.isNullOrBlank() &&
+                file(keystorePath).exists()
+            ) {
+                storeFile = file(keystorePath)
+                storePassword = keystorePassword
+                keyAlias = keyAliasEnv
+                keyPassword = keyPasswordEnv
+            }
+        }
+    }
+
     buildFeatures {
         compose = true
     }
@@ -57,8 +77,16 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
+    // Explicit modern Fragment library for FragmentActivity + BiometricPrompt + permission/voice launchers
+    implementation("androidx.fragment:fragment-ktx:1.8.5")
+
     // Biometric / PIN app lock
     implementation("androidx.biometric:biometric:1.1.0")
+
+    // Bundled on-device OCR and image labels (models shipped inside APK).
+    // Note: Google ML Kit sends non-content diagnostic/latency metrics to Google.
+    implementation("com.google.mlkit:text-recognition:16.0.1")
+    implementation("com.google.mlkit:image-labeling:17.0.9")
 
     // Unit tests (fixtures live ONLY in src/test)
     testImplementation("junit:junit:4.13.2")

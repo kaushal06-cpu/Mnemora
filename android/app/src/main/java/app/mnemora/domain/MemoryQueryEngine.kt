@@ -9,6 +9,8 @@ data class ImageAnalysisResult(
     val description: String,
     val uncertain: Boolean,
     val analyzedAtMs: Long,
+    val ocrText: String = "",
+    val labels: List<String> = emptyList(),
 )
 
 data class QueryMatchItem(
@@ -49,6 +51,7 @@ object MemoryQueryEngine {
         analysesByImageId: Map<String, ImageAnalysisResult> = emptyMap(),
         now: ZonedDateTime = ZonedDateTime.now(ZoneId.systemDefault()),
         idPrefix: String = "ans",
+        previousAnswer: MemoryQueryAnswer? = null,
     ): MemoryQueryAnswer {
         val trimmed = question.trim()
         val parsed = QuestionParser.parse(trimmed, now)
@@ -58,6 +61,93 @@ object MemoryQueryEngine {
             gaps.filter { it.startTimeMs <= parsed.endEpochMs && it.endTimeMs >= parsed.startEpochMs }
         } else {
             emptyList()
+        }
+
+        // Follow-up questions: "and after that?" / "before that?" reuse the previous answer's time & app.
+        if (parsed.intent == QueryIntent.FOLLOW_UP_AFTER || parsed.intent == QueryIntent.FOLLOW_UP_BEFORE) {
+            val anchor = Phase6Insights.followUpAnchor(previousAnswer)
+            if (anchor == null) {
+                return MemoryQueryAnswer(
+                    id = "$idPrefix-$createdAtMs",
+                    question = trimmed,
+                    summary = "Ask a question first so I know which time and app to follow up from.",
+                    matches = emptyList(),
+                    overlappingGaps = emptyList(),
+                    createdAtMs = createdAtMs,
+                )
+            }
+            val (anchorMs, anchorApp) = anchor
+            val isAfter = parsed.intent == QueryIntent.FOLLOW_UP_AFTER
+            val orderedSwitches = switches.sortedBy { it.startTimeMs }
+            val nextSwitch = if (isAfter) {
+                orderedSwitches.firstOrNull { it.startTimeMs > anchorMs && !it.appLabel.equals(anchorApp, ignoreCase = true) }
+                    ?: orderedSwitches.firstOrNull { it.startTimeMs > anchorMs }
+            } else {
+                orderedSwitches.lastOrNull { it.startTimeMs < anchorMs && !it.appLabel.equals(anchorApp, ignoreCase = true) }
+                    ?: orderedSwitches.lastOrNull { it.startTimeMs < anchorMs }
+            }
+            val nextItem = if (isAfter) {
+                items.filter { it.startTimeMs > anchorMs }.minByOrNull { it.startTimeMs }
+            } else {
+                items.filter { it.startTimeMs < anchorMs }.maxByOrNull { it.startTimeMs }
+            }
+
+            val followMatches = mutableListOf<QueryMatchItem>()
+            if (nextSwitch != null) {
+                val itemInSwitch = items.firstOrNull {
+                    it.packageName == nextSwitch.packageName &&
+                        it.startTimeMs >= nextSwitch.startTimeMs &&
+                        (nextSwitch.endTimeMs == null || it.startTimeMs <= nextSwitch.endTimeMs)
+                }
+                followMatches.add(
+                    QueryMatchItem(
+                        id = nextSwitch.id,
+                        appLabel = nextSwitch.appLabel,
+                        contentType = itemInSwitch?.contentType ?: "app_switch",
+                        title = itemInSwitch?.title ?: "Opened ${nextSwitch.appLabel}",
+                        accountOrChannel = itemInSwitch?.accountOrChannel,
+                        startTimeMs = nextSwitch.startTimeMs,
+                        timezoneId = nextSwitch.timezoneId,
+                        urlOrDeepLink = itemInSwitch?.urlOrDeepLink,
+                        linkOrigin = itemInSwitch?.linkOrigin,
+                        encryptedSnapshotPath = itemInSwitch?.encryptedSnapshotPath,
+                        description = itemInSwitch?.uniqueImageId?.let { analysesByImageId[it]?.description },
+                        matchReason = if (isAfter) "Next after $anchorApp" else "Just before $anchorApp",
+                    )
+                )
+            } else if (nextItem != null) {
+                followMatches.add(
+                    QueryMatchItem(
+                        id = nextItem.id,
+                        appLabel = nextItem.appLabel,
+                        contentType = nextItem.contentType,
+                        title = nextItem.title ?: nextItem.caption ?: "${nextItem.appLabel} ${nextItem.contentType}",
+                        accountOrChannel = nextItem.accountOrChannel,
+                        startTimeMs = nextItem.startTimeMs,
+                        timezoneId = nextItem.timezoneId,
+                        urlOrDeepLink = nextItem.urlOrDeepLink,
+                        linkOrigin = nextItem.linkOrigin,
+                        encryptedSnapshotPath = nextItem.encryptedSnapshotPath,
+                        description = nextItem.uniqueImageId?.let { analysesByImageId[it]?.description },
+                        matchReason = if (isAfter) "Next item after $anchorApp" else "Previous item before $anchorApp",
+                    )
+                )
+            }
+
+            val dirWord = if (isAfter) "after" else "before"
+            val summary = if (followMatches.isEmpty()) {
+                "Nothing was recorded $dirWord $anchorApp (${AppSwitchFormatter.formatClockTime(anchorMs)})."
+            } else {
+                "Right $dirWord $anchorApp (${AppSwitchFormatter.formatClockTime(anchorMs)}): ${followMatches.first().appLabel}."
+            }
+            return MemoryQueryAnswer(
+                id = "$idPrefix-$createdAtMs",
+                question = trimmed,
+                summary = summary,
+                matches = followMatches,
+                overlappingGaps = emptyList(),
+                createdAtMs = createdAtMs,
+            )
         }
 
         // Special intent: "What did I open after Telegram?"
@@ -132,6 +222,8 @@ object MemoryQueryEngine {
                 append(item.fileName.orEmpty()).append(' ')
                 append(item.urlOrDeepLink.orEmpty()).append(' ')
                 append(analysis?.description.orEmpty()).append(' ')
+                append(analysis?.ocrText.orEmpty()).append(' ')
+                append(analysis?.labels?.joinToString(" ").orEmpty()).append(' ')
                 append(analysis?.dominantColours?.joinToString(" ").orEmpty())
             }.lowercase()
 

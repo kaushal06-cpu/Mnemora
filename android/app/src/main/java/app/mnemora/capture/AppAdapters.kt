@@ -23,6 +23,18 @@ interface AppAdapter {
 }
 
 object AppAdapterRegistry {
+    private val defaultExcludedPackages = setOf(
+        // PhonePe
+        "com.phonepe.app",
+        "com.phonepe.app.business",
+        // Google Pay (India / Tez) and Google Wallet
+        "com.google.android.apps.nbu.paisa.user",
+        "com.google.android.apps.walletnfcrel",
+        // SBI YONO & YONO Lite
+        "com.sbi.lotusintouch",
+        "com.sbi.sbifreedomplus",
+    )
+
     private val defaultExcludedSubstrings = listOf(
         "bank", "pay", "wallet", "upi", "keepass", "bitwarden", "1password",
         "lastpass", "auth", "authenticator", "otp", "totp"
@@ -35,8 +47,15 @@ object AppAdapterRegistry {
         "reels", "shorts", "explore", "shop", "inbox", "create",
     )
 
+    fun isAlwaysExcludedPackage(packageName: String): Boolean {
+        val lower = packageName.lowercase()
+        if (lower in defaultExcludedPackages) return true
+        return defaultExcludedSubstrings.any { lower.contains(it) }
+    }
+
     fun isExcludedPackage(packageName: String, userExcluded: Set<String>): Boolean {
         val lower = packageName.lowercase()
+        if (lower in defaultExcludedPackages) return true
         if (lower in userExcluded) return true
         return defaultExcludedSubstrings.any { lower.contains(it) }
     }

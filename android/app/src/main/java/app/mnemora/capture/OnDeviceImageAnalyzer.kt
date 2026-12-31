@@ -3,12 +3,23 @@ package app.mnemora.capture
 import android.graphics.Bitmap
 import android.graphics.Color
 import app.mnemora.domain.ImageAnalysisResult
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.label.ImageLabeling
+import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import java.util.concurrent.TimeUnit
 
 /**
- * Lightweight on-device pixel analyzer (zero network calls, zero bundled ML weights yet).
- * Measures real dominant colours, aspect orientation, and brightness directly from the Bitmap.
- * Always marks object/scene interpretation as uncertain = true until neural models (e.g. SigLIP 2 /
- * MobileCLIP / ML Kit OCR) are bundled and evaluated on-device.
+ * On-device image analyzer combining:
+ * 1. Real dominant colour, brightness, and orientation measurement from pixels.
+ * 2. Bundled ML Kit Text Recognition (Latin OCR) — model weights bundled in the APK.
+ * 3. Bundled ML Kit Image Labeling (confidence >= 0.65) — model weights bundled in the APK.
+ *
+ * Privacy disclosure: Google ML Kit's bundled libraries may send non-content diagnostic
+ * telemetry (device model, OS version, inference latency, error codes) to Google.
+ * Image pixels and recognized text are processed on-device and never uploaded.
  */
 object OnDeviceImageAnalyzer {
 
@@ -56,16 +67,68 @@ object OnDeviceImageAnalyzer {
             else -> "square"
         }
 
-        val description = "$orientation $brightness image, mostly ${dominant.joinToString(", ")} " +
-            "($appLabel · $contentType; uncertain — pixel colour analysis only, no ML object model bundled yet)"
+        val ocrText = runBundledOcr(bitmap)
+        val labels = runBundledLabels(bitmap)
+        val uncertain = ocrText.isBlank() && labels.isEmpty()
+
+        val description = buildString {
+            append("$orientation $brightness image, mostly ${dominant.joinToString(", ")}")
+            if (labels.isNotEmpty()) {
+                append(" · labels: ${labels.joinToString(", ")}")
+            }
+            if (ocrText.isNotBlank()) {
+                append(" · text: \"${ocrText.take(120)}\"")
+            }
+            append(" ($appLabel · $contentType")
+            if (uncertain) append("; colour/layout only")
+            append(')')
+        }
 
         return ImageAnalysisResult(
             uniqueImageId = uniqueImageId,
             dominantColours = dominant,
             description = description,
-            uncertain = true,
+            uncertain = uncertain,
             analyzedAtMs = nowMs,
+            ocrText = ocrText,
+            labels = labels,
         )
+    }
+
+    private fun runBundledOcr(bitmap: Bitmap): String {
+        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        return try {
+            val image = InputImage.fromBitmap(bitmap, 0)
+            val result = Tasks.await(recognizer.process(image), 8, TimeUnit.SECONDS)
+            result.text
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+                .take(600)
+        } catch (_: Throwable) {
+            ""
+        } finally {
+            runCatching { recognizer.close() }
+        }
+    }
+
+    private fun runBundledLabels(bitmap: Bitmap): List<String> {
+        val options = ImageLabelerOptions.Builder()
+            .setConfidenceThreshold(0.65f)
+            .build()
+        val labeler = ImageLabeling.getClient(options)
+        return try {
+            val image = InputImage.fromBitmap(bitmap, 0)
+            val results = Tasks.await(labeler.process(image), 8, TimeUnit.SECONDS)
+            results
+                .sortedByDescending { it.confidence }
+                .mapNotNull { it.text.trim().lowercase().takeIf { t -> t.isNotBlank() } }
+                .distinct()
+                .take(6)
+        } catch (_: Throwable) {
+            emptyList()
+        } finally {
+            runCatching { labeler.close() }
+        }
     }
 
     private fun classifyColourName(r: Int, g: Int, b: Int): String {

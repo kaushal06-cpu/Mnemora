@@ -55,6 +55,7 @@ fun SeenScreen(
         ScreenItemDetailDialog(
             store = store,
             item = item,
+            allItems = items,
             onDismiss = { selectedItem = null },
         )
     }
@@ -250,12 +251,17 @@ fun EncryptedSnapshotImage(
 fun ScreenItemDetailDialog(
     store: AppSwitchStore,
     item: ScreenItemRecord,
+    allItems: List<ScreenItemRecord> = emptyList(),
     onDismiss: () -> Unit,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val dur = item.durationMs()
     var lookupStatus by remember(item.id) { mutableStateOf<String?>(null) }
     var lookingUp by remember(item.id) { mutableStateOf(false) }
+    var showSeenBefore by remember(item.id) { mutableStateOf(false) }
+    val seenBeforeMatches = remember(item.id, allItems) {
+        app.mnemora.domain.Phase6Insights.seenBefore(item, allItems)
+    }
 
     val openAccountUrl = remember(item.appLabel, item.accountOrChannel) {
         app.mnemora.domain.BrowserAndLinkRules.buildOpenAccountUrl(item.appLabel, item.accountOrChannel)
@@ -283,8 +289,43 @@ fun ScreenItemDetailDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(210.dp)
-                            .clip(RoundedCornerShape(6.dp)),
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { showSeenBefore = !showSeenBefore },
                     )
+                    Text(
+                        text = if (seenBeforeMatches.isEmpty()) {
+                            "Tap picture · Seen before: no other sightings"
+                        } else {
+                            "Tap picture · Seen before in ${seenBeforeMatches.size} other spot(s)"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (seenBeforeMatches.isEmpty()) {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f)
+                        } else {
+                            Woad
+                        },
+                    )
+                    if (showSeenBefore && seenBeforeMatches.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f), RoundedCornerShape(6.dp))
+                                .padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = "Seen before",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            seenBeforeMatches.take(15).forEach { prev ->
+                                Text(
+                                    text = "${prev.appLabel} · ${AppSwitchFormatter.formatFullTimestamp(prev.startTimeMs, prev.timezoneId)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                        }
+                    }
                 }
                 ItemDetailField("Item title", item.title.orEmpty())
                 ItemDetailField("Account / channel", item.accountOrChannel.orEmpty())

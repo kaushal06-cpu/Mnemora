@@ -45,6 +45,18 @@ class AppSwitchStore private constructor(private val appContext: Context) {
     private val _imageAnalyses = MutableStateFlow<Map<String, app.mnemora.domain.ImageAnalysisResult>>(emptyMap())
     val imageAnalyses: StateFlow<Map<String, app.mnemora.domain.ImageAnalysisResult>> = _imageAnalyses.asStateFlow()
 
+    private val _firstRunExclusionsDone = MutableStateFlow(false)
+    val firstRunExclusionsDone: StateFlow<Boolean> = _firstRunExclusionsDone.asStateFlow()
+
+    private val _vaultReady = MutableStateFlow(false)
+    val vaultReady: StateFlow<Boolean> = _vaultReady.asStateFlow()
+
+    private val _captureCheckReport = MutableStateFlow<String?>(null)
+    val captureCheckReport: StateFlow<String?> = _captureCheckReport.asStateFlow()
+
+    private val _captureCheckArmed = MutableStateFlow(false)
+    val captureCheckArmed: StateFlow<Boolean> = _captureCheckArmed.asStateFlow()
+
     private val _health = MutableStateFlow(CaptureHealthState())
     val health: StateFlow<CaptureHealthState> = _health.asStateFlow()
 
@@ -76,6 +88,12 @@ class AppSwitchStore private constructor(private val appContext: Context) {
     private var autoDeleteDays: Int = 90
     @Volatile
     private var biometricLockEnabled: Boolean = false
+    @Volatile
+    private var firstRunExclusionsCompleted: Boolean = false
+    @Volatile
+    private var lastPassNodes: Int = 0
+    @Volatile
+    private var lastPassMs: Long = 0L
 
     private var dao: MemoryVaultDao? = null
 
@@ -129,6 +147,100 @@ class AppSwitchStore private constructor(private val appContext: Context) {
             synchronized(lock) {
                 if (wasConnected && !connected && !paused) {
                     closeLastOpenSwitchLocked(nowMs)
+                }
+                emitHealthLocked()
+            }
+        }
+    }
+
+    fun isFirstRunExclusionsCompleted(): Boolean = firstRunExclusionsCompleted
+
+    fun completeFirstRunExclusions(selectedPackages: Set<String>) {
+        val normalized = selectedPackages.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
+        userExcludedPackages = normalized
+        firstRunExclusionsCompleted = true
+        _firstRunExclusionsDone.value = true
+        dbExecutor.execute {
+            synchronized(lock) {
+                runCatching {
+                    dao?.setMeta(CaptureMetaEntity(META_EXCLUDED_PKGS, normalized.joinToString(",")))
+                    dao?.setMeta(CaptureMetaEntity(META_FIRST_RUN_DONE, "1"))
+                }
+                emitHealthLocked()
+            }
+        }
+    }
+
+    fun closeOpenAppSession(endTimeMs: Long = System.currentTimeMillis()) {
+        dbExecutor.execute {
+            synchronized(lock) {
+                closeLastOpenSwitchLocked(endTimeMs)
+                emitHealthLocked()
+            }
+        }
+    }
+
+    fun recordInspectionCost(nodesVisited: Int, elapsedMs: Long) {
+        lastPassNodes = nodesVisited
+        lastPassMs = elapsedMs.coerceAtLeast(0L)
+        val current = _health.value
+        _health.value = current.copy(lastPassNodes = lastPassNodes, lastPassMs = lastPassMs)
+    }
+
+    fun isCaptureCheckArmed(): Boolean = _captureCheckArmed.value
+
+    fun armCaptureCheck() {
+        _captureCheckArmed.value = true
+    }
+
+    fun saveCaptureCheckReport(reportJson: String) {
+        _captureCheckArmed.value = false
+        _captureCheckReport.value = reportJson
+        dbExecutor.execute {
+            synchronized(lock) {
+                runCatching { dao?.setMeta(CaptureMetaEntity(META_CAPTURE_CHECK, reportJson)) }
+            }
+        }
+    }
+
+    fun deleteCaptureCheckReport() {
+        _captureCheckArmed.value = false
+        _captureCheckReport.value = null
+        dbExecutor.execute {
+            synchronized(lock) {
+                runCatching { dao?.setMeta(CaptureMetaEntity(META_CAPTURE_CHECK, "")) }
+            }
+        }
+    }
+
+    fun exportBackupPayload(): BackupPayload = BackupPayload(
+        switches = _switches.value,
+        items = _screenItems.value,
+        gaps = _gaps.value,
+    )
+
+    fun mergeBackupPayload(payload: BackupPayload) {
+        dbExecutor.execute {
+            synchronized(lock) {
+                val activeDao = dao ?: return@execute
+                if (payload.switches.isNotEmpty()) {
+                    val combinedSw = AppSwitchSequence.normalizeAndNumber(_switches.value + payload.switches)
+                    persistAllSwitchesLocked(combinedSw)
+                    _switches.value = combinedSw
+                }
+                if (payload.items.isNotEmpty()) {
+                    runCatching { activeDao.upsertEvents(payload.items.map { it.toEntity() }) }
+                    val incomingIds = payload.items.map { it.id }.toSet()
+                    _screenItems.value = (_screenItems.value.filterNot { it.id in incomingIds } + payload.items)
+                        .sortedByDescending { it.startTimeMs }
+                        .take(1_000)
+                }
+                if (payload.gaps.isNotEmpty()) {
+                    runCatching { activeDao.upsertGaps(payload.gaps.map { it.toEntity() }) }
+                    val gapIds = payload.gaps.map { it.id }.toSet()
+                    _gaps.value = (_gaps.value.filterNot { it.id in gapIds } + payload.gaps)
+                        .sortedByDescending { it.startTimeMs }
+                        .take(500)
                 }
                 emitHealthLocked()
             }
@@ -502,6 +614,8 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                     put("desc", res.description)
                     put("uncertain", res.uncertain)
                     put("at", res.analyzedAtMs)
+                    put("ocr", res.ocrText)
+                    put("labels", JSONArray(res.labels))
                 }.toString()
                 synchronized(lock) {
                     runCatching { dao?.setMeta(CaptureMetaEntity("img_an_$imgId", payload)) }
@@ -607,6 +721,9 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                 storageLimitMb = activeDao.getMeta(META_STORAGE_LIMIT_MB)?.toIntOrNull()?.coerceIn(50, 10_000) ?: 500
                 autoDeleteDays = activeDao.getMeta(META_AUTO_DELETE_DAYS)?.toIntOrNull()?.coerceIn(7, 3_650) ?: 90
                 biometricLockEnabled = activeDao.getMeta(META_BIOMETRIC_LOCK) == "1"
+                firstRunExclusionsCompleted = activeDao.getMeta(META_FIRST_RUN_DONE) == "1"
+                _firstRunExclusionsDone.value = firstRunExclusionsCompleted
+                _captureCheckReport.value = activeDao.getMeta(META_CAPTURE_CHECK)?.takeIf { it.isNotBlank() }
 
                 val switchEntities = activeDao.getAllAppSwitches()
                 _switches.value = AppSwitchSequence.normalizeAndNumber(switchEntities.map { it.toSwitchDomain() })
@@ -626,12 +743,19 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                         if (coloursArr != null) {
                             for (i in 0 until coloursArr.length()) colours.add(coloursArr.optString(i))
                         }
+                        val labelsArr = obj.optJSONArray("labels")
+                        val labels = mutableListOf<String>()
+                        if (labelsArr != null) {
+                            for (i in 0 until labelsArr.length()) labels.add(labelsArr.optString(i))
+                        }
                         loadedAnalyses[imgId] = app.mnemora.domain.ImageAnalysisResult(
                             uniqueImageId = imgId,
                             dominantColours = colours,
                             description = obj.optString("desc"),
                             uncertain = obj.optBoolean("uncertain", true),
                             analyzedAtMs = obj.optLong("at", 0L),
+                            ocrText = obj.optString("ocr"),
+                            labels = labels,
                         )
                     }
                 }
@@ -677,6 +801,7 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                 lastError = "Encrypted database failed to open: ${e.javaClass.simpleName}: ${e.message}"
             }
             emitHealthLocked()
+            _vaultReady.value = true
         }
     }
 
@@ -809,6 +934,8 @@ class AppSwitchStore private constructor(private val appContext: Context) {
             lastSourceOrigin = last?.sourceOrigin,
             totalSwitches = _switches.value.size,
             lastSyncMs = lastSyncMs,
+            lastPassNodes = lastPassNodes,
+            lastPassMs = lastPassMs,
             lastError = lastError,
         )
     }
@@ -929,6 +1056,8 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         private const val META_STORAGE_LIMIT_MB = "storage_limit_mb"
         private const val META_AUTO_DELETE_DAYS = "auto_delete_days"
         private const val META_BIOMETRIC_LOCK = "biometric_lock_enabled"
+        private const val META_FIRST_RUN_DONE = "first_run_exclusions_done"
+        private const val META_CAPTURE_CHECK = "capture_check_last"
 
         @Volatile
         private var instance: AppSwitchStore? = null

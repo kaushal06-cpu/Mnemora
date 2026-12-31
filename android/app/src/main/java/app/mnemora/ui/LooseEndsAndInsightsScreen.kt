@@ -38,6 +38,7 @@ import app.mnemora.domain.BrowserAndLinkRules
 import app.mnemora.domain.ImageAnalysisResult
 import app.mnemora.domain.MemoryQueryAnswer
 import app.mnemora.domain.Phase5Insights
+import app.mnemora.domain.Phase6Insights
 import app.mnemora.domain.ScreenItemRecord
 import java.time.LocalDate
 import java.time.ZoneId
@@ -71,6 +72,9 @@ fun LooseEndsAndInsightsScreen(
     val onThisDay = remember(today, switches) {
         Phase5Insights.onThisDay(today, switches, zoneId)
     }
+    val moments = remember(items, analyses) {
+        Phase6Insights.buildMoments(items, analyses)
+    }
 
     var detailItem by remember { mutableStateOf<ScreenItemRecord?>(null) }
     var compareLeftId by remember { mutableStateOf<String?>(null) }
@@ -84,6 +88,7 @@ fun LooseEndsAndInsightsScreen(
         ScreenItemDetailDialog(
             store = store,
             item = item,
+            allItems = items,
             onDismiss = { detailItem = null },
         )
     }
@@ -118,6 +123,54 @@ fun LooseEndsAndInsightsScreen(
         if (onThisDay != null) {
             item {
                 InsightCard(title = onThisDay.title, detail = onThisDay.detail)
+            }
+        }
+
+        // Moments (cross-app word-matched grouping)
+        item {
+            Text(
+                text = "Moments (${moments.size})",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+        }
+        if (moments.isEmpty()) {
+            item {
+                EmptySectionCard(
+                    title = "No cross-app moments yet",
+                    detail = "Items across two or more apps are grouped here only when actual recorded words match.",
+                )
+            }
+        } else {
+            items(moments.take(8), key = { it.id }) { group ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+                        .border(1.dp, Woad.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = group.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = group.reason,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Woad,
+                    )
+                    group.items.take(4).forEach { entry ->
+                        Text(
+                            text = "• ${entry.appLabel}: ${entry.title ?: entry.caption ?: entry.contentType}",
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.clickable { detailItem = entry },
+                        )
+                    }
+                }
             }
         }
 

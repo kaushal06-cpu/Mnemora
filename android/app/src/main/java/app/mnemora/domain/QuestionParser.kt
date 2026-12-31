@@ -14,6 +14,8 @@ enum class QueryIntent {
     SEARCH_HISTORY,
     COMPARE_DECIDE,
     AFTER_APP,
+    FOLLOW_UP_AFTER,
+    FOLLOW_UP_BEFORE,
     GENERAL,
 }
 
@@ -154,7 +156,12 @@ object QuestionParser {
                 ?: if (phrase == "x") "X" else null
         }
 
+        val isFollowUpAfter = Regex("""\b(and\s+after\s+that|after\s+that|then\s+what|what\s+(came\s+)?next)\b""").containsMatchIn(lower)
+        val isFollowUpBefore = Regex("""\b(and\s+before\s+that|before\s+that|earlier\s+than\s+that|what\s+was\s+before)\b""").containsMatchIn(lower)
+
         val intent = when {
+            isFollowUpAfter -> QueryIntent.FOLLOW_UP_AFTER
+            isFollowUpBefore -> QueryIntent.FOLLOW_UP_BEFORE
             afterApp != null -> QueryIntent.AFTER_APP
             Regex("""\bcompare\b|\bwhich one\b|\bdecide\b""").containsMatchIn(lower) -> QueryIntent.COMPARE_DECIDE
             Regex("""\bfirst see\b|\bwhere else\b|\bsightings?\b""").containsMatchIn(lower) -> QueryIntent.FIRST_SEEN

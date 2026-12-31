@@ -81,6 +81,7 @@ fun AskScreen(
                     items = items,
                     gaps = gaps,
                     analysesByImageId = analyses,
+                    previousAnswer = history.firstOrNull(),
                 )
                 store.saveAskAnswer(ans)
             }
@@ -96,6 +97,7 @@ fun AskScreen(
             items = items,
             gaps = gaps,
             analysesByImageId = analyses,
+            previousAnswer = history.firstOrNull(),
         )
         store.saveAskAnswer(ans)
         onDraftChange("")
@@ -154,7 +156,7 @@ fun AskScreen(
                     OutlinedButton(
                         onClick = {
                             store.runPendingImageAnalysisAsync()
-                            voiceNote = "Scanning captured pictures on-device for colours & layout…"
+                            voiceNote = "Scanning captured pictures on-device (OCR, labels & colours)…"
                         },
                     ) {
                         Text("Analyze")
@@ -189,6 +191,7 @@ fun AskScreen(
                         "What was I doing in Pinterest yesterday?",
                         "Show the image I saw on Instagram this morning",
                         "What did I open after Telegram?",
+                        "And after that?",
                         "Show all red images",
                     ).forEach { example ->
                         OutlinedButton(
