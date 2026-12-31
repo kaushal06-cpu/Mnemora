@@ -1,0 +1,6 @@
+{
+  "name": "Mnemora",
+  "description": "A private, local-first personal memory companion for tracking, connecting, searching, and reviewing what you saw, opened, searched, and saved — with explainable sources and the Memory Knot identity.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
