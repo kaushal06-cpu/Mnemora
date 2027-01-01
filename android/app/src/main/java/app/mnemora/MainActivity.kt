@@ -70,12 +70,13 @@ class MainActivity : FragmentActivity() {
                 lockStatus = null
             }
         } else {
-            consecutiveAuthFailures += 1
+            // Android returns RESULT_CANCELED both when the user backs out and when
+            // credential verification does not complete. Treat it as cancellation,
+            // not as proof of an intruder and never trigger a camera capture here.
             if (cb != null) {
-                cb(false, "Screen lock / PIN test cancelled or failed.")
+                cb(false, "Screen lock / PIN verification was cancelled or not completed.")
             } else {
                 lockStatus = "Unlock cancelled — tap Unlock to try again."
-                maybeCaptureIntruderAlert(reason = "failed_auth")
             }
         }
     }
@@ -423,8 +424,9 @@ class MainActivity : FragmentActivity() {
                 } catch (err: Throwable) {
                     promptActive = false
                     if (!launchDeviceCredentialFallback("Unlock Mnemora", "Confirm your device PIN, pattern, or password", null)) {
-                        lockStatus = "Could not open lock prompt: ${err.message ?: "unsupported sensor"}"
-                        unlocked = true
+                        // Fail closed: a broken prompt must never silently disable the app lock.
+                        lockStatus = "Could not open the unlock prompt: ${err.message ?: "unsupported sensor"}. Your vault remains locked; tap Unlock to retry."
+                        unlocked = false
                     }
                 }
             }
