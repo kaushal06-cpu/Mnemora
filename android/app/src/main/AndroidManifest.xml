@@ -2,8 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- INTERNET is used strictly by the built-in browser. -->
+    <!-- INTERNET is used strictly by the built-in browser and GitHub Release update checks. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <uses-permission
         android:name="android.permission.PACKAGE_USAGE_STATS"
@@ -175,5 +177,16 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/mnemora_widget_info" />
         </receiver>
+
+        <!-- Scoped FileProvider solely for handing verified cached update APKs to Android's package installer -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>

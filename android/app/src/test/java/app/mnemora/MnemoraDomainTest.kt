@@ -4,9 +4,11 @@ import app.mnemora.capture.AppAdapterRegistry
 import app.mnemora.domain.AppSwitchFormatter
 import app.mnemora.domain.AppSwitchRecord
 import app.mnemora.domain.AppSwitchSequence
+import app.mnemora.domain.AppUpdateRules
 import app.mnemora.domain.BrowserAndLinkRules
 import app.mnemora.domain.CaptureGapRecord
 import app.mnemora.domain.DayBookBuilder
+import app.mnemora.domain.GitHubReleaseAsset
 import app.mnemora.domain.HashingAndSafety
 import app.mnemora.domain.ImageAnalysisResult
 import app.mnemora.domain.MemoryQueryAnswer
@@ -888,5 +890,51 @@ class MnemoraDomainTest {
         assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ", bravePage.urlOrDeepLink)
         assertEquals("chrome_bar", bravePage.linkOrigin)
     }
+
+    @Test
+    fun appUpdateRulesValidateTagsUrlsAssetsAndChecksums() {
+        assertEquals(26, AppUpdateRules.parseBuildNumberFromTag("build-26"))
+        assertEquals(27, AppUpdateRules.parseBuildNumberFromTag("build-27"))
+        assertEquals(42, AppUpdateRules.parseBuildNumberFromTag("v0.1.0-build-42"))
+        assertNull(AppUpdateRules.parseBuildNumberFromTag("latest"))
+        assertNull(AppUpdateRules.parseBuildNumberFromTag("build-0"))
+
+        assertTrue(AppUpdateRules.isUpdateAvailable(26, 27))
+        assertFalse(AppUpdateRules.isUpdateAvailable(26, 26))
+        assertFalse(AppUpdateRules.isUpdateAvailable(27, 26))
+
+        // Strict HTTPS GitHub host allowlist
+        assertTrue(AppUpdateRules.isAllowedUpdateUrl("https://api.github.com/repos/kaushal06-cpu/Mnemora/releases/latest"))
+        assertTrue(AppUpdateRules.isAllowedUpdateUrl("https://github.com/kaushal06-cpu/Mnemora/releases/download/build-27/app-debug.apk"))
+        assertTrue(AppUpdateRules.isAllowedUpdateUrl("https://objects.githubusercontent.com/github-production-release-asset/123"))
+        assertTrue(AppUpdateRules.isAllowedUpdateUrl("https://release-assets.githubusercontent.com/github-production-release-asset/123"))
+        assertFalse(AppUpdateRules.isAllowedUpdateUrl("http://github.com/kaushal06-cpu/Mnemora/releases/latest"))
+        assertFalse(AppUpdateRules.isAllowedUpdateUrl("https://evil.com/app-debug.apk"))
+        assertFalse(AppUpdateRules.isAllowedUpdateUrl("https://github.com.evil.com/app-debug.apk"))
+        assertFalse(AppUpdateRules.isAllowedUpdateUrl("https://user@github.com/app-debug.apk"))
+        assertFalse(AppUpdateRules.isAllowedUpdateUrl("https://github.com:8443/app-debug.apk"))
+        assertFalse(AppUpdateRules.isAllowedUpdateUrl("javascript:alert(1)"))
+
+        val assets = listOf(
+            GitHubReleaseAsset("../evil.apk", "https://github.com/kaushal06-cpu/Mnemora/releases/download/build-27/evil.apk", 100L),
+            GitHubReleaseAsset("insecure.apk", "http://github.com/kaushal06-cpu/Mnemora/releases/download/build-27/insecure.apk", 100L),
+            GitHubReleaseAsset("app-debug.apk", "https://github.com/kaushal06-cpu/Mnemora/releases/download/build-27/app-debug.apk", 12_345_678L),
+            GitHubReleaseAsset("app-debug.apk.sha256", "https://github.com/kaushal06-cpu/Mnemora/releases/download/build-27/app-debug.apk.sha256", 65L),
+        )
+        val pickedApk = AppUpdateRules.selectApkAsset(assets)
+        assertEquals("app-debug.apk", pickedApk?.name)
+        val pickedSha = AppUpdateRules.selectSha256Asset(assets, pickedApk!!.name)
+        assertEquals("app-debug.apk.sha256", pickedSha?.name)
+
+        val validHash = "a3f5c01234567890abcdef1234567890abcdef1234567890abcdef1234567890"
+        assertEquals(validHash, AppUpdateRules.parseSha256FromAsset(validHash))
+        assertEquals(validHash, AppUpdateRules.parseSha256FromAsset("$validHash  app-debug.apk\n"))
+        assertNull(AppUpdateRules.parseSha256FromAsset("not-a-hash"))
+
+        assertTrue(AppUpdateRules.verifySha256Hex(validHash, validHash.uppercase()))
+        assertFalse(AppUpdateRules.verifySha256Hex(validHash, "0".repeat(64)))
+        assertFalse(AppUpdateRules.verifySha256Hex("short", validHash))
+    }
 }
+
 

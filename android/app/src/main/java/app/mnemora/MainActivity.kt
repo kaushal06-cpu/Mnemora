@@ -27,9 +27,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import app.mnemora.capture.AppUpdateManager
 import app.mnemora.capture.CaptureKeepAliveService
 import app.mnemora.capture.EveningSummaryWorker
 import app.mnemora.capture.RecognitionWorker
+import app.mnemora.capture.UpdateCheckWorker
 import app.mnemora.capture.UsageAndMediaImporter
 import app.mnemora.data.AppSwitchStore
 import app.mnemora.ui.FingerKnotLogo
@@ -52,6 +54,8 @@ class MainActivity : FragmentActivity() {
         RecognitionWorker.scheduleWhileCharging(this)
         EveningSummaryWorker.scheduleDaily(this)
         CaptureKeepAliveService.ensureRunning(this)
+        AppUpdateManager.cleanupOldUpdates(this)
+        UpdateCheckWorker.schedule(this)
         Thread {
             store.enforceRetentionPolicySync()
             MnemoraWidgetProvider.requestUpdate(this)
@@ -71,6 +75,11 @@ class MainActivity : FragmentActivity() {
             androidx.compose.runtime.LaunchedEffect(vaultReady, biometricEnabled) {
                 if (vaultReady && !initialLockResolved) {
                     initialLockResolved = true
+                    AppUpdateManager.checkForUpdateAsync(
+                        context = this@MainActivity,
+                        force = false,
+                        autoDownloadOnWifi = store.isAutoDownloadUpdatesEnabled(),
+                    )
                     if (biometricEnabled) {
                         unlocked = false
                         promptBiometricUnlock()

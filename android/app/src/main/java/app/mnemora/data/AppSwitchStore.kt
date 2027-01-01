@@ -79,6 +79,12 @@ class AppSwitchStore private constructor(private val appContext: Context) {
     private val _notifications = MutableStateFlow<List<app.mnemora.domain.CapturedNotificationRecord>>(emptyList())
     val notifications: StateFlow<List<app.mnemora.domain.CapturedNotificationRecord>> = _notifications.asStateFlow()
 
+    private val _autoUpdateEnabled = MutableStateFlow(true)
+    val autoUpdateEnabled: StateFlow<Boolean> = _autoUpdateEnabled.asStateFlow()
+
+    private val _autoDownloadOnWifi = MutableStateFlow(true)
+    val autoDownloadOnWifi: StateFlow<Boolean> = _autoDownloadOnWifi.asStateFlow()
+
     private val _health = MutableStateFlow(CaptureHealthState())
     val health: StateFlow<CaptureHealthState> = _health.asStateFlow()
 
@@ -114,6 +120,12 @@ class AppSwitchStore private constructor(private val appContext: Context) {
     private var lastPassNodes: Int = 0
     @Volatile
     private var lastPassMs: Long = 0L
+    @Volatile
+    private var autoUpdateEnabledFlag: Boolean = true
+    @Volatile
+    private var autoDownloadWifiFlag: Boolean = true
+    @Volatile
+    private var lastNotifiedUpdateBuild: Int = 0
 
     private var dao: MemoryVaultDao? = null
 
@@ -176,6 +188,42 @@ class AppSwitchStore private constructor(private val appContext: Context) {
     }
 
     fun isFirstRunExclusionsCompleted(): Boolean = firstRunExclusionsCompleted
+
+    fun isAutoUpdateEnabled(): Boolean = autoUpdateEnabledFlag
+
+    fun setAutoUpdateEnabled(enabled: Boolean) {
+        autoUpdateEnabledFlag = enabled
+        _autoUpdateEnabled.value = enabled
+        dbExecutor.execute {
+            synchronized(lock) {
+                runCatching { dao?.setMeta(CaptureMetaEntity(META_AUTO_UPDATE_CHECK, if (enabled) "1" else "0")) }
+            }
+        }
+    }
+
+    fun isAutoDownloadUpdatesEnabled(): Boolean = autoDownloadWifiFlag
+
+    fun setAutoDownloadUpdatesEnabled(enabled: Boolean) {
+        autoDownloadWifiFlag = enabled
+        _autoDownloadOnWifi.value = enabled
+        dbExecutor.execute {
+            synchronized(lock) {
+                runCatching { dao?.setMeta(CaptureMetaEntity(META_AUTO_UPDATE_WIFI_DL, if (enabled) "1" else "0")) }
+            }
+        }
+    }
+
+    fun getLastNotifiedUpdateBuild(): Int = lastNotifiedUpdateBuild
+
+    fun setLastNotifiedUpdateBuild(buildNumber: Int) {
+        val safe = buildNumber.coerceAtLeast(0)
+        lastNotifiedUpdateBuild = safe
+        dbExecutor.execute {
+            synchronized(lock) {
+                runCatching { dao?.setMeta(CaptureMetaEntity(META_LAST_NOTIFIED_UPDATE_BUILD, safe.toString())) }
+            }
+        }
+    }
 
     fun completeFirstRunExclusions(selectedPackages: Set<String>) {
         val normalized = selectedPackages.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
@@ -865,6 +913,11 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                 _onboardingSeen.value = activeDao.getMeta(META_ONBOARDING_SEEN) == "1"
                 firstRunExclusionsCompleted = activeDao.getMeta(META_FIRST_RUN_DONE) == "1"
                 _firstRunExclusionsDone.value = firstRunExclusionsCompleted
+                autoUpdateEnabledFlag = activeDao.getMeta(META_AUTO_UPDATE_CHECK) != "0"
+                _autoUpdateEnabled.value = autoUpdateEnabledFlag
+                autoDownloadWifiFlag = activeDao.getMeta(META_AUTO_UPDATE_WIFI_DL) != "0"
+                _autoDownloadOnWifi.value = autoDownloadWifiFlag
+                lastNotifiedUpdateBuild = activeDao.getMeta(META_LAST_NOTIFIED_UPDATE_BUILD)?.toIntOrNull()?.coerceAtLeast(0) ?: 0
                 _captureCheckReport.value = activeDao.getMeta(META_CAPTURE_CHECK)?.takeIf { it.isNotBlank() }
                 val rawMisses = activeDao.getMeta(META_CAPTURE_MISSES)?.takeIf { it.isNotBlank() }
                 _captureMisses.value = if (rawMisses != null) {
@@ -1262,6 +1315,9 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         private const val META_FIRST_RUN_DONE = "first_run_exclusions_done"
         private const val META_CAPTURE_CHECK = "capture_check_last"
         private const val META_CAPTURE_MISSES = "capture_misses_log"
+        private const val META_AUTO_UPDATE_CHECK = "auto_update_check_enabled"
+        private const val META_AUTO_UPDATE_WIFI_DL = "auto_update_wifi_download"
+        private const val META_LAST_NOTIFIED_UPDATE_BUILD = "last_notified_update_build"
         private const val MAX_CAPTURE_MISSES = 200
         private const val MAX_NOTIFICATIONS = 500
 

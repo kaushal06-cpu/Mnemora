@@ -3,6 +3,7 @@ package app.mnemora.ui
 import android.Manifest
 import android.content.Context
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
@@ -30,6 +31,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -37,6 +39,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -68,13 +71,17 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import app.mnemora.capture.AppUpdateManager
 import app.mnemora.capture.CaptureKeepAliveService
+import app.mnemora.capture.InstallLaunchResult
 import app.mnemora.capture.PermissionHelpers
 import app.mnemora.capture.PermissionSnapshot
+import app.mnemora.capture.UpdateStatus
 import app.mnemora.capture.UsageAndMediaImporter
 import app.mnemora.data.AppSwitchStore
 import app.mnemora.domain.AppSwitchFormatter
 import app.mnemora.domain.AppSwitchRecord
+import app.mnemora.domain.AppUpdateRules
 import app.mnemora.domain.CaptureGapRecord
 import app.mnemora.domain.CaptureHealthState
 import app.mnemora.domain.CapturedNotificationRecord
@@ -552,6 +559,10 @@ private fun Phase1DayBookScreen(
                     accessibilityConnected = health.accessibilityConnected,
                 )
             }
+        }
+
+        item {
+            AppUpdateBanner(context = context)
         }
 
         item {
@@ -1303,6 +1314,9 @@ private fun Phase1SettingsScreen(
             )
         }
         item {
+            AppUpdatesCard(context = context, store = store)
+        }
+        item {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1317,7 +1331,7 @@ private fun Phase1SettingsScreen(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = "Internet is used only by the built-in browser. Google blocks sign-in inside embedded browsers.",
+                    text = "Internet is used only by the built-in browser and GitHub Release update checks. No memories ever leave your phone. Google blocks sign-in inside embedded browsers.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
                 )
@@ -2018,3 +2032,233 @@ private fun TodayStatTile(
         )
     }
 }
+
+@Composable
+private fun AppUpdateBanner(context: Context) {
+    val updateState by AppUpdateManager.state.collectAsState()
+    val info = updateState.availableUpdate ?: return
+    if (updateState.status != UpdateStatus.AVAILABLE &&
+        updateState.status != UpdateStatus.DOWNLOADING &&
+        updateState.status != UpdateStatus.READY_TO_INSTALL
+    ) {
+        return
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+            .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = when (updateState.status) {
+                UpdateStatus.READY_TO_INSTALL -> "Update Build #${info.buildNumber} ready to install"
+                UpdateStatus.DOWNLOADING -> "Downloading Build #${info.buildNumber} (${updateState.downloadProgressPct}%)"
+                else -> "New Build #${info.buildNumber} available on GitHub"
+            },
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        if (updateState.status == UpdateStatus.DOWNLOADING) {
+            LinearProgressIndicator(
+                progress = { (updateState.downloadProgressPct.coerceIn(0, 100)) / 100f },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            DisableSelection {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (updateState.status == UpdateStatus.READY_TO_INSTALL) {
+                        Button(
+                            onClick = { handleInstallClick(context) },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        ) {
+                            Text("Install update")
+                        }
+                    } else {
+                        Button(
+                            onClick = { AppUpdateManager.downloadUpdateAsync(context, info) },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        ) {
+                            val sizeLabel = if (info.apkSizeBytes > 0L) {
+                                " (${AppUpdateRules.formatBytes(info.apkSizeBytes)})"
+                            } else {
+                                ""
+                            }
+                            Text("Download$sizeLabel")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppUpdatesCard(
+    context: Context,
+    store: AppSwitchStore,
+) {
+    val updateState by AppUpdateManager.state.collectAsState()
+    val autoCheckEnabled by store.autoUpdateEnabled.collectAsState()
+    val autoDownloadWifi by store.autoDownloadOnWifi.collectAsState()
+    val installedBuild = remember(context) { AppUpdateManager.currentBuildNumber(context) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+            .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "GitHub auto-updates",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = "Installed: Build #$installedBuild · Source: ${AppUpdateRules.GITHUB_OWNER}/${AppUpdateRules.GITHUB_REPO}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
+        )
+        Text(
+            text = "Checks GitHub Releases automatically on launch and every 6 hours, verifies SHA-256 and package identity, and prepares a one-tap Android update (Android always asks once before installing).",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+        )
+
+        DisableSelection {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Check for updates automatically",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f),
+                )
+                Switch(
+                    checked = autoCheckEnabled,
+                    onCheckedChange = { store.setAutoUpdateEnabled(it) },
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Auto-download on Wi-Fi",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f),
+                )
+                Switch(
+                    checked = autoDownloadWifi,
+                    onCheckedChange = { store.setAutoDownloadUpdatesEnabled(it) },
+                )
+            }
+        }
+
+        val info = updateState.availableUpdate
+        if (info != null) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+            Text(
+                text = "Latest: ${info.title} (Build #${info.buildNumber})",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (info.releaseNotes.isNotBlank()) {
+                Text(
+                    text = info.releaseNotes,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
+                )
+            }
+            if (updateState.verifiedSha256) {
+                Text(
+                    text = "SHA-256 verified",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Verdigris,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+
+        if (updateState.status == UpdateStatus.DOWNLOADING) {
+            LinearProgressIndicator(
+                progress = { (updateState.downloadProgressPct.coerceIn(0, 100)) / 100f },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        updateState.statusMessage?.let { msg ->
+            Text(
+                text = msg,
+                style = MaterialTheme.typography.labelSmall,
+                color = when (updateState.status) {
+                    UpdateStatus.FAILED -> MaterialTheme.colorScheme.error
+                    UpdateStatus.READY_TO_INSTALL, UpdateStatus.UP_TO_DATE -> Verdigris
+                    else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
+                },
+            )
+        }
+
+        DisableSelection {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    enabled = updateState.status != UpdateStatus.CHECKING && updateState.status != UpdateStatus.DOWNLOADING,
+                    onClick = {
+                        AppUpdateManager.checkForUpdateAsync(
+                            context = context,
+                            force = true,
+                            autoDownloadOnWifi = false,
+                        )
+                    },
+                ) {
+                    Text(if (updateState.status == UpdateStatus.CHECKING) "Checking…" else "Check now")
+                }
+                if (updateState.status == UpdateStatus.READY_TO_INSTALL) {
+                    Button(onClick = { handleInstallClick(context) }) {
+                        Text("Install update")
+                    }
+                } else if (updateState.status == UpdateStatus.AVAILABLE && info != null) {
+                    Button(onClick = { AppUpdateManager.downloadUpdateAsync(context, info) }) {
+                        Text("Download update")
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun handleInstallClick(context: Context) {
+    when (AppUpdateManager.installReadyApk(context)) {
+        InstallLaunchResult.LAUNCHED -> Unit
+        InstallLaunchResult.NEEDS_PERMISSION -> {
+            Toast.makeText(
+                context,
+                "Allow 'Install unknown apps' for Mnemora, then tap Install update again.",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+        InstallLaunchResult.MISSING_FILE -> {
+            Toast.makeText(
+                context,
+                "Update file missing — tap Check now to download again.",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+        InstallLaunchResult.FAILED -> {
+            Toast.makeText(
+                context,
+                "Could not open Android installer for this APK.",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+}
+
