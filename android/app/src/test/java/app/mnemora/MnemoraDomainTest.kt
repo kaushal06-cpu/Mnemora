@@ -1768,10 +1768,18 @@ class MnemoraDomainTest {
             target = target,
             visibleTexts = listOf("Five minute garlic sauce"),
             liveEngagement = fromPairs,
-            allowEngagementOnlyInAccount = false,
+            allowEngagementOnlyInAccount = true,
         )
         assertTrue(exactByMetrics.isExactMatch)
         assertEquals(4, exactByMetrics.matchedMetricCount)
+
+        val conflictingHandle = AutoFindMatcher.scoreCandidate(
+            target = target,
+            visibleTexts = listOf("@someone_else", "Five minute garlic sauce"),
+            liveEngagement = fromPairs,
+            allowEngagementOnlyInAccount = true,
+        )
+        assertFalse(conflictingHandle.isExactMatch)
     }
 
     @Test

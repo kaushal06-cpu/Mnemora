@@ -303,10 +303,19 @@ object AutoFindMatcher {
                 (targetMetricCount >= 2 && matchedMetricCount == targetMetricCount && mismatchedMetricCount == 0) ||
                 (matchedMetricCount >= 2 && closeDriftCount >= 1 && mismatchedMetricCount == 0))
 
-        // Strict engagement match when all metrics (3+ or all 4) match identically even if account text scrolled away.
-        val universalAllMetricsMatch = matchedMetricCount >= 3 && mismatchedMetricCount == 0 && (textHits >= 1 || allowEngagementOnlyInAccount)
+        // Only allow metrics-only matching when inside a verified target account session and no conflicting @handle is visible.
+        val handleRegex = Regex("""(?<![a-zA-Z0-9._%+-])@[a-zA-Z0-9._]{2,40}""")
+        val hasConflictingHandle = targetAccount != null && !accountMatched && visibleTexts.any { raw ->
+            val h = handleRegex.find(raw)?.value?.lowercase(Locale.US)
+            h != null && h != targetAccount
+        }
+        val universalAllMetricsMatch = allowEngagementOnlyInAccount &&
+            !hasConflictingHandle &&
+            matchedMetricCount >= 3 &&
+            mismatchedMetricCount == 0
 
-        val wrongAccount = targetAccount != null && !accountMatched && !strongInAccountMetrics && !universalAllMetricsMatch
+        val wrongAccount = targetAccount != null && !accountMatched &&
+            (hasConflictingHandle || (!strongInAccountMetrics && !universalAllMetricsMatch))
         val clearMetricMismatch = mismatchedMetricCount > 0 && matchedMetricCount == 0 && closeDriftCount == 0 && textOverlapRatio < 0.75
 
         val isExactMatch = when {
