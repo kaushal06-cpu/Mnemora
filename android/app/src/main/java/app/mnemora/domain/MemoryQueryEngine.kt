@@ -63,6 +63,68 @@ object MemoryQueryEngine {
             emptyList()
         }
 
+        // "What am I doing now?" / "latest" / "last app": return the active or most recent activity.
+        if (parsed.intent == QueryIntent.NOW_CONTEXT) {
+            val activeSwitch = switches.maxByOrNull { it.startTimeMs }
+            val latestItem = items.maxByOrNull { it.startTimeMs }
+            val nowMatches = mutableListOf<QueryMatchItem>()
+            if (latestItem != null) {
+                nowMatches.add(
+                    QueryMatchItem(
+                        id = latestItem.id,
+                        appLabel = latestItem.appLabel,
+                        contentType = latestItem.contentType,
+                        title = latestItem.title ?: latestItem.caption ?: latestItem.fileName ?: "${latestItem.appLabel} ${latestItem.contentType}",
+                        accountOrChannel = latestItem.accountOrChannel,
+                        startTimeMs = latestItem.startTimeMs,
+                        timezoneId = latestItem.timezoneId,
+                        urlOrDeepLink = latestItem.urlOrDeepLink,
+                        linkOrigin = latestItem.linkOrigin,
+                        encryptedSnapshotPath = latestItem.encryptedSnapshotPath,
+                        description = latestItem.uniqueImageId?.let { analysesByImageId[it]?.description },
+                        matchReason = "Most recent item",
+                    )
+                )
+            }
+            if (activeSwitch != null && (latestItem == null || activeSwitch.startTimeMs >= latestItem.startTimeMs)) {
+                nowMatches.add(
+                    0,
+                    QueryMatchItem(
+                        id = activeSwitch.id,
+                        appLabel = activeSwitch.appLabel,
+                        contentType = "app_switch",
+                        title = if (activeSwitch.endTimeMs == null) {
+                            "Currently in ${activeSwitch.appLabel}"
+                        } else {
+                            "Last opened ${activeSwitch.appLabel}"
+                        },
+                        accountOrChannel = activeSwitch.accountOrChat,
+                        startTimeMs = activeSwitch.startTimeMs,
+                        timezoneId = activeSwitch.timezoneId,
+                        urlOrDeepLink = activeSwitch.urlOrDeepLink,
+                        linkOrigin = activeSwitch.linkOrigin,
+                        encryptedSnapshotPath = null,
+                        description = null,
+                        matchReason = if (activeSwitch.endTimeMs == null) "Active now" else "Most recent app",
+                    )
+                )
+            }
+            val summary = when {
+                nowMatches.isEmpty() -> "Nothing has been recorded yet."
+                activeSwitch != null && activeSwitch.endTimeMs == null ->
+                    "You are currently in ${activeSwitch.appLabel} (since ${AppSwitchFormatter.formatClockTime(activeSwitch.startTimeMs, activeSwitch.timezoneId)})."
+                else -> "Most recent activity: ${nowMatches.first().appLabel} at ${AppSwitchFormatter.formatClockTime(nowMatches.first().startTimeMs, nowMatches.first().timezoneId)}."
+            }
+            return MemoryQueryAnswer(
+                id = "$idPrefix-$createdAtMs",
+                question = trimmed,
+                summary = summary,
+                matches = nowMatches.distinctBy { it.id }.take(5),
+                overlappingGaps = emptyList(),
+                createdAtMs = createdAtMs,
+            )
+        }
+
         // Follow-up questions: "and after that?" / "before that?" reuse the previous answer's time & app.
         if (parsed.intent == QueryIntent.FOLLOW_UP_AFTER || parsed.intent == QueryIntent.FOLLOW_UP_BEFORE) {
             val anchor = Phase6Insights.followUpAnchor(previousAnswer)

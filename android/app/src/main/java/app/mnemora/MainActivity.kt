@@ -51,6 +51,21 @@ class MainActivity : FragmentActivity() {
 
         setContent {
             val themeMode by store.themeMode.collectAsState()
+            val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
+            val resolvedDark = when (themeMode) {
+                "light" -> false
+                "dark" -> true
+                else -> systemDark
+            }
+            androidx.compose.runtime.SideEffect {
+                val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+                controller.isAppearanceLightStatusBars = !resolvedDark
+                controller.isAppearanceLightNavigationBars = !resolvedDark
+                @Suppress("DEPRECATION")
+                window.statusBarColor = if (resolvedDark) 0xFF1F2A50.toInt() else 0xFFF4F6F3.toInt()
+                @Suppress("DEPRECATION")
+                window.navigationBarColor = if (resolvedDark) 0xFF172040.toInt() else 0xFFFFFFFF.toInt()
+            }
             LoomTheme(mode = themeMode) {
                 if (unlocked) {
                     MnemoraApp()

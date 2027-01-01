@@ -45,7 +45,30 @@ object AppAdapterRegistry {
         "comments", "save", "follow", "following", "subscribe", "subscribed",
         "more", "menu", "close", "done", "ok", "cancel", "notifications",
         "reels", "shorts", "explore", "shop", "inbox", "create",
+        "null", "undefined", "none", "true", "false", "n/a",
+        "original audio", "audio", "send", "repost", "reply", "next", "prev",
+        "go back", "navigate up", "more options", "double tap to like",
     )
+
+    private val noisyScreenItemSubstrings = listOf(
+        "launcher", "trebuchet", "nexuslauncher", "miui.home", "oneplus.launcher",
+        "oppo.launcher", "coloros.launcher", "smartsidebar", "systemuiplugin",
+        "superscreenshot", "screenshot", "com.google.android.tts",
+    )
+
+    private val pointerNoiseRegex = Regex("""^pointer\s*,\s*page\s+\d+\s+of\s+\d+$""", RegexOption.IGNORE_CASE)
+    private val pureCounterRegex = Regex("""^[\d.,kKmMbB+:\s/•·|-]+$""")
+
+    fun isHomeScreenPackage(packageName: String): Boolean {
+        val lower = packageName.lowercase()
+        return lower.contains("launcher") || lower.contains("trebuchet") ||
+            lower.contains("miui.home") || lower.contains("quickstep")
+    }
+
+    fun isNoisyScreenItemPackage(packageName: String): Boolean {
+        val lower = packageName.lowercase()
+        return noisyScreenItemSubstrings.any { lower.contains(it) }
+    }
 
     fun isAlwaysExcludedPackage(packageName: String): Boolean {
         val lower = packageName.lowercase()
@@ -80,13 +103,26 @@ object AppAdapterRegistry {
 
     private fun cleanTexts(texts: List<String>): List<String> = texts
         .map { it.trim() }
-        .filter { it.length >= 2 && it.lowercase() !in boilerplateLabels }
+        .filter { value ->
+            value.length >= 2 &&
+                value.lowercase() !in boilerplateLabels &&
+                !pointerNoiseRegex.matches(value) &&
+                !pureCounterRegex.matches(value)
+        }
         .distinct()
 
-    private fun findByIdContains(viewIds: Map<String, String>, vararg fragments: String): String? {
+    private fun findByIdContains(
+        viewIds: Map<String, String>,
+        vararg fragments: String,
+        ignoreKeysContaining: List<String> = emptyList(),
+    ): String? {
         for (fragment in fragments) {
             val hit = viewIds.entries.firstOrNull { (id, v) ->
-                id.contains(fragment, ignoreCase = true) && v.isNotBlank()
+                val lowerId = id.lowercase()
+                lowerId.contains(fragment.lowercase()) &&
+                    ignoreKeysContaining.none { bad -> lowerId.contains(bad) } &&
+                    v.isNotBlank() &&
+                    v.trim().lowercase() != "null"
             }?.value?.trim()
             if (!hit.isNullOrBlank()) return hit
         }
@@ -189,31 +225,133 @@ object AppAdapterRegistry {
         }
     }
 
+    private val igHandleRegex = Regex("""^[A-Za-z0-9._]{2,30}$""")
+    private val igByAuthorRegex = Regex(
+        """(?:\d+\s+photos?|photo|video|reel|clip|story|post|carousel)\s+by\s+(@?[A-Za-z0-9._ ]+?)(?:\s+at\s+row\b|\s+on\s+\w+|\s*[,•·]|$)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val igStoryRegex = Regex(
+        """^(@?[A-Za-z0-9._ ]+?)'s\s+story\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun isLikelyInstagramHandle(candidate: String?): Boolean {
+        val raw = candidate?.trim()?.removePrefix("@") ?: return false
+        if (raw.lowercase() in boilerplateLabels) return false
+        if (raw.contains(' ')) return false
+        return igHandleRegex.matches(raw) && raw.any { it.isLetter() }
+    }
+
     private fun instagramAdapter(label: String, pkgs: Set<String>): AppAdapter = object : AppAdapter {
         override val packageNames = pkgs
         override val appLabel = label
         override fun extract(visibleTexts: List<String>, viewIds: Map<String, String>): AdapterExtraction {
             val search = findByIdContains(viewIds, "action_bar_search_edit_text", "search_src_text")
             val clean = cleanTexts(visibleTexts).filter { it != search }
-            val isReel = viewIds.keys.any { it.contains("clips", ignoreCase = true) || it.contains("reel", ignoreCase = true) } ||
-                clean.any { it.contains("Original audio", ignoreCase = true) }
-            val account = findByIdContains(viewIds, "row_feed_photo_profile_name", "clips_author_username", "username")
-                ?: clean.firstOrNull { it.startsWith("@") || (!it.contains(' ') && it.length in 3..30) }
-            val caption = findByIdContains(viewIds, "clips_caption", "row_feed_comment_textview_layout", "caption")
-                ?: clean.firstOrNull { it != account && it.length >= 8 }
+
+            val keySet = viewIds.keys.map { it.lowercase() }
+            val isStory = keySet.any { it.contains("reel_viewer") || it.contains("story_") } ||
+                clean.any { igStoryRegex.containsMatchIn(it) || it.contains("Send message", ignoreCase = true) }
+            val isReel = !isStory && (
+                keySet.any { it.contains("clips") || it.contains("reel_player") || it.contains("clips_author") } ||
+                    visibleTexts.any { it.contains("Original audio", ignoreCase = true) || it.startsWith("Reel by ", ignoreCase = true) }
+                )
+            val isVideo = !isStory && !isReel && visibleTexts.any {
+                it.startsWith("Video by ", ignoreCase = true)
+            }
+            val isProfile = !isStory && !isReel && keySet.any {
+                it.contains("profile_header") || it.contains("action_bar_title")
+            } && clean.any { it.equals("Posts", ignoreCase = true) || it.equals("Followers", ignoreCase = true) }
+            val isPost = !isStory && !isReel && !isVideo && !isProfile && visibleTexts.any {
+                igByAuthorRegex.containsMatchIn(it)
+            }
+
+            // 1. Prefer explicit username view IDs (ignoring location / secondary tags like "POLO FOREST").
+            val idUsername = findByIdContains(
+                viewIds,
+                "clips_author_username",
+                "profile_header_username",
+                "reel_viewer_title",
+                "row_feed_photo_profile_name",
+                "username",
+                ignoreKeysContaining = listOf("location", "secondary", "subtitle", "timestamp", "music"),
+            )
+
+            // 2. Also parse author name/handle from accessibility labels ("10 photos by Pravin Mali at row 1, column 1").
+            val byAuthor = clean.firstNotNullOfOrNull { line ->
+                igByAuthorRegex.find(line)?.groupValues?.getOrNull(1)?.trim()
+            }
+            val storyAuthor = clean.firstNotNullOfOrNull { line ->
+                igStoryRegex.find(line)?.groupValues?.getOrNull(1)?.trim()
+            }
+
+            // 3. Explicit @handle anywhere in visible text.
+            val atHandle = clean.firstOrNull { it.startsWith("@") && isLikelyInstagramHandle(it) }
+
+            // Choose the most trustworthy creator identifier: exact handle beats plain display name.
+            val account = when {
+                isLikelyInstagramHandle(idUsername) -> idUsername!!.trim()
+                atHandle != null -> atHandle.trim()
+                isLikelyInstagramHandle(storyAuthor) -> storyAuthor!!.trim()
+                isLikelyInstagramHandle(byAuthor) -> byAuthor!!.trim()
+                !byAuthor.isNullOrBlank() -> byAuthor
+                !storyAuthor.isNullOrBlank() -> storyAuthor
+                !idUsername.isNullOrBlank() -> idUsername
+                else -> clean.firstOrNull { isLikelyInstagramHandle(it) && (it.contains('_') || it.contains('.') || it.all { ch -> ch.isLowerCase() || ch.isDigit() }) }
+            }?.removePrefix("@")?.takeIf { it.isNotBlank() }
+
+            val handleForUrl = account?.takeIf { isLikelyInstagramHandle(it) }
+
+            val caption = findByIdContains(
+                viewIds,
+                "clips_caption",
+                "row_feed_comment_textview_layout",
+                "caption",
+                ignoreKeysContaining = listOf("location", "timestamp"),
+            ) ?: clean.firstOrNull {
+                it != account &&
+                    it != "@$account" &&
+                    it.length >= 8 &&
+                    !it.endsWith("ago", ignoreCase = true) &&
+                    !it.contains("at row ", ignoreCase = true)
+            }
+
+            val contentType = when {
+                !search.isNullOrBlank() -> "search"
+                isStory -> "story"
+                isReel -> "reel"
+                isVideo -> "video"
+                isProfile -> "profile"
+                isPost -> "post"
+                else -> "post"
+            }
+
+            // Build an exact profile/story URL ONLY when we have a real, space-free Instagram handle.
+            val profileUrl = handleForUrl?.let { handle ->
+                if (contentType == "story") "https://www.instagram.com/stories/$handle/"
+                else "https://www.instagram.com/$handle/"
+            }
+
+            val displayAccount = account?.let { if (isLikelyInstagramHandle(it)) "@$it" else it }
+
+            val titleText = when {
+                !search.isNullOrBlank() -> search
+                isStory && displayAccount != null -> "Story by $displayAccount"
+                isProfile && displayAccount != null -> "$displayAccount profile"
+                !caption.isNullOrBlank() -> caption.take(90)
+                displayAccount != null -> "${contentType.replaceFirstChar { it.uppercase() }} by $displayAccount"
+                else -> clean.firstOrNull()
+            }
+
             return AdapterExtraction(
                 appLabel = label,
-                contentType = when {
-                    !search.isNullOrBlank() -> "search"
-                    isReel -> "reel"
-                    else -> "photo"
-                },
-                title = caption?.take(90) ?: account,
+                contentType = contentType,
+                title = titleText,
                 caption = caption,
                 folder = null,
-                accountOrChat = account,
-                urlOrDeepLink = null, // Never guess Instagram links
-                linkOrigin = "not_captured",
+                accountOrChat = displayAccount,
+                urlOrDeepLink = profileUrl,
+                linkOrigin = if (profileUrl != null) "profile_handle" else "not_captured",
                 searchQuery = search,
                 uncertain = account == null && caption == null,
             )

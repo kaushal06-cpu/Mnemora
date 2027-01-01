@@ -78,10 +78,10 @@ import java.time.ZoneId
 
 enum class LoomTab(val label: String) {
     TODAY("Today"),
-    ASK("Ask"),
-    SEEN("Seen"),
     FLOW("Flow"),
-    LOOSE_ENDS("Loose ends"),
+    SEEN("Seen"),
+    ASK("Ask"),
+    LOOSE_ENDS("Recap"),
     SETTINGS("Settings"),
 }
 
@@ -125,6 +125,7 @@ fun MnemoraApp(vm: MnemoraViewModel = viewModel()) {
     val imageAnalyses by store.imageAnalyses.collectAsState()
     val health by store.health.collectAsState()
     val vaultReady by store.vaultReady.collectAsState()
+    val onboardingSeen by store.onboardingSeen.collectAsState()
     val firstRunExclusionsDone by store.firstRunExclusionsDone.collectAsState()
 
     if (!vaultReady) {
@@ -137,9 +138,14 @@ fun MnemoraApp(vm: MnemoraViewModel = viewModel()) {
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                FingerKnotLogo(size = 44.dp)
+                FingerKnotLogo(size = 48.dp)
             }
         }
+        return
+    }
+
+    if (!onboardingSeen) {
+        OnboardingScreen(onDone = { store.setOnboardingSeen() })
         return
     }
 
@@ -377,7 +383,27 @@ private fun Phase1DayBookScreen(
     onRequestNotifications: () -> Unit,
     onRequestMedia: () -> Unit,
 ) {
-    val sessionsOrdered = dayPage.sessions
+    var newestFirst by remember { mutableStateOf(true) }
+    var hideNoise by remember { mutableStateOf(true) }
+    var sessionLimit by remember(selectedDate) { mutableStateOf(25) }
+    val themeMode by store.themeMode.collectAsState()
+
+    val filteredSessions = remember(dayPage.sessions, hideNoise) {
+        if (!hideNoise) dayPage.sessions
+        else dayPage.sessions.filter { rec ->
+            val dur = rec.durationMs()
+            val isHome = app.mnemora.capture.AppAdapterRegistry.isHomeScreenPackage(rec.packageName) ||
+                rec.appLabel.contains("Home Screen", ignoreCase = true)
+            !isHome && (dur == null || dur >= 2_000L)
+        }
+    }
+    val orderedSessions = remember(filteredSessions, newestFirst) {
+        if (newestFirst) filteredSessions.asReversed() else filteredSessions
+    }
+    val displayedSessions = remember(orderedSessions, sessionLimit) {
+        orderedSessions.take(sessionLimit)
+    }
+
     val openSwitch = remember(allSwitches) { allSwitches.lastOrNull { it.endTimeMs == null } }
     val openItem = remember(allScreenItems, openSwitch?.packageName) {
         if (openSwitch == null) null
@@ -398,15 +424,35 @@ private fun Phase1DayBookScreen(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    FingerKnotLogo(size = 28.dp)
-                    Text(
-                        text = "Day Book",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        FingerKnotLogo(size = 34.dp)
+                        Text(
+                            text = "Mnemora",
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val next = if (themeMode == "light") "dark" else "light"
+                            store.setThemeMode(next)
+                        },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = if (themeMode == "light") "Dark mode" else "Light mode",
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                        )
+                    }
                 }
                 DayDateSelectorBar(
                     selectedDate = selectedDate,
@@ -497,25 +543,46 @@ private fun Phase1DayBookScreen(
         }
 
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Sessions (${dayPage.sessions.size})",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
-                Text(
-                    text = "In order · tap for details",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f),
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Activity (${orderedSessions.size})",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Text(
+                        text = "Tap for details",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f),
+                    )
+                }
+                if (dayPage.sessions.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = { newestFirst = !newestFirst },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(if (newestFirst) "Newest first" else "Oldest first", style = MaterialTheme.typography.labelSmall)
+                        }
+                        OutlinedButton(
+                            onClick = { hideNoise = !hideNoise },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                if (hideNoise) "Quick glances hidden" else "Showing all (${dayPage.sessions.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    }
+                }
             }
         }
 
-        if (sessionsOrdered.isEmpty()) {
+        if (orderedSessions.isEmpty()) {
             item {
                 Column(
                     modifier = Modifier
@@ -529,19 +596,23 @@ private fun Phase1DayBookScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = "No app sessions recorded on this day",
+                        text = if (hideNoise && dayPage.sessions.isNotEmpty()) "Only quick glances today" else "No app sessions recorded on this day",
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Text(
-                        text = "No demo data is ever loaded. Switch through other apps after granting permissions, or pick another date above.",
+                        text = if (hideNoise && dayPage.sessions.isNotEmpty()) {
+                            "Tap \"Quick glances hidden\" above to view Home Screen and under-2-second visits."
+                        } else {
+                            "Switch through other apps after granting permissions, or pick another date above."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.8f),
                     )
                 }
             }
         } else {
-            items(sessionsOrdered.indices.toList(), key = { idx -> "${sessionsOrdered[idx].id}-${sessionsOrdered[idx].stepNumber}" }) { idx ->
-                val record = sessionsOrdered[idx]
+            items(displayedSessions.indices.toList(), key = { idx -> "${displayedSessions[idx].id}-${displayedSessions[idx].stepNumber}" }) { idx ->
+                val record = displayedSessions[idx]
                 val endBound = record.endTimeMs ?: Long.MAX_VALUE
                 val sessionItems = dayItems
                     .filter { it.packageName == record.packageName && it.startTimeMs in record.startTimeMs..endBound }
@@ -553,26 +624,51 @@ private fun Phase1DayBookScreen(
                         store = store,
                         onClick = { onOpenSession(record) },
                     )
-                    val next = sessionsOrdered.getOrNull(idx + 1)
+                    val next = displayedSessions.getOrNull(idx + 1)
                     if (next != null) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 4.dp),
+                                .padding(horizontal = 14.dp, vertical = 3.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = "↓",
-                                style = MaterialTheme.typography.titleMedium,
+                                text = if (newestFirst) "↑" else "↓",
+                                style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = Madder,
+                                color = MaterialTheme.colorScheme.primary,
                             )
                             Text(
-                                text = "Switched to ${next.appLabel} at ${AppSwitchFormatter.formatClockTime(next.startTimeMs, next.timezoneId)}",
+                                text = if (newestFirst) {
+                                    "Opened from ${next.appLabel} at ${AppSwitchFormatter.formatClockTime(record.startTimeMs, record.timezoneId)}"
+                                } else {
+                                    "Switched to ${next.appLabel} at ${AppSwitchFormatter.formatClockTime(next.startTimeMs, next.timezoneId)}"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.8f),
+                                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
                             )
+                        }
+                    }
+                }
+            }
+            if (orderedSessions.size > displayedSessions.size) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { sessionLimit += 25 },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Show 25 more")
+                        }
+                        OutlinedButton(
+                            onClick = { sessionLimit = orderedSessions.size },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Show all (${orderedSessions.size})")
                         }
                     }
                 }
@@ -692,10 +788,10 @@ private fun HealthCard(
         else -> Madder
     }
     val statusLabel = when {
-        health.isPaused -> "Paused"
-        health.accessibilityConnected -> "Recording live (Accessibility + UsageEvents)"
-        permissions.usageAccessGranted -> "Partial (UsageEvents active; Accessibility off)"
-        else -> "Waiting for permissions"
+        health.isPaused -> "Recording is paused"
+        health.accessibilityConnected -> "Recording on"
+        permissions.usageAccessGranted -> "App times only (turn on Accessibility for screens)"
+        else -> "Setup needed to start recording"
     }
 
     Column(
@@ -713,43 +809,20 @@ private fun HealthCard(
             fontWeight = FontWeight.SemiBold,
         )
         Text(
-            text = if (health.databaseEncrypted) {
-                "Vault: SQLCipher encrypted (Android Keystore key) · ${health.totalSwitches} total switch(es)"
-            } else {
-                "Vault: encrypted database not yet open"
-            },
+            text = "Saved privately on this phone (${health.totalSwitches} visits). A visible status notification stays on while recording.",
             style = MaterialTheme.typography.bodySmall,
-            color = if (health.databaseEncrypted) Verdigris else Madder,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
         )
         if (health.lastAppLabel != null && health.lastSwitchMs != null) {
             Text(
-                text = "Last captured: ${health.lastAppLabel} (${health.lastSourceOrigin ?: "unknown"})",
+                text = "Last seen: ${health.lastAppLabel} · ${AppSwitchFormatter.formatClockTime(health.lastSwitchMs)}",
                 style = MaterialTheme.typography.bodyMedium,
-            )
-            Text(
-                text = AppSwitchFormatter.formatFullTimestamp(health.lastSwitchMs),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
             )
         } else {
             Text(
-                text = "Last captured: none yet",
+                text = "Last seen: waiting for your first app switch",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
-            )
-        }
-        health.lastSyncMs?.let { syncMs ->
-            Text(
-                text = "Last UsageEvents sync: ${AppSwitchFormatter.formatClockTime(syncMs)}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
-            )
-        }
-        if (health.lastPassNodes > 0) {
-            Text(
-                text = "Last screen pass: ${health.lastPassNodes} nodes in ${health.lastPassMs} ms",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
             )
         }
         health.lastError?.let { err ->
@@ -764,13 +837,13 @@ private fun HealthCard(
             Button(
                 onClick = onTogglePause,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (health.isPaused) Verdigris else Madder,
+                    containerColor = if (health.isPaused) Verdigris else MaterialTheme.colorScheme.primary,
                 ),
             ) {
-                Text(if (health.isPaused) "Resume" else "Pause")
+                Text(if (health.isPaused) "Turn recording on" else "Pause recording")
             }
             OutlinedButton(onClick = onRefresh) {
-                Text("Sync UsageEvents")
+                Text("Refresh")
             }
         }
     }
@@ -1063,6 +1136,16 @@ private fun Phase1SettingsScreen(
     var selectedBrowserPkg by remember { mutableStateOf(store.getPreferredBrowserPackage().orEmpty()) }
     var apiKeyDraft by remember { mutableStateOf(store.getYouTubeApiKey().orEmpty()) }
     var keySavedNote by remember { mutableStateOf<String?>(null) }
+    var showGuide by remember { mutableStateOf(false) }
+
+    if (showGuide) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { showGuide = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            OnboardingScreen(onDone = { showGuide = false })
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1070,10 +1153,19 @@ private fun Phase1SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Text(
-                text = "Settings",
-                style = MaterialTheme.typography.headlineMedium,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Settings",
+                    style = MaterialTheme.typography.headlineMedium,
+                )
+                OutlinedButton(onClick = { showGuide = true }) {
+                    Text("How it works")
+                }
+            }
         }
         item {
             AppearanceCard(store = store)
@@ -1096,7 +1188,7 @@ private fun Phase1SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = "Browser & exact links (Phase 3)",
+                    text = "Browser & exact links",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                 )

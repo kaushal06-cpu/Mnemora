@@ -515,8 +515,18 @@ fun SessionDetailDialog(
             }
         },
         confirmButton = {
-            OutlinedButton(onClick = onDismiss) {
-                Text("Close")
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        app.mnemora.capture.IntentLaunchers.openApp(ctx, record.packageName, record.appLabel)
+                    },
+                ) {
+                    Text("Open ${record.appLabel}")
+                }
+                OutlinedButton(onClick = onDismiss) {
+                    Text("Close")
+                }
             }
         },
     )

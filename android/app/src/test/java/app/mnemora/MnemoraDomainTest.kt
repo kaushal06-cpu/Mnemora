@@ -477,4 +477,46 @@ class MnemoraDomainTest {
         assertEquals(2, weekly.first().visitCount)
         assertEquals("Pinterest", weekly[1].appLabel)
     }
+
+    @Test
+    fun nowContextNoiseFilterAndInstagramParsingWork() {
+        val utc = ZoneId.of("UTC")
+        val now = ZonedDateTime.of(2026, 12, 31, 18, 45, 0, 0, utc)
+        val t1 = now.minusMinutes(2).toInstant().toEpochMilli()
+
+        val q1 = QuestionParser.parse("what I am doing now", now)
+        assertEquals(QueryIntent.NOW_CONTEXT, q1.intent)
+        val q2 = QuestionParser.parse("last app", now)
+        assertEquals(QueryIntent.NOW_CONTEXT, q2.intent)
+
+        val switches = listOf(
+            AppSwitchRecord("s1", 1, "com.android.chrome", "Chrome", t1, null, "UTC", "accessibility"),
+        )
+        val ans = MemoryQueryEngine.answer("what I am doing now", switches, emptyList(), emptyList(), emptyMap(), now)
+        assertTrue(ans.summary.contains("Chrome"))
+
+        assertEquals("profile", BrowserAndLinkRules.linkBadgeLabel("https://www.instagram.com/alice/", "profile_handle"))
+        assertEquals("https://www.instagram.com/stories/alice/", BrowserAndLinkRules.buildOpenAccountUrl("Instagram", "@alice", "story"))
+        assertTrue(AppAdapterRegistry.isNoisyScreenItemPackage("com.android.launcher3"))
+        assertFalse(AppAdapterRegistry.isNoisyScreenItemPackage("com.instagram.android"))
+
+        val igAdapter = AppAdapterRegistry.forPackage("com.instagram.android")
+        val postWithLocation = igAdapter.extract(
+            visibleTexts = listOf("null", "Pointer,Page 4 of 7", "POLO FOREST", "10 photos by Pravin Mali at row 1, column 1"),
+            viewIds = mapOf("com.instagram.android:id/row_feed_photo_secondary_label" to "POLO FOREST"),
+        )
+        assertEquals("Pravin Mali", postWithLocation.accountOrChat)
+        assertEquals(null, postWithLocation.urlOrDeepLink)
+        assertEquals("not_captured", postWithLocation.linkOrigin)
+
+        val storyWithHandle = igAdapter.extract(
+            visibleTexts = listOf("Send message", "alice_creates's story"),
+            viewIds = mapOf("com.instagram.android:id/reel_viewer_title" to "alice_creates"),
+        )
+        assertEquals("story", storyWithHandle.contentType)
+        assertEquals("@alice_creates", storyWithHandle.accountOrChat)
+        assertEquals("https://www.instagram.com/stories/alice_creates/", storyWithHandle.urlOrDeepLink)
+        assertEquals("profile_handle", storyWithHandle.linkOrigin)
+    }
 }
+

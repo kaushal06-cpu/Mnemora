@@ -60,6 +60,17 @@ fun SeenScreen(
         )
     }
 
+    // Hide legacy launcher/literal-"null" entries captured by older app versions.
+    val visibleItems = remember(items) {
+        items.filterNot { item ->
+            val badTitle = item.title?.trim()?.lowercase() in setOf("null", "undefined") &&
+                item.encryptedSnapshotPath.isNullOrBlank()
+            val noisyPkg = app.mnemora.capture.AppAdapterRegistry.isNoisyScreenItemPackage(item.packageName) &&
+                item.title?.trim()?.lowercase() in setOf("null", "undefined", null, "")
+            badTitle || noisyPkg
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -72,14 +83,14 @@ fun SeenScreen(
                     style = MaterialTheme.typography.headlineMedium,
                 )
                 Text(
-                    text = "Automatically captured screen items and AES-256-GCM encrypted pictures (${items.size}). Decrypted in memory only when viewed.",
+                    text = "Videos, reels, posts, stories, photos, and pages saved automatically (${visibleItems.size}). Tap any card to open the app or profile.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
                 )
             }
         }
 
-        if (items.isEmpty()) {
+        if (visibleItems.isEmpty()) {
             item {
                 Column(
                     modifier = Modifier
@@ -94,14 +105,14 @@ fun SeenScreen(
                 ) {
                     Text("No screen items captured yet", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Enable Accessibility (and optionally Notification access for YouTube metadata and Media permission for Gallery matching). Open a YouTube video, Instagram reels, or Pinterest pins — they will appear here automatically.",
+                        "Turn on Accessibility (and optional Notification access for YouTube info + Media access for Gallery). Open a video, reel, post, or photo and it will appear here.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.8f),
                     )
                 }
             }
         } else {
-            items(items, key = { it.id }) { item ->
+            items(visibleItems, key = { it.id }) { item ->
                 ScreenItemCard(
                     store = store,
                     item = item,
@@ -266,10 +277,14 @@ fun ScreenItemDetailDialog(
         app.mnemora.domain.Phase6Insights.seenBefore(item, allItems)
     }
 
-    val openAccountUrl = remember(item.appLabel, item.accountOrChannel) {
-        app.mnemora.domain.BrowserAndLinkRules.buildOpenAccountUrl(item.appLabel, item.accountOrChannel)
+    val openAccountUrl = remember(item.appLabel, item.accountOrChannel, item.contentType) {
+        app.mnemora.domain.BrowserAndLinkRules.buildOpenAccountUrl(
+            appLabel = item.appLabel,
+            accountOrChannel = item.accountOrChannel,
+            contentType = item.contentType,
+        )
     }
-    val searchQueryText = item.title ?: item.caption ?: item.accountOrChannel
+    val searchQueryText = item.accountOrChannel?.removePrefix("@") ?: item.title ?: item.caption
     val searchUrl = remember(item.appLabel, searchQueryText) {
         app.mnemora.domain.BrowserAndLinkRules.buildSearchUrl(item.appLabel, searchQueryText)
     }
@@ -362,12 +377,26 @@ fun ScreenItemDetailDialog(
                     app.mnemora.domain.BrowserAndLinkRules.isSafeWebUrl(item.urlOrDeepLink)
                 ) {
                     OutlinedButton(
-                        onClick = { app.mnemora.browser.MnemoraBrowserActivity.open(context, item.urlOrDeepLink) },
+                        onClick = {
+                            app.mnemora.capture.IntentLaunchers.openLink(
+                                context = context,
+                                appLabel = item.appLabel,
+                                url = item.urlOrDeepLink,
+                                packageName = item.packageName,
+                            )
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            if (item.linkOrigin == "youtube_search") "Open (matched by search)"
-                            else "Open in Mnemora Browser",
+                            when (item.linkOrigin) {
+                                "youtube_search" -> "Open matched video in ${item.appLabel}"
+                                "profile_handle" -> if (item.contentType == "story") {
+                                    "Open story in ${item.appLabel}"
+                                } else {
+                                    "Open profile in ${item.appLabel}"
+                                }
+                                else -> "Open in ${item.appLabel}"
+                            },
                         )
                     }
                 }
@@ -451,31 +480,53 @@ fun ScreenItemDetailDialog(
                 if (openAccountUrl != null) {
                     OutlinedButton(
                         onClick = {
-                            val intent = android.content.Intent(
-                                android.content.Intent.ACTION_VIEW,
-                                android.net.Uri.parse(openAccountUrl),
-                            ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
-                            runCatching { context.startActivity(intent) }
+                            app.mnemora.capture.IntentLaunchers.openLink(
+                                context = context,
+                                appLabel = item.appLabel,
+                                url = openAccountUrl,
+                                packageName = item.packageName,
+                            )
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Open account")
+                        Text(
+                            if (item.appLabel == "Instagram" && item.contentType == "story") {
+                                "Open ${item.accountOrChannel} story"
+                            } else {
+                                "Open ${item.accountOrChannel ?: "account"} in ${item.appLabel}"
+                            }
+                        )
                     }
                 }
 
-                if (searchUrl != null) {
+                if (!searchQueryText.isNullOrBlank()) {
                     OutlinedButton(
                         onClick = {
-                            val intent = android.content.Intent(
-                                android.content.Intent.ACTION_VIEW,
-                                android.net.Uri.parse(searchUrl),
-                            ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
-                            runCatching { context.startActivity(intent) }
+                            app.mnemora.capture.IntentLaunchers.searchInApp(
+                                context = context,
+                                appLabel = item.appLabel,
+                                query = searchQueryText,
+                                fallbackUrl = searchUrl,
+                                packageName = item.packageName,
+                            )
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Search in app")
+                        Text("Search in ${item.appLabel}")
                     }
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        app.mnemora.capture.IntentLaunchers.openApp(
+                            context = context,
+                            packageName = item.packageName,
+                            appLabel = item.appLabel,
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Open ${item.appLabel}")
                 }
 
                 lookupStatus?.let { msg ->
@@ -536,6 +587,7 @@ private fun formatLinkOriginLabel(origin: String?): String = when (origin) {
     "default_browser" -> "exact (default browser link capture)"
     "exact_share" -> "exact (attached via Share)"
     "youtube_search" -> "matched (YouTube API search)"
+    "profile_handle" -> "profile link (exact post URL not shared by app)"
     "mediastore" -> "exact (MediaStore URI)"
     "not_captured" -> "not available"
     else -> origin.orEmpty()

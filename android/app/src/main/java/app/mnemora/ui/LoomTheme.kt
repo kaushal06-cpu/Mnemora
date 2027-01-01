@@ -7,52 +7,55 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
-// Day: raw silk (#E4E7E4) with indigo ink (#1E2A52). No pure white, no black.
-val RawSilk = Color(0xFFE4E7E4)
-val RawSilkSurface = Color(0xFFDCE0DC)
-val IndigoInk = Color(0xFF1E2A52)
+// Day: soft crisp off-white (#F4F6F3) with clean white cards and deep indigo ink (#1A2340).
+val RawSilk = Color(0xFFF4F6F3)
+val RawSilkSurface = Color(0xFFFFFFFF)
+val IndigoInk = Color(0xFF1A2340)
 
-// Night: deep dyed indigo (#222E57) with silk text (#E9ECE6). Never black.
-val DyedIndigo = Color(0xFF222E57)
-val DyedIndigoSurface = Color(0xFF1B2547)
-val SilkText = Color(0xFFE9ECE6)
+// Night: deep dyed indigo (#1F2A50) with silk text (#F1F3EF). Never harsh pure black.
+val DyedIndigo = Color(0xFF1F2A50)
+val DyedIndigoSurface = Color(0xFF172040)
+val SilkText = Color(0xFFF1F3EF)
 
-// Natural thread pigments (always paired with pattern + label)
-val Madder = Color(0xFFA3342B)
-val Weld = Color(0xFFC99A1E)
-val Woad = Color(0xFF4A75A0)
-val Verdigris = Color(0xFF3D7A66)
+// Vivid natural pigments (stronger red so the logo and active states read clearly without zooming)
+val Madder = Color(0xFFD92D24)
+val Weld = Color(0xFFC99014)
+val Woad = Color(0xFF3E6FA8)
+val Verdigris = Color(0xFF2E7D63)
 
 private val LoomLightColors = lightColorScheme(
     primary = Madder,
-    onPrimary = SilkText,
+    onPrimary = Color(0xFFFFFFFF),
     secondary = Woad,
-    onSecondary = SilkText,
+    onSecondary = Color(0xFFFFFFFF),
     tertiary = Verdigris,
     background = RawSilk,
     onBackground = IndigoInk,
     surface = RawSilkSurface,
     onSurface = IndigoInk,
+    surfaceVariant = Color(0xFFE7EBE5),
+    onSurfaceVariant = Color(0xFF3D4866),
+    outline = Color(0xFFB8C2CE),
 )
 
 private val LoomDarkColors = darkColorScheme(
-    primary = Color(0xFFCF5B52),
-    onPrimary = DyedIndigoSurface,
-    secondary = Color(0xFF7CA5CE),
-    onSecondary = DyedIndigoSurface,
-    tertiary = Color(0xFF65AA93),
+    primary = Color(0xFFF0554B),
+    onPrimary = Color(0xFF172040),
+    secondary = Color(0xFF7CA8D8),
+    onSecondary = Color(0xFF172040),
+    tertiary = Color(0xFF66B89D),
     background = DyedIndigo,
     onBackground = SilkText,
     surface = DyedIndigoSurface,
     onSurface = SilkText,
+    surfaceVariant = Color(0xFF27345F),
+    onSurfaceVariant = Color(0xFFC9D0DF),
+    outline = Color(0xFF425180),
 )
 
 /**
- * [mode] is the user's explicit choice from Settings ("system", "light", "dark"). "system" keeps
- * the original behaviour of following the phone's own setting; "light" and "dark" override it, so
- * the light theme that already existed here is reachable even when the phone stays in system dark
- * mode. [darkTheme] is kept only so any existing direct boolean caller still compiles unchanged;
- * passing [mode] is preferred everywhere else.
+ * [mode] is the user's explicit choice from Settings ("system", "light", "dark"). "system" follows
+ * the phone's own setting; "light" and "dark" override it directly.
  */
 @Composable
 fun LoomTheme(

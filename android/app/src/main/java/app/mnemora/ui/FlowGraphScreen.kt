@@ -72,16 +72,34 @@ fun FlowGraphScreen(
 ) {
     var mode by remember { mutableStateOf(FlowMode.TIMELINE) }
     var isReplaying by remember { mutableStateOf(false) }
+    var newestFirst by remember { mutableStateOf(true) }
+    var hideNoise by remember { mutableStateOf(true) }
+    var showLimit by remember(selectedDate) { mutableIntStateOf(40) }
     var replayIndex by remember(selectedDate, dayPage.sessions.size) { mutableIntStateOf(-1) }
     val listState = rememberLazyListState()
     val scrollScope = rememberCoroutineScope()
 
-    LaunchedEffect(isReplaying, dayPage.sessions.size) {
-        if (!isReplaying || dayPage.sessions.isEmpty()) return@LaunchedEffect
-        val startIdx = if (replayIndex in dayPage.sessions.indices) replayIndex else 0
-        for (idx in startIdx until dayPage.sessions.size) {
+    val filteredSessions = remember(dayPage.sessions, hideNoise) {
+        if (!hideNoise) dayPage.sessions
+        else dayPage.sessions.filter { rec ->
+            val dur = rec.durationMs()
+            val isHome = app.mnemora.capture.AppAdapterRegistry.isHomeScreenPackage(rec.packageName) ||
+                rec.appLabel.contains("Home Screen", ignoreCase = true)
+            !isHome && (dur == null || dur >= 2_000L)
+        }
+    }
+    val orderedSessions = remember(filteredSessions, newestFirst) {
+        if (newestFirst) filteredSessions.asReversed() else filteredSessions
+    }
+    val displayedSessions = remember(orderedSessions, showLimit) {
+        orderedSessions.take(showLimit)
+    }
+
+    LaunchedEffect(isReplaying, displayedSessions.size) {
+        if (!isReplaying || displayedSessions.isEmpty()) return@LaunchedEffect
+        val startIdx = if (replayIndex in displayedSessions.indices) replayIndex else 0
+        for (idx in startIdx until displayedSessions.size) {
             replayIndex = idx
-            // Header occupies 2 list items (date bar + controls).
             runCatching { listState.animateScrollToItem(idx + 2) }
             delay(1_100L)
         }
@@ -105,6 +123,7 @@ fun FlowGraphScreen(
                     onSelectDate = {
                         isReplaying = false
                         replayIndex = -1
+                        showLimit = 40
                         onSelectDate(it)
                     },
                 )
@@ -115,18 +134,48 @@ fun FlowGraphScreen(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ModeButton(
-                        label = "Timeline path",
+                        label = "Timeline",
                         selected = mode == FlowMode.TIMELINE,
                         onClick = { mode = FlowMode.TIMELINE },
                     )
                     ModeButton(
-                        label = "Related items",
+                        label = "Related",
                         selected = mode == FlowMode.RELATED,
                         onClick = { mode = FlowMode.RELATED },
                     )
                 }
 
                 if (mode == FlowMode.TIMELINE && dayPage.sessions.isNotEmpty()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                isReplaying = false
+                                replayIndex = -1
+                                newestFirst = !newestFirst
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(if (newestFirst) "Newest first" else "Oldest first", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                isReplaying = false
+                                replayIndex = -1
+                                hideNoise = !hideNoise
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                if (hideNoise) "Quick glances hidden" else "Showing all (${dayPage.sessions.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -136,7 +185,7 @@ fun FlowGraphScreen(
                                 if (isReplaying) {
                                     isReplaying = false
                                 } else {
-                                    if (replayIndex >= dayPage.sessions.lastIndex) replayIndex = -1
+                                    if (replayIndex >= displayedSessions.lastIndex) replayIndex = -1
                                     isReplaying = true
                                 }
                             },
@@ -146,6 +195,11 @@ fun FlowGraphScreen(
                         ) {
                             Text(if (isReplaying) "Stop replay" else "Play day")
                         }
+                        Text(
+                            text = "${orderedSessions.size} step(s)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.72f),
+                        )
                         if (replayIndex >= 0) {
                             OutlinedButton(
                                 onClick = {
@@ -155,18 +209,11 @@ fun FlowGraphScreen(
                             ) {
                                 Text("Reset")
                             }
-                            Text(
-                                text = "Step ${replayIndex + 1} / ${dayPage.sessions.size}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
-                            )
                         }
                     }
                 }
 
-                // Jump to time: lets a long day's worth of steps be reached without scrolling
-                // through everything in between.
-                if (mode == FlowMode.TIMELINE && dayPage.sessions.size >= 2) {
+                if (mode == FlowMode.TIMELINE && orderedSessions.size >= 2) {
                     val zoneId = ZoneId.systemDefault()
                     val dayStartMs = selectedDate.atStartOfDay(zoneId).toInstant().toEpochMilli()
                     Row(
@@ -174,7 +221,7 @@ fun FlowGraphScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Jump to:",
+                            text = "Jump:",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f),
                         )
@@ -183,8 +230,10 @@ fun FlowGraphScreen(
                             OutlinedButton(
                                 onClick = {
                                     isReplaying = false
-                                    val idx = dayPage.sessions.indexOfFirst { it.startTimeMs >= targetMs }
-                                        .let { if (it < 0) dayPage.sessions.lastIndex else it }
+                                    val idx = orderedSessions.indexOfFirst {
+                                        if (newestFirst) it.startTimeMs <= targetMs else it.startTimeMs >= targetMs
+                                    }.let { if (it < 0) 0 else it }
+                                    if (idx >= showLimit) showLimit = idx + 30
                                     scrollScope.launch { listState.animateScrollToItem((idx + 2).coerceAtLeast(0)) }
                                 },
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
@@ -195,7 +244,9 @@ fun FlowGraphScreen(
                         OutlinedButton(
                             onClick = {
                                 isReplaying = false
-                                scrollScope.launch { listState.animateScrollToItem(dayPage.sessions.lastIndex + 2) }
+                                val target = if (newestFirst) 0 else orderedSessions.lastIndex
+                                if (target >= showLimit) showLimit = orderedSessions.size
+                                scrollScope.launch { listState.animateScrollToItem((target + 2).coerceAtLeast(0)) }
                             },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                         ) {
@@ -206,7 +257,7 @@ fun FlowGraphScreen(
             }
         }
 
-        if (dayPage.sessions.isEmpty()) {
+        if (orderedSessions.isEmpty()) {
             item {
                 Column(
                     modifier = Modifier
@@ -219,9 +270,13 @@ fun FlowGraphScreen(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text("No recorded steps for this day", style = MaterialTheme.typography.titleMedium)
+                    Text("No steps match this view", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Pick another date or switch through apps after granting permissions.",
+                        if (hideNoise && dayPage.sessions.isNotEmpty()) {
+                            "Only quick glances (<2s) or Home Screen visits were recorded today. Tap \"Quick glances hidden\" above to see them."
+                        } else {
+                            "Pick another date or switch through apps after granting permissions."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
                     )
@@ -229,7 +284,7 @@ fun FlowGraphScreen(
             }
         } else if (mode == FlowMode.TIMELINE) {
             itemsIndexed(
-                items = dayPage.sessions,
+                items = displayedSessions,
                 key = { _, rec -> "flow-${rec.id}-${rec.stepNumber}" },
             ) { index, session ->
                 val active = replayIndex == index
@@ -241,16 +296,56 @@ fun FlowGraphScreen(
                         isVisited = visited,
                         onClick = { onOpenSession(session) },
                     )
-                    val arrow = dayPage.arrows.getOrNull(index)
-                    if (arrow != null) {
-                        FlowArrowConnector(arrow = arrow)
+                    if (index < displayedSessions.lastIndex) {
+                        val arrow = if (!newestFirst && !hideNoise) dayPage.arrows.getOrNull(index) else null
+                        if (arrow != null) {
+                            FlowArrowConnector(arrow = arrow)
+                        } else {
+                            val neighbor = displayedSessions[index + 1]
+                            val label = if (newestFirst) {
+                                "↑ came from ${neighbor.appLabel} (${AppSwitchFormatter.formatClockTime(session.startTimeMs, session.timezoneId)})"
+                            } else {
+                                "↓ switched to ${neighbor.appLabel} (${AppSwitchFormatter.formatClockTime(neighbor.startTimeMs, neighbor.timezoneId)})"
+                            }
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.62f),
+                                modifier = Modifier.padding(start = 18.dp, top = 2.dp, bottom = 2.dp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+            if (orderedSessions.size > displayedSessions.size) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { showLimit += 40 },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Show 40 more")
+                        }
+                        OutlinedButton(
+                            onClick = { showLimit = orderedSessions.size },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Show all (${orderedSessions.size})")
+                        }
                     }
                 }
             }
         } else {
             item {
                 Text(
-                    text = "Related visits on ${dayPage.dateLabel}. Phase 1 links only recorded facts (revisits and link opens). Topic/image similarity links arrive in Phase 4.",
+                    text = "Related visits on ${dayPage.dateLabel} — apps you returned to or opened through a link.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
                 )

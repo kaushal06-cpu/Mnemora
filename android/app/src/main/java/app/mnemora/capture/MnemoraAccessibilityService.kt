@@ -9,6 +9,8 @@ import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -39,6 +41,8 @@ class MnemoraAccessibilityService : AccessibilityService() {
     private var lastContentInspectMs: Long = 0L
     private var lastScreenshotMs: Long = 0L
     private var receiverRegistered: Boolean = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingScreenshotRunnable: Runnable? = null
 
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -188,6 +192,14 @@ class MnemoraAccessibilityService : AccessibilityService() {
             val elapsedMs = (System.nanoTime() - passStartNs) / 1_000_000L
             store.recordInspectionCost(inspectedCount, elapsedMs)
 
+            // Skip creating ScreenItem cards for home-screen launchers or ephemeral OEM overlays.
+            if (AppAdapterRegistry.isNoisyScreenItemPackage(windowPkg)) {
+                if (ev.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                    closeActiveItem(nowMs)
+                }
+                return
+            }
+
             val adapter = AppAdapterRegistry.forPackage(windowPkg)
             if (store.isCaptureCheckArmed()) {
                 val report = org.json.JSONObject().apply {
@@ -326,11 +338,13 @@ class MnemoraAccessibilityService : AccessibilityService() {
                 }.apply { isDaemon = true; name = "mnemora-yt-auto" }.start()
             }
 
-            // Capture a throttled, cropped, AES-GCM encrypted screenshot for the new item.
+            // Capture a settled, window-verified screenshot for the new item.
+            // Delay briefly so transition animations finish and verify both itemId and window package
+            // match before AND after takeScreenshot so old app frames are never stamped on new items.
             if (nowMs - lastScreenshotMs >= SCREENSHOT_THROTTLE_MS) {
                 lastScreenshotMs = nowMs
                 val bestCrop = mediaBounds.maxByOrNull { it.width() * it.height() }
-                captureEncryptedScreenshot(newItem.id, bestCrop, nowMs)
+                scheduleEncryptedScreenshot(newItem.id, windowPkg, bestCrop)
             }
         } finally {
             root.recycle()
@@ -338,6 +352,7 @@ class MnemoraAccessibilityService : AccessibilityService() {
     }
 
     private fun closeActiveItem(endTimeMs: Long) {
+        cancelPendingScreenshot()
         val current = activeItem ?: return
         val closed = current.copy(
             endTimeMs = endTimeMs.coerceAtLeast(current.startTimeMs),
@@ -348,7 +363,31 @@ class MnemoraAccessibilityService : AccessibilityService() {
         activeSignature = null
     }
 
-    private fun captureEncryptedScreenshot(itemId: String, cropBounds: Rect?, capturedAtMs: Long) {
+    private fun cancelPendingScreenshot() {
+        pendingScreenshotRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingScreenshotRunnable = null
+    }
+
+    private fun scheduleEncryptedScreenshot(itemId: String, expectedPackage: String, cropBounds: Rect?) {
+        cancelPendingScreenshot()
+        val runnable = Runnable {
+            pendingScreenshotRunnable = null
+            if (!::store.isInitialized || store.isPaused()) return@Runnable
+            if (activeItem?.id != itemId) return@Runnable
+            val currentRoot = rootInActiveWindow
+            val currentPkg = try {
+                currentRoot?.packageName?.toString()
+            } finally {
+                currentRoot?.recycle()
+            }
+            if (currentPkg != expectedPackage) return@Runnable
+            captureEncryptedScreenshot(itemId, expectedPackage, cropBounds)
+        }
+        pendingScreenshotRunnable = runnable
+        mainHandler.postDelayed(runnable, SCREENSHOT_SETTLE_DELAY_MS)
+    }
+
+    private fun captureEncryptedScreenshot(itemId: String, expectedPackage: String, cropBounds: Rect?) {
         runCatching {
             takeScreenshot(
                 Display.DEFAULT_DISPLAY,
@@ -359,6 +398,8 @@ class MnemoraAccessibilityService : AccessibilityService() {
                         val colorSpace = screenshot.colorSpace
                         var hwBitmap: Bitmap? = null
                         try {
+                            // Final timing check: never attach a delayed frame after the user left this item.
+                            if (activeItem?.id != itemId || activeItem?.packageName != expectedPackage) return
                             hwBitmap = Bitmap.wrapHardwareBuffer(buffer, colorSpace)
                             val softwareCopy = hwBitmap?.copy(Bitmap.Config.ARGB_8888, false)
                             if (softwareCopy != null) {
@@ -366,7 +407,7 @@ class MnemoraAccessibilityService : AccessibilityService() {
                                     itemId = itemId,
                                     softwareBitmap = softwareCopy,
                                     cropBounds = cropBounds,
-                                    capturedAtMs = capturedAtMs,
+                                    capturedAtMs = System.currentTimeMillis(),
                                 )
                             }
                         } catch (_: Throwable) {
@@ -507,6 +548,7 @@ class MnemoraAccessibilityService : AccessibilityService() {
     companion object {
         private const val CONTENT_THROTTLE_MS = 450L
         private const val SCREENSHOT_THROTTLE_MS = 1_200L
+        private const val SCREENSHOT_SETTLE_DELAY_MS = 280L
         private const val MAX_NODES_PER_PASS = 450
     }
 }

@@ -66,6 +66,7 @@ object QuestionParser {
         "last", "week", "past", "days", "after", "am", "pm", "around", "image", "images",
         "photo", "photos", "picture", "pictures", "video", "videos", "reel", "reels",
         "short", "shorts", "pin", "pins", "screenshot", "screenshots", "page", "pages",
+        "now", "is", "are", "using", "latest", "recent", "currently", "current", "just",
     )
 
     fun parse(
@@ -166,7 +167,7 @@ object QuestionParser {
             Regex("""\bcompare\b|\bwhich one\b|\bdecide\b""").containsMatchIn(lower) -> QueryIntent.COMPARE_DECIDE
             Regex("""\bfirst see\b|\bwhere else\b|\bsightings?\b""").containsMatchIn(lower) -> QueryIntent.FIRST_SEEN
             Regex("""\bloose ends?\b|\bunfinished\b|\bhalf[- ]?read\b|\bdrafts?\b""").containsMatchIn(lower) -> QueryIntent.UNFINISHED
-            Regex("""\bright now\b|\bjust before\b|\bcurrent(ly)?\b""").containsMatchIn(lower) -> QueryIntent.NOW_CONTEXT
+            Regex("""\bright now\b|\bdoing now\b|\busing now\b|\bwhat (i am|am i) doing\b|\bjust now\b|\bjust before\b|\bcurrent(ly)?\b|\blast app\b|\blatest\b""").containsMatchIn(lower) -> QueryIntent.NOW_CONTEXT
             Regex("""\bsearch(ed|es)?\b""").containsMatchIn(lower) -> QueryIntent.SEARCH_HISTORY
             Regex("""\bmade recently\b|\bcreated recently\b""").containsMatchIn(lower) -> QueryIntent.RECENT_CREATED
             Regex("""\ball\b|\bevery\b|\blist\b""").containsMatchIn(lower) -> QueryIntent.ALL_LIST

@@ -34,6 +34,7 @@ object BrowserAndLinkRules {
         return when (linkOrigin) {
             "browser", "default_browser", "exact_share", "mediastore", "chrome_bar" -> "exact"
             "youtube_search" -> "matched"
+            "profile_handle" -> "profile"
             "chrome_bar_partial" -> "partial"
             else -> "exact"
         }
@@ -172,13 +173,21 @@ object BrowserAndLinkRules {
      * outside what a real handle can contain (spaces included), it is not trustworthy enough to
      * build a link from, so this returns null instead of fabricating one.
      */
-    fun buildOpenAccountUrl(appLabel: String, accountOrChannel: String?): String? {
+    fun buildOpenAccountUrl(
+        appLabel: String,
+        accountOrChannel: String?,
+        contentType: String? = null,
+    ): String? {
         val raw = accountOrChannel?.trim()?.removePrefix("@")?.takeIf { it.isNotBlank() } ?: return null
         val safeHandle = raw.replace(Regex("""[^A-Za-z0-9._-]"""), "")
         if (safeHandle.isBlank()) return null
         if (safeHandle != raw) return null
         return when (appLabel) {
-            "Instagram" -> "https://www.instagram.com/$safeHandle/"
+            "Instagram" -> if (contentType == "story") {
+                "https://www.instagram.com/stories/$safeHandle/"
+            } else {
+                "https://www.instagram.com/$safeHandle/"
+            }
             "Pinterest" -> "https://www.pinterest.com/$safeHandle/"
             "X" -> "https://x.com/$safeHandle"
             "YouTube" -> "https://www.youtube.com/@$safeHandle"

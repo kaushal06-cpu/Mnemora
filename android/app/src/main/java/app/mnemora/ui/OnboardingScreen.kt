@@ -54,13 +54,14 @@ private val ONBOARDING_PAGES = listOf(
     ),
     OnboardingPage(
         title = "Around the app",
-        body = "Five tabs, each answering a different question:",
+        body = "Six tabs, each answering a different question:",
         bullets = listOf(
-            "Today — everything recorded today, in order",
-            "Ask — ask what you were doing, in plain words",
-            "Seen — every captured picture, searchable",
-            "Flow — the order you moved between apps, with a jump-to-time control",
-            "Loose ends — unfinished pages/videos, daily and weekly recaps",
+            "Today — everything recorded today, newest first",
+            "Flow — the order you moved between apps, with jump-to-time",
+            "Seen — every captured picture, video, post, reel, and story",
+            "Ask — ask what you were doing in plain words (including \"what am I doing now?\")",
+            "Recap — unfinished items, moments, daily and weekly recaps",
+            "Settings — light/dark theme, pause/resume, privacy, backup, and permissions",
         ),
     ),
 )

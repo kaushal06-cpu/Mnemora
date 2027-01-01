@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun FingerKnotLogo(
     size: Dp = 32.dp,
-    color: Color = Madder,
+    color: Color = MaterialTheme.colorScheme.primary,
     knockoutColor: Color = MaterialTheme.colorScheme.background,
     modifier: Modifier = Modifier,
 ) {
@@ -49,9 +49,9 @@ fun FingerKnotLogo(
             cubicTo(20f * sx, 28f * sy, 44f * sx, 26f * sy, 52f * sx, 35f * sy)
         }
 
-        drawPath(archLeft, color, style = Stroke(4.4f * scale, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        drawPath(knockout, knockoutColor, style = Stroke(8.2f * scale, cap = StrokeCap.Round))
-        drawPath(archRight, color, style = Stroke(4.4f * scale, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        drawPath(crossTie, color, style = Stroke(3.8f * scale, cap = StrokeCap.Round))
+        drawPath(archLeft, color, style = Stroke(5.8f * scale, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(knockout, knockoutColor, style = Stroke(10.2f * scale, cap = StrokeCap.Round))
+        drawPath(archRight, color, style = Stroke(5.8f * scale, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(crossTie, color, style = Stroke(5.2f * scale, cap = StrokeCap.Round))
     }
 }

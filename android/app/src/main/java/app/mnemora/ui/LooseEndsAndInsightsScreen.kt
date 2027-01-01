@@ -100,12 +100,12 @@ fun LooseEndsAndInsightsScreen(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "Loose ends",
+                    text = "Recap",
                     style = MaterialTheme.typography.headlineMedium,
                     color = MaterialTheme.colorScheme.onBackground,
                 )
                 Text(
-                    text = "Unfinished pages & videos, factual recaps, scrolling spells, repeated questions, and side-by-side compare.",
+                    text = "Daily and weekly summaries, cross-app moments, unfinished items, long scrolling spells, and side-by-side compare.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
                 )
@@ -201,7 +201,12 @@ fun LooseEndsAndInsightsScreen(
                             // browser, so tapping "Open" on a captured YouTube/Instagram/
                             // Pinterest item never opened that real app. Route through the
                             // installed app first, exactly like the Seen/Ask detail dialogs do.
-                            app.mnemora.capture.IntentLaunchers.openLink(context, item.appLabel, url)
+                            app.mnemora.capture.IntentLaunchers.openLink(
+                                context = context,
+                                appLabel = item.appLabel,
+                                url = url,
+                                packageName = item.packageName,
+                            )
                         }
                     },
                 )

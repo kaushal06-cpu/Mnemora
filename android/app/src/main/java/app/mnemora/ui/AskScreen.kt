@@ -112,7 +112,7 @@ fun AskScreen(
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(text = "Ask", style = MaterialTheme.typography.headlineMedium)
                 Text(
-                    text = "Search only your real encrypted records. On-screen text is treated strictly as data.",
+                    text = "Ask in plain words about apps, reels, photos, or times. Everything stays on your phone.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
                 )
@@ -187,12 +187,12 @@ fun AskScreen(
                 ) {
                     Text("Examples you can try", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     listOf(
+                        "What am I doing now?",
                         "Which YouTube Short was I watching at 9 pm?",
                         "What was I doing in Pinterest yesterday?",
                         "Show the image I saw on Instagram this morning",
                         "What did I open after Telegram?",
                         "And after that?",
-                        "Show all red images",
                     ).forEach { example ->
                         OutlinedButton(
                             onClick = { submitQuestion(example) },
@@ -208,7 +208,9 @@ fun AskScreen(
                 AnswerCard(
                     store = store,
                     answer = answer,
-                    onOpenUrl = { url -> MnemoraBrowserActivity.open(context, url) },
+                    onOpenUrl = { appLabel, url ->
+                        app.mnemora.capture.IntentLaunchers.openLink(context, appLabel, url)
+                    },
                 )
             }
         }
@@ -219,7 +221,7 @@ fun AskScreen(
 private fun AnswerCard(
     store: AppSwitchStore,
     answer: MemoryQueryAnswer,
-    onOpenUrl: (String) -> Unit,
+    onOpenUrl: (String?, String) -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -245,7 +247,7 @@ private fun AnswerCard(
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),
         )
         answer.matches.forEach { match ->
-            QueryMatchRow(store = store, match = match, onOpenUrl = onOpenUrl)
+            QueryMatchRow(store = store, match = match, onOpenUrl = { url -> onOpenUrl(match.appLabel, url) })
         }
     }
 }
