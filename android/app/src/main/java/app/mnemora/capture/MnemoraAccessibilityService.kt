@@ -161,8 +161,9 @@ class MnemoraAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Throttle content inspection to protect battery during rapid scrolling (faster while Auto-Find is active).
-        val minThrottleMs = if (AutoFindController.isActive()) AUTO_FIND_THROTTLE_MS else CONTENT_THROTTLE_MS
+        // Fast throttling so even millisecond-brief app opens, reels, stories, and swipes are caught.
+        val autoFindOn = AutoFindController.isActive()
+        val minThrottleMs = if (autoFindOn) AUTO_FIND_THROTTLE_MS else CONTENT_THROTTLE_MS
         if (ev.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
             ev.eventType != AccessibilityEvent.TYPE_VIEW_CLICKED &&
             nowMs - lastContentInspectMs < minThrottleMs
@@ -206,7 +207,8 @@ class MnemoraAccessibilityService : AccessibilityService() {
             val texts = mutableListOf<String>()
             val viewIds = mutableMapOf<String, String>()
             val mediaBounds = mutableListOf<Rect>()
-            inspectedCount = collectSafeNodesPrioritized(root, texts, viewIds, mediaBounds, MAX_NODES_PER_PASS)
+            val nodeBudget = if (autoFindOn) AUTO_FIND_MAX_NODES else MAX_NODES_PER_PASS
+            inspectedCount = collectSafeNodesPrioritized(root, texts, viewIds, mediaBounds, nodeBudget)
 
             val elapsedMs = (System.nanoTime() - passStartNs) / 1_000_000L
             store.recordInspectionCost(inspectedCount, elapsedMs)
@@ -261,6 +263,9 @@ class MnemoraAccessibilityService : AccessibilityService() {
             if (extracted.isIncognito) {
                 closeActiveItem(nowMs)
                 return
+            }
+            if (extracted.appLabel.isNotBlank() && extracted.appLabel != adapter.appLabel) {
+                store.updateActiveSwitchLabel(windowPkg, extracted.appLabel)
             }
 
             // Enrich video/audio apps with active MediaSession metadata without spamming binder IPC on every scroll.
@@ -653,11 +658,12 @@ class MnemoraAccessibilityService : AccessibilityService() {
     }
 
     companion object {
-        private const val CONTENT_THROTTLE_MS = 750L
-        private const val AUTO_FIND_THROTTLE_MS = 420L
-        private const val MEDIA_REFRESH_THROTTLE_MS = 1_500L
-        private const val SCREENSHOT_THROTTLE_MS = 1_800L
-        private const val SCREENSHOT_SETTLE_DELAY_MS = 320L
-        private const val MAX_NODES_PER_PASS = 300
+        private const val CONTENT_THROTTLE_MS = 100L
+        private const val AUTO_FIND_THROTTLE_MS = 60L
+        private const val MEDIA_REFRESH_THROTTLE_MS = 800L
+        private const val SCREENSHOT_THROTTLE_MS = 350L
+        private const val SCREENSHOT_SETTLE_DELAY_MS = 80L
+        private const val MAX_NODES_PER_PASS = 500
+        private const val AUTO_FIND_MAX_NODES = 650
     }
 }

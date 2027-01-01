@@ -111,6 +111,9 @@ class AppSwitchStore private constructor(private val appContext: Context) {
     private val _itemNotes = MutableStateFlow<Map<String, String>>(emptyMap())
     val itemNotes: StateFlow<Map<String, String>> = _itemNotes.asStateFlow()
 
+    private val _itemTags = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
+    val itemTags: StateFlow<Map<String, Set<String>>> = _itemTags.asStateFlow()
+
     private val _hasAppPin = MutableStateFlow(false)
     val hasAppPin: StateFlow<Boolean> = _hasAppPin.asStateFlow()
 
@@ -532,6 +535,29 @@ class AppSwitchStore private constructor(private val appContext: Context) {
             }
         }
         return true
+    }
+
+    /**
+     * Refines the currently active app switch's display label (e.g. "Google" / "Chrome" ->
+     * "Gemini", "Google AI Studio", "Google Slides", "Google Drive Folder") once the
+     * accessibility extractor reads the exact opened tool or URL.
+     */
+    fun updateActiveSwitchLabel(packageName: String, exactLabel: String) {
+        val cleanLabel = exactLabel.trim()
+        if (packageName.isBlank() || cleanLabel.isBlank()) return
+        dbExecutor.execute {
+            synchronized(lock) {
+                val current = _switches.value
+                val last = current.lastOrNull() ?: return@execute
+                if (last.packageName != packageName) return@execute
+                if (last.appLabel == cleanLabel) return@execute
+                val updatedLast = last.copy(appLabel = cleanLabel)
+                val updatedList = current.dropLast(1) + updatedLast
+                runCatching { dao?.upsertEvent(updatedLast.toEntity()) }
+                _switches.value = updatedList
+                emitHealthLocked()
+            }
+        }
     }
 
     fun upsertScreenItem(item: ScreenItemRecord) {
@@ -1009,29 +1035,30 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         return bytes / (1024f * 1024f)
     }
 
-    fun enforceRetentionPolicySync() {
-        synchronized(lock) {
-            val activeDao = dao ?: return
-            val cutoffMs = System.currentTimeMillis() - autoDeleteDays * 86_400_000L
-            runCatching { activeDao.deleteEventsInRange(0L, cutoffMs) }
-            runCatching { activeDao.deleteNotificationsInRange(0L, cutoffMs) }
-            val expiredImages = runCatching { activeDao.getImagesBefore(cutoffMs) }.getOrDefault(emptyList())
-            for (img in expiredImages) {
-                EncryptedImageStore.deleteEncryptedFile(img.encryptedFilePath)
-                runCatching { activeDao.deleteImageById(img.id) }
-            }
-
-            // Enforce max encrypted snapshot storage size by pruning oldest images first.
-            val maxBytes = storageLimitMb * 1024L * 1024L
-            val dir = File(appContext.noBackupFilesDir, "snapshots")
-            val files = dir.listFiles()?.sortedBy { it.lastModified() } ?: emptyList()
-            var totalBytes = files.sumOf { it.length() }
-            for (f in files) {
-                if (totalBytes <= maxBytes) break
-                totalBytes -= f.length()
-                f.delete()
+    fun toggleItemTag(itemId: String, rawTag: String) {
+        val tag = rawTag.trim().take(24)
+        if (itemId.isBlank() || tag.isBlank()) return
+        val next = _itemTags.value.toMutableMap()
+        val currentSet = next[itemId]?.toMutableSet() ?: mutableSetOf()
+        if (!currentSet.add(tag)) currentSet.remove(tag)
+        if (currentSet.isEmpty()) next.remove(itemId) else next[itemId] = currentSet.toSet()
+        val snapshot = next.toMap()
+        _itemTags.value = snapshot
+        dbExecutor.execute {
+            synchronized(lock) {
+                val obj = JSONObject()
+                for ((k, tags) in snapshot) {
+                    val arr = JSONArray()
+                    tags.forEach { arr.put(it) }
+                    obj.put(k, arr)
+                }
+                runCatching { dao?.setMeta(CaptureMetaEntity(META_ITEM_TAGS, obj.toString())) }
             }
         }
+    }
+
+    fun enforceRetentionPolicySync() {
+        // Data deletion is permanently disabled — all captured history, notifications, and snapshots are preserved locally.
     }
 
     fun saveAskAnswer(answer: app.mnemora.domain.MemoryQueryAnswer) {
@@ -1198,6 +1225,7 @@ class AppSwitchStore private constructor(private val appContext: Context) {
     }
 
     fun resolveAppLabel(packageName: String): String {
+        app.mnemora.domain.GoogleAppNameResolver.labelForPackage(packageName)?.let { return it }
         val pm = appContext.packageManager
         return try {
             val info = pm.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(0))
@@ -1267,6 +1295,28 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                             val k = keys.next()
                             val v = obj.optString(k).trim()
                             if (k.isNotBlank() && v.isNotBlank()) loaded[k] = v
+                        }
+                        loaded.toMap()
+                    }.getOrDefault(emptyMap())
+                } else {
+                    emptyMap()
+                }
+                val rawTags = activeDao.getMeta(META_ITEM_TAGS)?.takeIf { it.isNotBlank() }
+                _itemTags.value = if (rawTags != null) {
+                    runCatching {
+                        val obj = JSONObject(rawTags)
+                        val loaded = mutableMapOf<String, Set<String>>()
+                        val keys = obj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            val arr = obj.optJSONArray(k) ?: continue
+                            val set = buildSet {
+                                for (i in 0 until arr.length()) {
+                                    val t = arr.optString(i).trim()
+                                    if (t.isNotBlank()) add(t)
+                                }
+                            }
+                            if (k.isNotBlank() && set.isNotEmpty()) loaded[k] = set
                         }
                         loaded.toMap()
                     }.getOrDefault(emptyMap())
@@ -1741,6 +1791,7 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         private const val META_ITEM_ENGAGEMENT = "item_engagement_map"
         private const val META_STARRED_ITEM_IDS = "starred_item_ids"
         private const val META_ITEM_NOTES = "item_notes_map"
+        private const val META_ITEM_TAGS = "item_tags_map"
         private const val META_APP_PIN_SALT = "app_pin_salt"
         private const val META_APP_PIN_HASH = "app_pin_hash"
         private const val MAX_ITEM_NOTES = 500

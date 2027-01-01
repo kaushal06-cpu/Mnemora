@@ -57,6 +57,7 @@ import app.mnemora.capture.PermissionHelpers
 import app.mnemora.data.AppSwitchStore
 import app.mnemora.domain.AppSwitchFormatter
 import app.mnemora.domain.AppSwitchRecord
+import app.mnemora.domain.AutoFindCandidateSummary
 import app.mnemora.domain.AutoFindTarget
 import app.mnemora.domain.BrowserAndLinkRules
 import app.mnemora.domain.CaptureCompleteness
@@ -71,9 +72,12 @@ import kotlinx.coroutines.withContext
 
 private enum class SeenSection { ITEMS, NOTIFICATIONS }
 
+private val QUICK_TAGS = listOf("Watch later", "Important", "Study", "Ideas", "Shopping")
+
 private enum class SeenItemFilter(val label: String) {
     ALL("All"),
     STARRED("Starred"),
+    TAGGED("Tagged"),
     EXACT("Exact links"),
     VIDEO("Videos"),
     REEL("Reels"),
@@ -118,6 +122,66 @@ internal fun AutoFindStatusBanner(
 }
 
 @Composable
+internal fun AutoFindBestCandidateBanner(
+    summary: AutoFindCandidateSummary,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val accent = if (summary.exactMatch) Verdigris else Weld
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(accent.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+            .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (summary.exactMatch) {
+                    "Auto-Find matched ${summary.appLabel} ${summary.contentType}"
+                } else {
+                    "Closest match seen (${summary.appLabel} · ${summary.tabName ?: "feed"})"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = accent,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            DisableSelection {
+                TextButton(onClick = onDismiss) {
+                    Text("Dismiss", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+        if (summary.comparisonLine.isNotBlank()) {
+            Text(
+                text = summary.comparisonLine,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (summary.matchedFields.isNotEmpty()) {
+            Text(
+                text = "Matched: ${summary.matchedFields.joinToString(", ")}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
 fun SeenScreen(
     store: AppSwitchStore,
     items: List<ScreenItemRecord>,
@@ -131,8 +195,10 @@ fun SeenScreen(
     val haptics = LocalHapticFeedback.current
     val starredIds by store.starredItemIds.collectAsState()
     val itemNotes by store.itemNotes.collectAsState()
+    val itemTags by store.itemTags.collectAsState()
     val autoFindRunning by AutoFindController.isRunning.collectAsState()
     val autoFindStatus by AutoFindController.statusMessage.collectAsState()
+    val lastBestCandidate by AutoFindController.lastBestCandidate.collectAsState()
 
     var section by remember {
         mutableStateOf(
@@ -147,6 +213,7 @@ fun SeenScreen(
     var selectedNotification by remember { mutableStateOf<CapturedNotificationRecord?>(null) }
     var itemQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(SeenItemFilter.ALL) }
+    var activeTag by remember { mutableStateOf<String?>(null) }
     var notificationQuery by remember { mutableStateOf("") }
 
     selectedItem?.let { item ->
@@ -162,10 +229,6 @@ fun SeenScreen(
     selectedNotification?.let { notif ->
         NotificationDetailDialog(
             notification = notif,
-            onDelete = {
-                store.deleteNotification(notif.id)
-                selectedNotification = null
-            },
             onDismiss = { selectedNotification = null },
         )
     }
@@ -181,12 +244,14 @@ fun SeenScreen(
         }
     }
 
-    val filteredItems = remember(visibleItems, itemQuery, activeFilter, starredIds, itemNotes) {
+    val filteredItems = remember(visibleItems, itemQuery, activeFilter, activeTag, starredIds, itemNotes, itemTags) {
         val q = itemQuery.trim().lowercase()
         visibleItems.filter { item ->
+            val tags = itemTags[item.id].orEmpty()
             val matchesFilter = when (activeFilter) {
                 SeenItemFilter.ALL -> true
                 SeenItemFilter.STARRED -> item.id in starredIds
+                SeenItemFilter.TAGGED -> tags.isNotEmpty()
                 SeenItemFilter.EXACT -> !item.urlOrDeepLink.isNullOrBlank() &&
                     BrowserAndLinkRules.linkBadgeLabel(item.urlOrDeepLink, item.linkOrigin) in setOf("exact", "matched")
                 SeenItemFilter.VIDEO -> item.contentType == "video"
@@ -200,11 +265,13 @@ fun SeenScreen(
                 SeenItemFilter.AD -> item.contentType == "ad"
             }
             if (!matchesFilter) return@filter false
+            val wantedTag = activeTag
+            if (wantedTag != null && wantedTag !in tags) return@filter false
             if (q.isEmpty()) return@filter true
             app.mnemora.domain.EngagementMetricsRules.matchesItemSearch(
                 item = item,
                 query = itemQuery,
-                extraText = itemNotes[item.id].orEmpty(),
+                extraText = (itemNotes[item.id].orEmpty() + " " + tags.joinToString(" ")).trim(),
             )
         }
     }
@@ -279,10 +346,17 @@ fun SeenScreen(
                         statusMessage = autoFindStatus,
                         onStop = { AutoFindController.cancel(context, "Auto-find stopped.") },
                     )
+                } else {
+                    lastBestCandidate?.let { best ->
+                        AutoFindBestCandidateBanner(
+                            summary = best,
+                            onDismiss = { AutoFindController.clearLastBestCandidate() },
+                        )
+                    }
                 }
                 Text(
                     text = if (section == SeenSection.ITEMS) {
-                        "Videos, reels, posts, stories, ads, chats, and photos saved automatically. Tap any card to star, add a note, share, or auto-find."
+                        "Videos, reels, posts, stories, ads, chats, and photos saved permanently on-device. Tap any card to star, tag, add a note, share, or auto-find."
                     } else {
                         "Incoming notifications saved locally with exact app, sender, text, conversation, channel, and time. OTP/verification codes are hidden automatically."
                     },
@@ -314,10 +388,11 @@ fun SeenScreen(
                     DisableSelection {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(SeenItemFilter.entries, key = { it.name }) { filter ->
-                                val count = remember(visibleItems, filter, starredIds) {
+                                val count = remember(visibleItems, filter, starredIds, itemTags) {
                                     when (filter) {
                                         SeenItemFilter.ALL -> visibleItems.size
                                         SeenItemFilter.STARRED -> visibleItems.count { it.id in starredIds }
+                                        SeenItemFilter.TAGGED -> visibleItems.count { !itemTags[it.id].isNullOrEmpty() }
                                         SeenItemFilter.EXACT -> visibleItems.count {
                                             !it.urlOrDeepLink.isNullOrBlank() &&
                                                 BrowserAndLinkRules.linkBadgeLabel(it.urlOrDeepLink, it.linkOrigin) in setOf("exact", "matched")
@@ -338,6 +413,9 @@ fun SeenScreen(
                                     onClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         activeFilter = filter
+                                        if (filter != SeenItemFilter.TAGGED && activeTag != null) {
+                                            activeTag = null
+                                        }
                                     },
                                     label = {
                                         Text(
@@ -347,6 +425,29 @@ fun SeenScreen(
                                         )
                                     },
                                 )
+                            }
+                        }
+                        if (activeFilter == SeenItemFilter.TAGGED || activeTag != null || itemTags.isNotEmpty()) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(QUICK_TAGS, key = { "qtag-$it" }) { tag ->
+                                    val tagCount = remember(visibleItems, itemTags, tag) {
+                                        visibleItems.count { tag in itemTags[it.id].orEmpty() }
+                                    }
+                                    FilterChip(
+                                        selected = activeTag == tag,
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            activeTag = if (activeTag == tag) null else tag
+                                        },
+                                        label = {
+                                            Text(
+                                                text = if (tagCount > 0) "#$tag ($tagCount)" else "#$tag",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1,
+                                            )
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -392,6 +493,7 @@ fun SeenScreen(
                         item = item,
                         isStarred = item.id in starredIds,
                         note = itemNotes[item.id],
+                        tags = itemTags[item.id].orEmpty(),
                         onClick = { selectedItem = item },
                     )
                 }
@@ -582,7 +684,6 @@ private fun NotificationCard(
 @Composable
 private fun NotificationDetailDialog(
     notification: CapturedNotificationRecord,
-    onDelete: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -646,12 +747,6 @@ private fun NotificationDetailDialog(
                             ) {
                                 Text("Copy exact details")
                             }
-                            OutlinedButton(
-                                onClick = onDelete,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("Delete this notification", color = Madder)
-                            }
                         }
                     }
                 }
@@ -673,6 +768,7 @@ fun ScreenItemCard(
     item: ScreenItemRecord,
     isStarred: Boolean = false,
     note: String? = null,
+    tags: Set<String> = emptySet(),
     onClick: () -> Unit,
 ) {
     val dur = item.durationMs()
@@ -768,6 +864,16 @@ fun ScreenItemCard(
                 text = engagementSummary,
                 style = MaterialTheme.typography.labelSmall,
                 color = Woad,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (tags.isNotEmpty()) {
+            Text(
+                text = tags.sorted().joinToString(" · ") { "#$it" },
+                style = MaterialTheme.typography.labelSmall,
+                color = Woad,
+                fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -871,12 +977,13 @@ fun ScreenItemDetailDialog(
     val autoFindStatus by AutoFindController.statusMessage.collectAsState()
     val starredIds by store.starredItemIds.collectAsState()
     val itemNotes by store.itemNotes.collectAsState()
+    val itemTags by store.itemTags.collectAsState()
     var localOverride by remember(item.id) { mutableStateOf<ScreenItemRecord?>(null) }
     val activeItem = localOverride ?: allItems.firstOrNull { it.id == item.id } ?: item
     val isStarred = activeItem.id in starredIds
+    val activeTags = itemTags[activeItem.id].orEmpty()
     val savedNote = itemNotes[activeItem.id].orEmpty()
     var noteDraft by remember(activeItem.id, savedNote) { mutableStateOf(savedNote) }
-    var confirmDelete by remember(activeItem.id) { mutableStateOf(false) }
     val dur = activeItem.durationMs()
     var showSeenBefore by remember(activeItem.id) { mutableStateOf(false) }
     var showContextTimeline by remember(activeItem.id) { mutableStateOf(false) }
@@ -1068,6 +1175,30 @@ fun ScreenItemDetailDialog(
                                 }
                             }
 
+                            Text(
+                                text = "Quick tags",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(QUICK_TAGS, key = { "dlg-tag-$it" }) { tag ->
+                                    FilterChip(
+                                        selected = tag in activeTags,
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            store.toggleItemTag(activeItem.id, tag)
+                                        },
+                                        label = {
+                                            Text(
+                                                text = "#$tag",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1,
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+
                             OutlinedTextField(
                                 value = noteDraft,
                                 onValueChange = { noteDraft = it.take(500) },
@@ -1239,36 +1370,6 @@ fun ScreenItemDetailDialog(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text("Open ${activeItem.appLabel}")
-                            }
-
-                            if (!confirmDelete) {
-                                TextButton(
-                                    onClick = { confirmDelete = true },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text("Delete this item", color = Madder)
-                                }
-                            } else {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    OutlinedButton(
-                                        onClick = { confirmDelete = false },
-                                        modifier = Modifier.weight(1f),
-                                    ) {
-                                        Text("Cancel")
-                                    }
-                                    Button(
-                                        onClick = {
-                                            store.deleteScreenItem(activeItem.id)
-                                            onDismiss()
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                    ) {
-                                        Text("Confirm delete")
-                                    }
-                                }
                             }
                             if (!reconstructed.isEmpty()) {
                                 OutlinedButton(

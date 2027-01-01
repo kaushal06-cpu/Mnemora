@@ -17,6 +17,7 @@ import app.mnemora.domain.DayBookBuilder
 import app.mnemora.domain.EngagementMetrics
 import app.mnemora.domain.EngagementMetricsRules
 import app.mnemora.domain.GitHubReleaseAsset
+import app.mnemora.domain.GoogleAppNameResolver
 import app.mnemora.domain.HashingAndSafety
 import app.mnemora.domain.ImageAnalysisResult
 import app.mnemora.domain.IntruderAlertRecord
@@ -1681,5 +1682,102 @@ class MnemoraDomainTest {
         assertTrue(AppPinRules.verifyPin("2580", first.saltBase64, first.hashBase64))
         assertFalse(AppPinRules.verifyPin("2581", first.saltBase64, first.hashBase64))
         assertFalse(AppPinRules.verifyPin("2580", null, first.hashBase64))
+    }
+
+    @Test
+    fun googleAppNameResolverDistinguishesSpecificGoogleTools() {
+        assertEquals("Gemini", GoogleAppNameResolver.labelForPackage("com.google.android.apps.bard"))
+        assertEquals("Google Slides", GoogleAppNameResolver.labelForPackage("com.google.android.apps.docs.editors.slides"))
+        assertEquals("Google Docs", GoogleAppNameResolver.labelForPackage("com.google.android.apps.docs.editors.docs"))
+        assertEquals("Google Sheets", GoogleAppNameResolver.labelForPackage("com.google.android.apps.docs.editors.sheets"))
+        assertEquals("Gmail", GoogleAppNameResolver.labelForPackage("com.google.android.gm"))
+
+        assertEquals("Google AI Studio", GoogleAppNameResolver.resolveFromUrl("https://aistudio.google.com/prompts/new_chat"))
+        assertEquals("Gemini", GoogleAppNameResolver.resolveFromUrl("https://gemini.google.com/app"))
+        assertEquals("Google Slides", GoogleAppNameResolver.resolveFromUrl("https://docs.google.com/presentation/d/abc/edit"))
+        assertEquals("Google Drive Folder", GoogleAppNameResolver.resolveFromUrl("https://drive.google.com/drive/folders/123"))
+        assertEquals("NotebookLM", GoogleAppNameResolver.resolveFromUrl("https://notebooklm.google.com/notebook/xyz"))
+
+        assertEquals(
+            "Google AI Studio",
+            GoogleAppNameResolver.resolveExactLabel(
+                packageName = "com.android.chrome",
+                fallbackLabel = "Chrome",
+                url = null,
+                visibleTexts = listOf("Google AI Studio", "Build apps with Gemini"),
+            ),
+        )
+        assertEquals(
+            "Google Drive Folder",
+            GoogleAppNameResolver.resolveExactLabel(
+                packageName = "com.google.android.apps.docs",
+                fallbackLabel = "Google Drive",
+                url = null,
+                visibleTexts = listOf("My Drive", "Project Assets", "Folders"),
+            ),
+        )
+        assertEquals(
+            "Project Assets",
+            GoogleAppNameResolver.extractFolderName(listOf("My Drive", "Project Assets", "Shared with me")),
+        )
+    }
+
+    @Test
+    fun engagementOrderedPairsComparisonAndDriftMatchingWork() {
+        val fromPairs = EngagementMetricsRules.extractFromOrderedPairs(
+            listOf("Like", "12.5K", "Comment", "342", "Share", "89", "Repost", "14"),
+        )
+        assertEquals(12_500L, fromPairs.likes)
+        assertEquals(342L, fromPairs.comments)
+        assertEquals(89L, fromPairs.shares)
+        assertEquals(14L, fromPairs.reposts)
+        assertEquals(4, fromPairs.metricCount())
+
+        val fromNewline = EngagementMetricsRules.extractFromOrderedPairs(listOf("Like\n4.2K", "91\nComments"))
+        assertEquals(4_200L, fromNewline.likes)
+        assertEquals(91L, fromNewline.comments)
+
+        val live = EngagementMetrics(
+            likes = 12_500L, likesRaw = "12.5K",
+            comments = 340L, commentsRaw = "340",
+        )
+        val comparison = EngagementMetricsRules.formatComparison(fromPairs, live)
+        assertTrue(comparison.contains("L 12.5K/12.5K✓"))
+        assertTrue(comparison.contains("C 342/340≠"))
+
+        val igTabs = AutoFindMatcher.scanTabOrder("Instagram", "reel")
+        assertEquals(listOf("Reels", "Posts", "Reposts", "Tagged"), igTabs)
+        assertTrue(AutoFindMatcher.isTabNodeMatchingName("Reposts", "Reposts", "", "com.instagram.android:id/profile_tab_reposts"))
+        assertTrue(AutoFindMatcher.isTabNodeMatchingName("Tagged", "", "Tagged tab", ""))
+
+        assertTrue(AutoFindMatcher.engagementValueNearDrift(342L, 346L))
+        assertFalse(AutoFindMatcher.engagementValueNearDrift(342L, 340L))
+        assertFalse(AutoFindMatcher.engagementValueNearDrift(342L, 450L))
+
+        val target = AutoFindTarget(
+            packageName = "com.google.android.youtube",
+            appLabel = "YouTube",
+            contentType = "reel",
+            accountOrChannel = "@creator_one",
+            title = "Quick pasta hack",
+            caption = "Five minute garlic sauce",
+            targetEngagement = fromPairs,
+            searchQuery = null,
+        )
+        val exactByMetrics = AutoFindMatcher.scoreCandidate(
+            target = target,
+            visibleTexts = listOf("Five minute garlic sauce"),
+            liveEngagement = fromPairs,
+            allowEngagementOnlyInAccount = false,
+        )
+        assertTrue(exactByMetrics.isExactMatch)
+        assertEquals(4, exactByMetrics.matchedMetricCount)
+    }
+
+    @Test
+    fun appSwitchFormatterDisplaysSubSecondMillisecondDurations() {
+        assertEquals("420 ms", AppSwitchFormatter.formatDuration(420L))
+        assertEquals("1.4 s", AppSwitchFormatter.formatDuration(1_400L))
+        assertEquals("12 s", AppSwitchFormatter.formatDuration(12_000L))
     }
 }

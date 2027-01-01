@@ -472,6 +472,8 @@ private fun Phase1DayBookScreen(
     var activityQuery by remember(selectedDate) { mutableStateOf("") }
     var sessionLimit by remember(selectedDate) { mutableStateOf(25) }
     val themeMode by store.themeMode.collectAsState()
+    val starredIds by store.starredItemIds.collectAsState()
+    val itemTags by store.itemTags.collectAsState()
     val haptics = LocalHapticFeedback.current
 
     val dayItems = remember(selectedDate, allScreenItems) {
@@ -616,6 +618,15 @@ private fun Phase1DayBookScreen(
                 onTapVisits = onOpenFlow,
                 onTapItems = onOpenSeenItems,
                 onTapAlerts = onOpenSeenAlerts,
+            )
+        }
+
+        item {
+            DailyInsightsSummaryCard(
+                dayItems = dayItems,
+                daySessions = orderedSessions,
+                starredIds = starredIds,
+                itemTags = itemTags,
             )
         }
 
@@ -1617,10 +1628,8 @@ private fun Phase5PrivacyControlsCard(
     var exclusionsNote by remember { mutableStateOf<String?>(null) }
     var exclusionsError by remember { mutableStateOf(false) }
     var excludedDraft by remember { mutableStateOf(store.getUserExcludedPackages().sorted().joinToString(", ")) }
-    var storageLimitDraft by remember { mutableStateOf(store.getStorageLimitMb().toString()) }
-    var autoDeleteDraft by remember { mutableStateOf(store.getAutoDeleteDays().toString()) }
-    val biometricEnabled by store.biometricLockEnabledState.collectAsState()
     var storageRefreshKey by remember { mutableStateOf(0) }
+    val biometricEnabled by store.biometricLockEnabledState.collectAsState()
     val usedMb by produceState(initialValue = 0f, key1 = storageRefreshKey) {
         value = withContext(Dispatchers.IO) {
             store.estimateSnapshotStorageMb()
@@ -1636,53 +1645,21 @@ private fun Phase5PrivacyControlsCard(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
-            text = "Privacy, lock & retention",
+            text = "Privacy & lock",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
         )
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                onClick = {
-                    store.pauseFor1Hour()
-                    CaptureKeepAliveService.setPaused(context, true)
-                    statusNote = "Paused for 1 hour (auto-resumes)."
-                    onChanged()
-                },
-                modifier = Modifier.weight(1f),
-            ) {
-                Text("Pause 1 hour", maxLines = 1)
-            }
-            OutlinedButton(
-                onClick = {
-                    statusNote = "Deleting last hour…"
-                    store.forgetLastHour {
-                        android.os.Handler(android.os.Looper.getMainLooper()).post {
-                            storageRefreshKey += 1
-                            statusNote = "Deleted last hour of events & snapshots (gap logged)."
-                            onChanged()
-                        }
-                    }
-                },
-                modifier = Modifier.weight(1f),
-            ) {
-                Text("Delete 1 hour", maxLines = 1)
-            }
-        }
         OutlinedButton(
             onClick = {
-                statusNote = "Deleting last 24 hours…"
-                store.forgetLastDay {
-                    android.os.Handler(android.os.Looper.getMainLooper()).post {
-                        storageRefreshKey += 1
-                        statusNote = "Deleted last 24 hours of events & snapshots (gap logged)."
-                        onChanged()
-                    }
-                }
+                store.pauseFor1Hour()
+                CaptureKeepAliveService.setPaused(context, true)
+                statusNote = "Paused for 1 hour (auto-resumes)."
+                onChanged()
             },
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text("Delete last day")
+            Text("Pause capture for 1 hour", maxLines = 1)
         }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
@@ -1951,55 +1928,11 @@ private fun Phase5PrivacyControlsCard(
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            androidx.compose.material3.OutlinedTextField(
-                value = storageLimitDraft,
-                onValueChange = { storageLimitDraft = it.filter { ch -> ch.isDigit() } },
-                modifier = Modifier.weight(1f),
-                label = { Text("Limit (MB)") },
-                singleLine = true,
-            )
-            androidx.compose.material3.OutlinedTextField(
-                value = autoDeleteDraft,
-                onValueChange = { autoDeleteDraft = it.filter { ch -> ch.isDigit() } },
-                modifier = Modifier.weight(1f),
-                label = { Text("Auto-delete (days)") },
-                singleLine = true,
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                onClick = {
-                    val requestedLimit = storageLimitDraft.toIntOrNull() ?: store.getStorageLimitMb()
-                    val requestedDays = autoDeleteDraft.toIntOrNull() ?: store.getAutoDeleteDays()
-                    store.setStorageLimitMb(requestedLimit)
-                    store.setAutoDeleteDays(requestedDays)
-                    val savedLimit = store.getStorageLimitMb()
-                    val savedDays = store.getAutoDeleteDays()
-                    storageLimitDraft = savedLimit.toString()
-                    autoDeleteDraft = savedDays.toString()
-                    statusNote = "Retention saved ($savedLimit MB max, $savedDays days)."
-                }
-            ) {
-                Text("Save retention")
-            }
-            OutlinedButton(
-                onClick = {
-                    Thread {
-                        store.enforceRetentionPolicySync()
-                        android.os.Handler(android.os.Looper.getMainLooper()).post {
-                            storageRefreshKey += 1
-                            statusNote = "Retention applied."
-                        }
-                    }.start()
-                }
-            ) {
-                Text("Clean up now")
-            }
-        }
+        Text(
+            text = "Permanent archive: deletion and auto-delete are permanently disabled in Mnemora. All captured items, notifications, and snapshots remain stored encrypted on this device.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+        )
 
         statusNote?.let {
             Text(it, style = MaterialTheme.typography.labelSmall, color = Verdigris)
@@ -2030,15 +1963,8 @@ private fun CaptureCheckCard(store: AppSwitchStore) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.76f),
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { store.armCaptureCheck() }) {
-                Text(if (armed) "Armed — open an app" else "Check next app")
-            }
-            if (!rawReport.isNullOrBlank()) {
-                OutlinedButton(onClick = { store.deleteCaptureCheckReport() }) {
-                    Text("Delete result")
-                }
-            }
+        OutlinedButton(onClick = { store.armCaptureCheck() }) {
+            Text(if (armed) "Armed — open an app" else "Check next app")
         }
         val reportText = rawReport
         if (!reportText.isNullOrBlank()) {
@@ -2352,6 +2278,77 @@ private fun TodayStatsStrip(
         TodayStatTile(label = "Visits", value = visitCount.toString(), onClick = onTapVisits, modifier = Modifier.weight(1f))
         TodayStatTile(label = "Items", value = itemCount.toString(), onClick = onTapItems, modifier = Modifier.weight(1f))
         TodayStatTile(label = "Alerts", value = notificationCount.toString(), onClick = onTapAlerts, modifier = Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun DailyInsightsSummaryCard(
+    dayItems: List<ScreenItemRecord>,
+    daySessions: List<AppSwitchRecord>,
+    starredIds: Set<String>,
+    itemTags: Map<String, Set<String>>,
+) {
+    val topApp = remember(dayItems, daySessions) {
+        val byLabel = daySessions.groupingBy { it.appLabel }.eachCount()
+        byLabel.maxByOrNull { it.value }?.let { "${it.key} (${it.value})" }
+            ?: dayItems.groupingBy { it.appLabel }.eachCount().maxByOrNull { it.value }?.let { "${it.key} (${it.value})" }
+            ?: "—"
+    }
+    val fastestGlance = remember(dayItems, daySessions) {
+        val minItemMs = dayItems.mapNotNull { it.durationMs() }.filter { it > 0L }.minOrNull()
+        val minSwitchMs = daySessions.mapNotNull { it.durationMs() }.filter { it > 0L }.minOrNull()
+        val minMs = listOfNotNull(minItemMs, minSwitchMs).minOrNull()
+        minMs?.let { AppSwitchFormatter.formatDuration(it) } ?: "—"
+    }
+    val starredCount = remember(dayItems, starredIds) { dayItems.count { it.id in starredIds } }
+    val taggedCount = remember(dayItems, itemTags) { dayItems.count { !itemTags[it.id].isNullOrEmpty() } }
+    val withMetrics = remember(dayItems) { dayItems.count { it.engagement != null && !it.engagement.isEmpty() } }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+            .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f), RoundedCornerShape(8.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = "Daily summary",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = Woad,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Top app", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.64f))
+                Text(topApp, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Fastest glance", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.64f))
+                Text(fastestGlance, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Starred / Tagged", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.64f))
+                Text("$starredCount starred · $taggedCount tagged", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Counts captured", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.64f))
+                Text(
+                    if (dayItems.isEmpty()) "0 / 0" else "$withMetrics / ${dayItems.size}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }
 
@@ -2706,17 +2703,6 @@ private fun SecurityAlertsCard(
             confirmButton = {
                 TextButton(onClick = { viewingAlert = null }) { Text("Close") }
             },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        store.deleteIntruderAlert(alert.id)
-                        viewingAlert = null
-                        Toast.makeText(context, "Alert deleted.", Toast.LENGTH_SHORT).show()
-                    }
-                ) {
-                    Text("Delete", color = MaterialTheme.colorScheme.error)
-                }
-            },
         )
     }
 
@@ -2728,22 +2714,11 @@ private fun SecurityAlertsCard(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "Security alerts (${alerts.size})",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            if (alerts.isNotEmpty()) {
-                TextButton(onClick = { store.clearIntruderAlerts() }) {
-                    Text("Clear all")
-                }
-            }
-        }
+        Text(
+            text = "Security alerts (${alerts.size})",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
         if (alerts.isEmpty()) {
             Text(
                 text = "No failed-unlock alerts recorded. Photos are stored encrypted on this device only.",

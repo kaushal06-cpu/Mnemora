@@ -39,12 +39,27 @@ data class AutoFindMatchScore(
     val score: Double,
     val isExactMatch: Boolean,
     val matchedFields: List<String>,
+    val matchedMetricCount: Int = 0,
+    val targetMetricCount: Int = 0,
+    val mismatchedMetricCount: Int = 0,
+)
+
+data class AutoFindCandidateSummary(
+    val appLabel: String,
+    val contentType: String,
+    val tabName: String?,
+    val matchedFields: List<String>,
+    val targetEngagement: EngagementMetrics?,
+    val liveEngagement: EngagementMetrics?,
+    val comparisonLine: String,
+    val score: Double,
+    val exactMatch: Boolean,
 )
 
 /**
  * Pure-JVM scorer for Accessibility-guided Auto-Find. Compares live on-screen account/handle,
- * title/caption tokens, and likes/comments/shares/reposts against the captured target.
- * Rejects wrong accounts even if engagement counts coincidentally match.
+ * title/caption tokens, and likes/comments/shares/reposts across Reels, Shorts, Videos, Posts,
+ * Reposts, and Tagged sections.
  */
 object AutoFindMatcher {
 
@@ -75,6 +90,25 @@ object AutoFindMatcher {
         }
     }
 
+    /**
+     * Ordered sequence of profile tabs to scan across when searching for an exact reel/post:
+     * starts with the primary content tab (e.g. Reels/Shorts), then checks Posts, Reposts, and Tagged
+     * if the exact engagement counts weren't matched in the primary tab.
+     */
+    fun scanTabOrder(appLabel: String, contentType: String): List<String> {
+        val primary = preferredTabLabels(appLabel, contentType)
+        val app = appLabel.lowercase(Locale.US)
+        val fallbacks = when (app) {
+            "instagram" -> listOf("Reels", "Posts", "Reposts", "Tagged")
+            "youtube" -> listOf("Shorts", "Videos", "Posts")
+            "facebook" -> listOf("Reels", "Videos", "Posts")
+            "linkedin" -> listOf("Posts", "Activity")
+            "tiktok" -> listOf("Videos", "Reposts")
+            else -> listOf("Reels", "Shorts", "Videos", "Posts", "Reposts", "Tagged")
+        }
+        return (primary + fallbacks).distinctBy { it.lowercase(Locale.US) }
+    }
+
     private val forbiddenTabKeywords = listOf(
         "repost", "reposts", "reshare", "reshares", "retweet", "retweets",
         "tagged", "tags", "tag", "saved", "bookmark", "bookmarks",
@@ -89,11 +123,6 @@ object AutoFindMatcher {
         }
     }
 
-    /**
-     * Detects when the app is displaying an account profile header + tab strip (e.g. Posts / Reels / Reposts / Tagged)
-     * instead of an opened full-screen Reel / Short / Post viewer. Prevents Auto-Find from horizontally
-     * swiping across profile tabs or mis-scoring a profile grid.
-     */
     fun isProfileGridScreen(
         visibleTexts: List<String>,
         viewIds: Map<String, String> = emptyMap(),
@@ -114,6 +143,34 @@ object AutoFindMatcher {
         return (hasProfileHeaderId && matchedTabs >= 1) || matchedTabs >= 2 || (hasFollowStats && matchedTabs >= 1)
     }
 
+    fun isTabNodeMatchingName(
+        wantedTab: String,
+        text: String,
+        desc: String,
+        viewId: String,
+    ): Boolean {
+        val w = wantedTab.lowercase(Locale.US).trim()
+        val tl = text.trim().lowercase(Locale.US)
+        val dl = desc.trim().lowercase(Locale.US)
+        val id = viewId.lowercase(Locale.US)
+        if (w.isEmpty()) return false
+
+        val labelMatch = tl == w || dl == w ||
+            tl.startsWith("$w ") || dl.startsWith("$w ") ||
+            tl.startsWith("$w,") || dl.startsWith("$w,") ||
+            dl.contains("$w tab") || tl.contains("$w tab")
+        if (labelMatch) return true
+
+        return when (w) {
+            "reels", "shorts" -> id.contains("profile_tab_clips") || id.contains("clips_tab") || id.contains("reels_tab") || id.contains("shorts_tab")
+            "videos" -> id.contains("videos_tab") || id.contains("profile_tab_video")
+            "posts" -> id.contains("profile_tab_grid") || id.contains("posts_tab")
+            "reposts" -> id.contains("profile_tab_repost") || id.contains("repost_tab") || id.contains("reposts_tab")
+            "tagged" -> id.contains("profile_tab_tagged") || id.contains("tagged_tab") || id.contains("tag_tab")
+            else -> false
+        }
+    }
+
     fun isPreferredTabNode(
         appLabel: String,
         contentType: String,
@@ -128,26 +185,7 @@ object AutoFindMatcher {
         if (id.contains("repost") || id.contains("tagged") || id.contains("tag_tab")) return false
 
         val wantedTabs = preferredTabLabels(appLabel, contentType)
-        if (wantedTabs.isEmpty()) return false
-        val wantedLower = wantedTabs.map { it.lowercase(Locale.US) }
-
-        val labelMatch = wantedLower.any { w ->
-            val tl = t.lowercase(Locale.US)
-            val dl = d.lowercase(Locale.US)
-            tl == w || dl == w ||
-                tl.startsWith("$w ") || dl.startsWith("$w ") ||
-                tl.startsWith("$w,") || dl.startsWith("$w,") ||
-                dl.contains("$w tab")
-        }
-        if (labelMatch) return true
-
-        val type = contentType.lowercase(Locale.US)
-        return when {
-            type == "reel" && (id.contains("profile_tab_clips") || id.contains("clips_tab") || id.contains("reels_tab") || id.contains("shorts_tab")) -> true
-            type == "video" && (id.contains("videos_tab") || id.contains("profile_tab_video")) -> true
-            (type == "post" || type == "photo") && (id.contains("profile_tab_grid") || id.contains("posts_tab")) -> true
-            else -> false
-        }
+        return wantedTabs.any { wanted -> isTabNodeMatchingName(wanted, t, d, id) }
     }
 
     fun isGridThumbnailLabel(
@@ -160,13 +198,18 @@ object AutoFindMatcher {
         val id = viewId.lowercase(Locale.US)
         if (isForbiddenTabLabel(text) || isForbiddenTabLabel(desc)) return false
         if (combined.contains("row 1, column 1") || combined.contains("row 1 column 1")) return true
+        if (combined.contains("reel by ") || combined.contains("video by ") || combined.contains("post by ") ||
+            combined.contains("photo by ") || combined.contains("short by ")
+        ) {
+            return true
+        }
         if (contentType.equals("reel", ignoreCase = true) &&
-            (combined.contains("reel by ") || id.contains("clips_grid_item") || id.contains("reel_grid") || id.contains("media_set_row_content_identifier"))
+            (id.contains("clips_grid_item") || id.contains("reel_grid") || id.contains("media_set_row_content_identifier"))
         ) {
             return true
         }
         if ((contentType.equals("post", ignoreCase = true) || contentType.equals("photo", ignoreCase = true)) &&
-            (combined.contains("photo by ") || combined.contains("post by ") || id.contains("image_button") || id.contains("media_set_row_content_identifier"))
+            (id.contains("image_button") || id.contains("media_set_row_content_identifier"))
         ) {
             return true
         }
@@ -190,7 +233,6 @@ object AutoFindMatcher {
         val matchedFields = mutableListOf<String>()
         var score = 0.0
 
-        // 1. Account / handle check (strong anchor; prevents false positives on wrong creators).
         val targetAccount = normalizeHandle(target.accountOrChannel)
         var accountMatched = false
         if (targetAccount != null) {
@@ -206,7 +248,6 @@ object AutoFindMatcher {
             }
         }
 
-        // 2. Title + caption token overlap.
         val textTokens = extractMeaningfulTokens(
             listOfNotNull(target.title, target.caption).joinToString(" ")
         )
@@ -224,9 +265,9 @@ object AutoFindMatcher {
             }
         }
 
-        // 3. Engagement metrics comparison (likes, comments, shares, reposts).
         var targetMetricCount = 0
         var matchedMetricCount = 0
+        var closeDriftCount = 0
         var mismatchedMetricCount = 0
         val want = target.targetEngagement
         if (want != null && !want.isEmpty()) {
@@ -244,8 +285,12 @@ object AutoFindMatcher {
                 if (liveVal == null) continue
                 if (engagementValueMatches(wantVal, wantRaw, liveVal, liveRaw)) {
                     matchedMetricCount++
-                    score += 3.0
+                    score += 3.5
                     matchedFields += label
+                } else if (engagementValueNearDrift(wantVal, liveVal)) {
+                    closeDriftCount++
+                    score += 1.5
+                    matchedFields += "$label(~)"
                 } else {
                     mismatchedMetricCount++
                     score -= 2.5
@@ -253,32 +298,28 @@ object AutoFindMatcher {
             }
         }
 
-        // Hard rejection if an expected account is explicitly missing (unless already verified inside that account's feed
-        // with 3+ exact engagement counts matching and zero mismatches).
         val strongInAccountMetrics = allowEngagementOnlyInAccount &&
-            matchedMetricCount >= 3 &&
-            mismatchedMetricCount == 0
-        val wrongAccount = targetAccount != null && !accountMatched && !strongInAccountMetrics
+            ((matchedMetricCount >= 3 && mismatchedMetricCount == 0) ||
+                (targetMetricCount >= 2 && matchedMetricCount == targetMetricCount && mismatchedMetricCount == 0) ||
+                (matchedMetricCount >= 2 && closeDriftCount >= 1 && mismatchedMetricCount == 0))
 
-        // Reject if we observed concrete engagement numbers and none matched (with at least 1 clear mismatch).
-        val clearMetricMismatch = mismatchedMetricCount > 0 && matchedMetricCount == 0 && textOverlapRatio < 0.75
+        // Strict engagement match when all metrics (3+ or all 4) match identically even if account text scrolled away.
+        val universalAllMetricsMatch = matchedMetricCount >= 3 && mismatchedMetricCount == 0 && (textHits >= 1 || allowEngagementOnlyInAccount)
+
+        val wrongAccount = targetAccount != null && !accountMatched && !strongInAccountMetrics && !universalAllMetricsMatch
+        val clearMetricMismatch = mismatchedMetricCount > 0 && matchedMetricCount == 0 && closeDriftCount == 0 && textOverlapRatio < 0.75
 
         val isExactMatch = when {
             wrongAccount -> false
             clearMetricMismatch -> false
-            // Strong in-account engagement fingerprint match (3+ of likes/comments/shares/reposts match, 0 mismatches).
             strongInAccountMetrics -> true
-            // Account + >=2 engagement metrics match (handles same-account reels cleanly).
+            universalAllMetricsMatch -> true
             accountMatched && matchedMetricCount >= 2 && mismatchedMetricCount <= 1 -> true
-            // Account + all available target metric (when only 1 metric was captured) + any caption overlap.
             accountMatched && targetMetricCount == 1 && matchedMetricCount == 1 && textHits >= 1 -> true
-            // Account + strong caption match + no conflicting metrics.
+            accountMatched && matchedMetricCount >= 1 && closeDriftCount >= 1 && mismatchedMetricCount == 0 -> true
             accountMatched && (textOverlapRatio >= 0.55 || textHits >= 4) && mismatchedMetricCount == 0 -> true
-            // Account + 1 matching metric + solid caption match.
             accountMatched && matchedMetricCount >= 1 && textOverlapRatio >= 0.35 -> true
-            // When account wasn't captured, require strong caption + >=2 matching metrics.
             targetAccount == null && matchedMetricCount >= 2 && textOverlapRatio >= 0.45 -> true
-            // When account wasn't captured and no metrics exist, require very high caption match.
             targetAccount == null && targetMetricCount == 0 && textOverlapRatio >= 0.80 && textHits >= 3 -> true
             else -> false
         }
@@ -287,7 +328,21 @@ object AutoFindMatcher {
             score = score.coerceAtLeast(0.0),
             isExactMatch = isExactMatch,
             matchedFields = matchedFields,
+            matchedMetricCount = matchedMetricCount,
+            targetMetricCount = targetMetricCount,
+            mismatchedMetricCount = mismatchedMetricCount,
         )
+    }
+
+    /**
+     * Small positive live-drift helper for posts/reels that gained a few likes/comments/shares
+     * since capture time (e.g. 342 -> 346). Used strictly alongside other exact metric matches.
+     */
+    fun engagementValueNearDrift(targetValue: Long, liveValue: Long): Boolean {
+        if (liveValue < targetValue) return false
+        val diff = liveValue - targetValue
+        val maxDrift = (targetValue * 0.02).toLong().coerceIn(2L, 50L)
+        return diff in 1L..maxDrift
     }
 
     fun engagementValueMatches(
@@ -309,7 +364,6 @@ object AutoFindMatcher {
             return abs(targetValue - liveValue) <= tolerance
         }
         if (targetApprox != liveApprox) {
-            // One side is rounded (e.g. "12.5K") and the other is exact (e.g. 12,489).
             val approx = if (targetApprox) targetValue else liveValue
             val exact = if (targetApprox) liveValue else targetValue
             val approxRaw = if (targetApprox) targetRaw else liveRaw

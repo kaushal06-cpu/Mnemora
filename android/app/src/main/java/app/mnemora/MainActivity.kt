@@ -102,10 +102,9 @@ class MainActivity : FragmentActivity() {
         CaptureKeepAliveService.ensureRunning(this)
         AppUpdateManager.cleanupOldUpdates(this)
         UpdateCheckWorker.schedule(this)
-        // Run initial UsageStats sync & retention strictly off the main thread so startup stays instant.
+        // Run initial UsageStats sync strictly off the main thread so startup stays instant.
         Thread {
             runCatching { UsageAndMediaImporter(this).syncRecentUsageSwitches(store, hoursBack = 24) }
-            runCatching { store.enforceRetentionPolicySync() }
             runCatching { MnemoraWidgetProvider.requestUpdate(this) }
         }.apply { isDaemon = true; name = "mnemora-startup-sync" }.start()
 

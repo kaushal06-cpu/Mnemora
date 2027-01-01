@@ -97,7 +97,10 @@ object AppSwitchFormatter {
 
     fun formatDuration(durationMs: Long): String {
         val safeMs = durationMs.coerceAtLeast(0L)
-        if (safeMs < 1_000L) return "< 1 s"
+        if (safeMs < 1_000L) return "$safeMs ms"
+        if (safeMs < 10_000L && safeMs % 1_000L != 0L) {
+            return "%.1f s".format(Locale.ENGLISH, safeMs / 1_000.0)
+        }
         val totalSeconds = safeMs / 1_000L
         val hours = totalSeconds / 3_600L
         val minutes = (totalSeconds % 3_600L) / 60L

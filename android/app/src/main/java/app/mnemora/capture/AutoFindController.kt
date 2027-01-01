@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
+import app.mnemora.domain.AutoFindCandidateSummary
 import app.mnemora.domain.AutoFindMatchScore
 import app.mnemora.domain.AutoFindMatcher
 import app.mnemora.domain.AutoFindTarget
@@ -21,14 +22,14 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Bounded, user-initiated Accessibility-guided Auto-Find controller.
- * Opens the target app (or exact profile URL when known), navigates to Search -> types account/query ->
- * opens matching account -> selects the exact Reels/Shorts/Videos/Posts tab (never Reposts/Tagged) ->
- * opens the first grid thumbnail into the full-screen viewer -> scrolls VERTICALLY and compares live
- * likes/comments/shares/reposts & caption via [AutoFindMatcher], stopping immediately on match,
- * timeout (60s), max scrolls (30), user cancel, or app switch.
  *
- * Uses vertical gesture swipes as a fallback when a feed/viewer exposes a horizontal pager or ignores
- * ACTION_SCROLL_FORWARD.
+ * Key upgrades:
+ * - Collects tree-ordered DFS text/contentDescription/viewId data so sibling label+counter pairs
+ *   (["Like", "12.5K"], ["Comment", "342"], ["Share", "89"], ["Repost", "14"]) are compared accurately.
+ * - Uses 1-item-per-swipe vertical gestures on short-video/reel feeds so items are never skipped over.
+ * - Scans the primary tab first (Reels/Shorts/Videos/Posts), and if not found after hitting the bottom
+ *   or per-tab limit, navigates back to the profile grid and checks Posts, Reposts, and Tagged tabs too.
+ * - Publishes live comparison text AND the closest candidate summary so Seen/Ask show exact differences.
  */
 object AutoFindController {
 
@@ -39,6 +40,7 @@ object AutoFindController {
         SELECT_TAB,
         OPEN_FIRST_ITEM,
         SCAN_AND_SCROLL,
+        RETURN_TO_PROFILE,
     }
 
     private data class Session(
@@ -46,25 +48,34 @@ object AutoFindController {
         val expectedPackage: String?,
         var step: Step,
         val startedAtMs: Long,
+        val tabsToScan: List<String>,
+        var currentTabIndex: Int = 0,
         var lastActionMs: Long = 0L,
-        var scrollCount: Int = 0,
+        var totalScrollCount: Int = 0,
+        var tabScrollCount: Int = 0,
         var searchClickAttempts: Int = 0,
         var typeAttempts: Int = 0,
         var accountSelectAttempts: Int = 0,
         var tabSelectAttempts: Int = 0,
         var openItemAttempts: Int = 0,
+        var returnBackAttempts: Int = 0,
         var inTargetAccountSession: Boolean = false,
         var lastFingerprint: String? = null,
         var stuckScrollCount: Int = 0,
         var bestScore: Double = 0.0,
         var bestMatchedFields: List<String> = emptyList(),
-    )
+        var bestLiveEngagement: EngagementMetrics? = null,
+        var bestTabName: String? = null,
+    ) {
+        fun currentTabName(): String? = tabsToScan.getOrNull(currentTabIndex)
+    }
 
-    private const val TIMEOUT_MS = 60_000L
-    private const val LAUNCH_GRACE_MS = 3_200L
-    private const val ACTION_PACE_MS = 850L
-    private const val MAX_SCROLLS = 30
-    private const val MAX_NODES = 260
+    private const val TIMEOUT_MS = 90_000L
+    private const val LAUNCH_GRACE_MS = 3_500L
+    private const val ACTION_PACE_MS = 700L
+    private const val MAX_SCROLLS_PER_TAB = 16
+    private const val MAX_TOTAL_SCROLLS = 48
+    private const val MAX_NODES = 650
 
     private val lock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -78,7 +89,14 @@ object AutoFindController {
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
+    private val _lastBestCandidate = MutableStateFlow<AutoFindCandidateSummary?>(null)
+    val lastBestCandidate: StateFlow<AutoFindCandidateSummary?> = _lastBestCandidate.asStateFlow()
+
     fun isActive(): Boolean = active != null
+
+    fun clearLastBestCandidate() {
+        _lastBestCandidate.value = null
+    }
 
     fun start(context: Context, target: AutoFindTarget): Boolean {
         if (!PermissionHelpers.isAccessibilityServiceEnabled(context)) {
@@ -93,6 +111,7 @@ object AutoFindController {
 
         val nowMs = System.currentTimeMillis()
         val hasProfileUrl = !target.profileUrl.isNullOrBlank()
+        val tabs = AutoFindMatcher.scanTabOrder(target.appLabel, target.contentType)
         val initialStep = if (hasProfileUrl) Step.SELECT_TAB else Step.OPEN_SEARCH
         val copyText = target.effectiveSearchQuery() ?: query.orEmpty()
         if (copyText.isNotBlank()) {
@@ -105,11 +124,14 @@ object AutoFindController {
                 expectedPackage = target.packageName?.takeIf { it.isNotBlank() && it != "app.mnemora" },
                 step = initialStep,
                 startedAtMs = nowMs,
+                tabsToScan = tabs,
+                currentTabIndex = 0,
                 lastActionMs = nowMs,
                 inTargetAccountSession = hasProfileUrl,
             )
             _isRunning.value = true
-            _statusMessage.value = "Opening ${target.appLabel} to find exact ${target.contentType}…"
+            _lastBestCandidate.value = null
+            _statusMessage.value = "Opening ${target.appLabel} to match exact ${target.contentType}…"
         }
 
         showToast(context, "Auto-finding exact ${target.contentType} in ${target.appLabel}…")
@@ -138,6 +160,24 @@ object AutoFindController {
         }
     }
 
+    private fun finishWithSummary(service: AccessibilityService, session: Session, message: String) {
+        val comp = EngagementMetricsRules.formatComparison(session.target.targetEngagement, session.bestLiveEngagement)
+        if (session.bestScore > 0.0 || session.bestLiveEngagement != null) {
+            _lastBestCandidate.value = AutoFindCandidateSummary(
+                appLabel = session.target.appLabel,
+                contentType = session.target.contentType,
+                tabName = session.bestTabName,
+                matchedFields = session.bestMatchedFields,
+                targetEngagement = session.target.targetEngagement,
+                liveEngagement = session.bestLiveEngagement,
+                comparisonLine = comp,
+                score = session.bestScore,
+                exactMatch = false,
+            )
+        }
+        cancel(service, message)
+    }
+
     /**
      * Called by [MnemoraAccessibilityService] on non-excluded window events.
      * Never recycles [root]. Returns true if an Auto-Find action was executed this pass.
@@ -155,22 +195,21 @@ object AutoFindController {
             session = active ?: return false
             if (nowMs - session.startedAtMs > TIMEOUT_MS) {
                 val summary = formatBestSummary(session)
-                active = null
-                _isRunning.value = false
-                _statusMessage.value = null
-                showToast(
+                finishWithSummary(
                     service,
-                    "Auto-find timed out$summary. Query is copied to clipboard.",
+                    session,
+                    "Auto-find timed out$summary. Check the closest match banner in Seen.",
                 )
                 return false
             }
             val expected = session.expectedPackage
             if (expected != null && windowPkg != expected) {
                 if (nowMs - session.startedAtMs > LAUNCH_GRACE_MS) {
-                    active = null
-                    _isRunning.value = false
-                    _statusMessage.value = null
-                    showToast(service, "Auto-find stopped because you left ${session.target.appLabel}.")
+                    finishWithSummary(
+                        service,
+                        session,
+                        "Auto-find stopped because you left ${session.target.appLabel}.",
+                    )
                 }
                 return false
             }
@@ -180,29 +219,58 @@ object AutoFindController {
             session.lastActionMs = nowMs
         }
 
-        val liveEng = EngagementMetricsRules
-            .extractFromLinesAndViewIds(texts, viewIds)
-            .takeUnless { it.isEmpty() }
-        val isProfileGrid = AutoFindMatcher.isProfileGridScreen(texts, viewIds)
+        // Collect a fresh tree-ordered DFS snapshot so label+count sibling pairs stay adjacent!
+        val orderedTexts = mutableListOf<String>()
+        val orderedViewIds = LinkedHashMap<String, String>()
+        collectTreeOrdered(root, orderedTexts, orderedViewIds, MAX_NODES)
 
-        // Check if we've confirmed the target account on screen.
+        val combinedTexts = if (orderedTexts.isNotEmpty()) orderedTexts else texts
+        val combinedIds = if (orderedViewIds.isNotEmpty()) orderedViewIds + viewIds else viewIds
+
+        val liveEng = EngagementMetricsRules
+            .extractFromLinesAndViewIds(
+                lines = combinedTexts,
+                viewIds = combinedIds,
+                orderedLines = orderedTexts,
+            )
+            .takeUnless { it.isEmpty() }
+
+        val isProfileGrid = AutoFindMatcher.isProfileGridScreen(combinedTexts, combinedIds)
+
         val checkScore: AutoFindMatchScore = AutoFindMatcher.scoreCandidate(
             target = session.target,
-            visibleTexts = texts,
+            visibleTexts = combinedTexts,
             liveEngagement = liveEng,
             allowEngagementOnlyInAccount = session.inTargetAccountSession,
         )
         if ("account" in checkScore.matchedFields) {
             session.inTargetAccountSession = true
         }
-        if (checkScore.score > session.bestScore) {
+        val shouldUpdateBest = checkScore.score > session.bestScore ||
+            (checkScore.score == session.bestScore &&
+                checkScore.matchedMetricCount > (session.bestMatchedFields.count { it in setOf("likes", "comments", "shares", "reposts") }))
+        if (shouldUpdateBest && (checkScore.score > 0.0 || liveEng != null)) {
             session.bestScore = checkScore.score
             session.bestMatchedFields = checkScore.matchedFields
+            session.bestLiveEngagement = liveEng ?: session.bestLiveEngagement
+            session.bestTabName = session.currentTabName()
         }
 
-        // Only declare an exact match when not sitting on a profile grid overview.
+        // Only declare exact match when not sitting on a profile grid overview.
         if (checkScore.isExactMatch && !isProfileGrid) {
             val matchedSummary = checkScore.matchedFields.joinToString(", ").ifBlank { "details" }
+            val comp = EngagementMetricsRules.formatComparison(session.target.targetEngagement, liveEng)
+            _lastBestCandidate.value = AutoFindCandidateSummary(
+                appLabel = session.target.appLabel,
+                contentType = session.target.contentType,
+                tabName = session.currentTabName(),
+                matchedFields = checkScore.matchedFields,
+                targetEngagement = session.target.targetEngagement,
+                liveEngagement = liveEng,
+                comparisonLine = comp,
+                score = checkScore.score,
+                exactMatch = true,
+            )
             cancel(service, "Matched exact ${session.target.contentType} ($matchedSummary)!")
             return true
         }
@@ -213,7 +281,8 @@ object AutoFindController {
             Step.SELECT_ACCOUNT -> handleSelectAccount(root, session)
             Step.SELECT_TAB -> handleSelectTab(root, session, isProfileGrid)
             Step.OPEN_FIRST_ITEM -> handleOpenFirstItem(service, root, session, isProfileGrid, liveEng)
-            Step.SCAN_AND_SCROLL -> handleScanAndScroll(service, root, session, texts, liveEng, isProfileGrid)
+            Step.SCAN_AND_SCROLL -> handleScanAndScroll(service, root, session, combinedTexts, liveEng, isProfileGrid)
+            Step.RETURN_TO_PROFILE -> handleReturnToProfile(service, session, isProfileGrid)
         }
     }
 
@@ -307,8 +376,9 @@ object AutoFindController {
 
         session.typeAttempts++
         if (session.typeAttempts >= 3) {
-            cancel(
+            finishWithSummary(
                 service,
+                session,
                 "${session.target.appLabel} blocked automatic typing — query is copied, paste it in Search.",
             )
         }
@@ -358,27 +428,18 @@ object AutoFindController {
         session: Session,
         isProfileGrid: Boolean,
     ): Boolean {
-        val wantedTabs = AutoFindMatcher.preferredTabLabels(
-            appLabel = session.target.appLabel,
-            contentType = session.target.contentType,
-        )
-        if (wantedTabs.isEmpty()) {
+        val wantedTab = session.currentTabName()
+        if (wantedTab == null) {
             session.step = if (isProfileGrid) Step.OPEN_FIRST_ITEM else Step.SCAN_AND_SCROLL
             return false
         }
-        _statusMessage.value = "Selecting ${wantedTabs.first()} tab…"
+        _statusMessage.value = "Selecting $wantedTab tab…"
 
         val tabNode = findFirstMatchingNode(root) { node ->
             val t = node.text?.toString()?.trim().orEmpty()
             val d = node.contentDescription?.toString()?.trim().orEmpty()
             val id = node.viewIdResourceName.orEmpty()
-            AutoFindMatcher.isPreferredTabNode(
-                appLabel = session.target.appLabel,
-                contentType = session.target.contentType,
-                text = t,
-                desc = d,
-                viewId = id,
-            )
+            AutoFindMatcher.isTabNodeMatchingName(wantedTab, t, d, id)
         }
         if (tabNode != null) {
             val clicked = try {
@@ -387,13 +448,24 @@ object AutoFindController {
                 if (tabNode !== root) runCatching { tabNode.recycle() }
             }
             if (clicked) {
+                session.tabSelectAttempts = 0
+                session.openItemAttempts = 0
+                session.tabScrollCount = 0
+                session.stuckScrollCount = 0
+                session.lastFingerprint = null
                 session.step = Step.OPEN_FIRST_ITEM
                 return true
             }
         }
         session.tabSelectAttempts++
-        if (session.tabSelectAttempts >= 3) {
-            session.step = if (isProfileGrid) Step.OPEN_FIRST_ITEM else Step.SCAN_AND_SCROLL
+        if (session.tabSelectAttempts >= 2) {
+            // Try advancing to next fallback tab if this one doesn't exist on this account/app.
+            if (session.currentTabIndex + 1 < session.tabsToScan.size) {
+                session.currentTabIndex++
+                session.tabSelectAttempts = 0
+            } else {
+                session.step = if (isProfileGrid) Step.OPEN_FIRST_ITEM else Step.SCAN_AND_SCROLL
+            }
         }
         return false
     }
@@ -405,12 +477,12 @@ object AutoFindController {
         isProfileGrid: Boolean,
         liveEng: EngagementMetrics?,
     ): Boolean {
-        // Already inside a full-screen Reel / Short / Post viewer!
         if (!isProfileGrid && liveEng != null && !liveEng.isEmpty()) {
             session.step = Step.SCAN_AND_SCROLL
             return false
         }
-        _statusMessage.value = "Opening ${session.target.contentType} feed…"
+        val tabLabel = session.currentTabName() ?: session.target.contentType
+        _statusMessage.value = "Opening first item in $tabLabel…"
 
         val labeledThumb = findFirstMatchingNode(root) { node ->
             val t = node.text?.toString()?.trim().orEmpty()
@@ -435,7 +507,6 @@ object AutoFindController {
             }
         }
 
-        // Geometric fallback: pick the top-left 3-column grid thumbnail below the profile header/tabs.
         session.openItemAttempts++
         if (session.openItemAttempts >= 2) {
             val dm = service.resources.displayMetrics
@@ -457,16 +528,37 @@ object AutoFindController {
             if (!isProfileGrid) {
                 session.step = Step.SCAN_AND_SCROLL
             } else {
-                // Tap the center-left first row thumbnail coordinate as a last resort so we don't swipe tabs.
                 val dm = service.resources.displayMetrics
-                val tapX = dm.widthPixels * 0.17f
-                val tapY = dm.heightPixels * 0.62f
-                dispatchTap(service, tapX, tapY)
+                dispatchTap(service, dm.widthPixels * 0.17f, dm.heightPixels * 0.62f)
                 session.step = Step.SCAN_AND_SCROLL
                 return true
             }
         }
         return false
+    }
+
+    private fun handleReturnToProfile(
+        service: AccessibilityService,
+        session: Session,
+        isProfileGrid: Boolean,
+    ): Boolean {
+        if (isProfileGrid) {
+            session.returnBackAttempts = 0
+            session.step = Step.SELECT_TAB
+            return false
+        }
+        session.returnBackAttempts++
+        if (session.returnBackAttempts > 3) {
+            finishWithSummary(
+                service,
+                session,
+                "Auto-find finished scanning${formatBestSummary(session)} — check closest match in Seen.",
+            )
+            return false
+        }
+        val nextTab = session.currentTabName() ?: "next tab"
+        _statusMessage.value = "Returning to profile to check $nextTab…"
+        return service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
     }
 
     private fun handleScanAndScroll(
@@ -477,27 +569,10 @@ object AutoFindController {
         liveEng: EngagementMetrics?,
         isProfileGrid: Boolean,
     ): Boolean {
-        if (session.scrollCount >= MAX_SCROLLS) {
-            val summary = formatBestSummary(session)
-            val note = if (session.bestScore >= 3.0) {
-                "Auto-find stopped after $MAX_SCROLLS scrolls$summary — closest match may be nearby."
-            } else {
-                "Auto-find stopped after $MAX_SCROLLS scrolls — exact ${session.target.contentType} not found."
-            }
-            cancel(service, note)
-            return false
-        }
-
-        // If we accidentally landed back on a profile grid (e.g. Reposts/Tagged), try opening the grid item
-        // instead of scrolling horizontally across profile tabs.
-        if (isProfileGrid && session.openItemAttempts < 5) {
-            session.step = Step.OPEN_FIRST_ITEM
-            return handleOpenFirstItem(service, root, session, true, liveEng)
-        }
-
-        val engText = liveEng?.formatSummary()?.takeIf { it.isNotBlank() }
-        val stepLabel = "Scanning ${session.scrollCount + 1}/$MAX_SCROLLS"
-        _statusMessage.value = if (engText != null) "$stepLabel · $engText" else "$stepLabel…"
+        val comparison = EngagementMetricsRules.formatComparison(session.target.targetEngagement, liveEng)
+        val tabLabel = session.currentTabName() ?: "feed"
+        val stepLabel = "$tabLabel ${session.tabScrollCount + 1}/$MAX_SCROLLS_PER_TAB"
+        _statusMessage.value = if (comparison.isNotBlank()) "$stepLabel · $comparison" else "$stepLabel…"
 
         val fingerprint = buildScreenFingerprint(texts, liveEng)
         val stuck = fingerprint.isNotBlank() && fingerprint == session.lastFingerprint
@@ -508,10 +583,49 @@ object AutoFindController {
             session.lastFingerprint = fingerprint
         }
 
-        // If a vertical container is clearly non-horizontal, prefer ACTION_SCROLL_FORWARD first.
-        // Whenever stuck or on a profile pager/view without a clear vertical scroller, dispatch a real vertical swipe-up gesture.
+        val tabExhausted = session.tabScrollCount >= MAX_SCROLLS_PER_TAB || session.stuckScrollCount >= 3
+        val allDone = session.totalScrollCount >= MAX_TOTAL_SCROLLS
+
+        if (allDone || tabExhausted) {
+            // Try next profile tab (e.g. Reels -> Posts -> Reposts -> Tagged) if available and inside account.
+            if (!allDone && session.inTargetAccountSession && session.currentTabIndex + 1 < session.tabsToScan.size) {
+                session.currentTabIndex++
+                session.tabScrollCount = 0
+                session.stuckScrollCount = 0
+                session.lastFingerprint = null
+                session.returnBackAttempts = 0
+                session.step = if (isProfileGrid) Step.SELECT_TAB else Step.RETURN_TO_PROFILE
+                return if (!isProfileGrid) {
+                    service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+                } else {
+                    false
+                }
+            }
+
+            val summary = formatBestSummary(session)
+            val note = if (session.bestScore >= 3.0) {
+                "Auto-find finished$summary — see closest match in Seen/Ask."
+            } else {
+                "Auto-find finished after checking ${session.totalScrollCount} items — exact ${session.target.contentType} not found."
+            }
+            finishWithSummary(service, session, note)
+            return false
+        }
+
+        if (isProfileGrid && session.openItemAttempts < 5) {
+            session.step = Step.OPEN_FIRST_ITEM
+            return handleOpenFirstItem(service, root, session, true, liveEng)
+        }
+
+        // On full-screen vertical Reel / Short / Video feeds, swipe up ONE item at a time so every
+        // single video's likes/comments/shares/reposts are read and compared without overshooting.
+        val isVerticalReelFeed = session.target.contentType.lowercase() in setOf("reel", "video", "story")
+        val dm = service.resources.displayMetrics
         var scrolled = false
-        if (!stuck && !isProfileGrid) {
+        if (isVerticalReelFeed || stuck || isProfileGrid) {
+            scrolled = dispatchVerticalSwipeUp(service, dm.widthPixels, dm.heightPixels)
+        }
+        if (!scrolled && !isProfileGrid) {
             val scrollable = findVerticalScrollableNode(root)
             if (scrollable != null) {
                 scrolled = try {
@@ -521,27 +635,28 @@ object AutoFindController {
                 }
             }
         }
-
         if (!scrolled) {
-            val dm = service.resources.displayMetrics
             scrolled = dispatchVerticalSwipeUp(service, dm.widthPixels, dm.heightPixels)
         }
 
         if (scrolled) {
-            session.scrollCount++
+            session.tabScrollCount++
+            session.totalScrollCount++
             return true
         }
         return false
     }
 
     private fun formatBestSummary(session: Session): String {
-        if (session.bestMatchedFields.isEmpty()) return ""
-        return " (closest matched: ${session.bestMatchedFields.joinToString(", ")})"
+        val parts = mutableListOf<String>()
+        if (!session.bestTabName.isNullOrBlank()) parts += "in ${session.bestTabName}"
+        if (session.bestMatchedFields.isNotEmpty()) parts += "matched ${session.bestMatchedFields.joinToString(", ")}"
+        return if (parts.isEmpty()) "" else " (closest: ${parts.joinToString(" · ")})"
     }
 
     private fun buildScreenFingerprint(texts: List<String>, liveEng: EngagementMetrics?): String {
         val engPart = "${liveEng?.likes}|${liveEng?.comments}|${liveEng?.shares}|${liveEng?.reposts}"
-        val textPart = texts.take(12).joinToString("|").take(180)
+        val textPart = texts.take(14).joinToString("|").take(200)
         return "$engPart::$textPart"
     }
 
@@ -551,13 +666,13 @@ object AutoFindController {
         screenH: Int,
     ): Boolean = runCatching {
         val x = screenW * 0.5f
-        val startY = screenH * 0.78f
-        val endY = screenH * 0.22f
+        val startY = screenH * 0.80f
+        val endY = screenH * 0.18f
         val path = Path().apply {
             moveTo(x, startY)
             lineTo(x, endY)
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 320L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 280L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         service.dispatchGesture(gesture, null, null)
     }.getOrDefault(false)
@@ -568,10 +683,65 @@ object AutoFindController {
         y: Float,
     ): Boolean = runCatching {
         val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 80L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 70L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         service.dispatchGesture(gesture, null, null)
     }.getOrDefault(false)
+
+    /**
+     * Tree-ordered DFS collector so adjacent UI labels and counters (e.g. ["Like", "12.5K"])
+     * remain next to each other for reliable engagement extraction across all apps.
+     * Never recycles [root].
+     */
+    private fun collectTreeOrdered(
+        root: AccessibilityNodeInfo,
+        texts: MutableList<String>,
+        viewIds: LinkedHashMap<String, String>,
+        maxNodes: Int,
+    ) {
+        val stack = ArrayDeque<Pair<AccessibilityNodeInfo, Boolean>>()
+        stack.addLast(root to true)
+        var visited = 0
+        while (stack.isNotEmpty() && visited < maxNodes) {
+            val (node, isRoot) = stack.removeLast()
+            visited++
+            try {
+                if (runCatching { node.isPassword }.getOrDefault(false)) continue
+                val text = runCatching { node.text?.toString()?.trim() }.getOrNull()
+                val desc = runCatching { node.contentDescription?.toString()?.trim() }.getOrNull()
+                val id = runCatching { node.viewIdResourceName }.getOrNull()
+                if (!text.isNullOrEmpty()) {
+                    texts.add(text)
+                    if (!id.isNullOrBlank() && !viewIds.containsKey(id)) {
+                        viewIds[id] = text
+                    }
+                }
+                if (!desc.isNullOrEmpty() && desc.length in 1..300 && desc != text) {
+                    texts.add(desc)
+                    if (!id.isNullOrBlank()) {
+                        if (text.isNullOrEmpty() && !viewIds.containsKey(id)) {
+                            viewIds[id] = desc
+                        } else if (!viewIds.containsKey("$id#desc")) {
+                            viewIds["$id#desc"] = desc
+                        }
+                    }
+                }
+                val count = runCatching { node.childCount }.getOrDefault(0)
+                // Push children in reverse so they pop in visual pre-order.
+                for (i in count - 1 downTo 0) {
+                    if (stack.size + visited >= maxNodes * 2) break
+                    val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+                    stack.addLast(child to false)
+                }
+            } finally {
+                if (!isRoot) runCatching { node.recycle() }
+            }
+        }
+        while (stack.isNotEmpty()) {
+            val (left, leftRoot) = stack.removeLast()
+            if (!leftRoot) runCatching { left.recycle() }
+        }
+    }
 
     private fun performClickOrParent(node: AccessibilityNodeInfo): Boolean {
         if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
@@ -663,7 +833,6 @@ object AutoFindController {
                     val desc = node.contentDescription?.toString().orEmpty()
                     val text = node.text?.toString().orEmpty()
                     if (!AutoFindMatcher.isForbiddenTabLabel(desc) && !AutoFindMatcher.isForbiddenTabLabel(text)) {
-                        // Prefer top-left grid item (lowest row, then leftmost column).
                         val posScore = rect.top * 2 + rect.left
                         if (posScore < bestScore) {
                             if (best != null && !bestIsRoot) runCatching { best.recycle() }
@@ -690,10 +859,6 @@ object AutoFindController {
         return best
     }
 
-    /**
-     * Picks the largest likely VERTICAL scrollable container while explicitly rejecting
-     * HorizontalScrollView, TabLayout, and ViewPager profile tab switchers.
-     */
     private fun findVerticalScrollableNode(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Boolean>>()
         queue.addLast(root to true)

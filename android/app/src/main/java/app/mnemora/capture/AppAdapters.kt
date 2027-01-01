@@ -3,6 +3,7 @@ package app.mnemora.capture
 import app.mnemora.domain.BrowserAndLinkRules
 import app.mnemora.domain.EngagementMetrics
 import app.mnemora.domain.EngagementMetricsRules
+import app.mnemora.domain.GoogleAppNameResolver
 import app.mnemora.domain.ScreenItemRules
 
 data class AdapterExtraction(
@@ -115,6 +116,21 @@ object AppAdapterRegistry {
         chromeAdapter("Opera", setOf("com.opera.browser")),
         chromeAdapter("DuckDuckGo", setOf("com.duckduckgo.mobile.android")),
         googleSearchAdapter("Google", setOf("com.google.android.googlequicksearchbox")),
+        generalAdapter("Gemini", setOf("com.google.android.apps.bard")),
+        generalAdapter("Google Slides", setOf("com.google.android.apps.docs.editors.slides")),
+        generalAdapter("Google Docs", setOf("com.google.android.apps.docs.editors.docs")),
+        generalAdapter("Google Sheets", setOf("com.google.android.apps.docs.editors.sheets")),
+        generalAdapter("Google Drive", setOf("com.google.android.apps.docs")),
+        generalAdapter("Gmail", setOf("com.google.android.gm")),
+        generalAdapter("Google Maps", setOf("com.google.android.apps.maps")),
+        generalAdapter("Google Keep", setOf("com.google.android.keep")),
+        generalAdapter("Google Calendar", setOf("com.google.android.calendar")),
+        generalAdapter("Google Meet", setOf("com.google.android.apps.tachyon")),
+        generalAdapter("Google Classroom", setOf("com.google.android.apps.classroom")),
+        generalAdapter("Files by Google", setOf("com.google.android.apps.nbu.files")),
+        generalAdapter("Google Translate", setOf("com.google.android.apps.translate")),
+        generalAdapter("YouTube Music", setOf("com.google.android.apps.youtube.music")),
+        generalAdapter("YouTube Studio", setOf("com.google.android.apps.youtube.creator")),
         youtubeAdapter("YouTube", setOf("com.google.android.youtube")),
         instagramAdapter("Instagram", setOf("com.instagram.android")),
         threadsAdapter("Threads", setOf("com.instagram.barcelona")),
@@ -198,12 +214,21 @@ object AppAdapterRegistry {
             } else {
                 BrowserAndLinkRules.cleanCanonicalUrl(rawUrl) ?: rawUrl
             }
+            val exactLabel = GoogleAppNameResolver.resolveExactLabel(
+                packageName = pkgs.firstOrNull(),
+                fallbackLabel = label,
+                url = canonicalUrl,
+                visibleTexts = clean,
+            )
+            val driveFolder = if (exactLabel == "Google Drive Folder") {
+                GoogleAppNameResolver.extractFolderName(clean)
+            } else null
             return AdapterExtraction(
-                appLabel = label,
+                appLabel = exactLabel,
                 contentType = if (search != null) "search" else "page",
                 title = title,
                 caption = null,
-                folder = null,
+                folder = driveFolder,
                 accountOrChat = null,
                 urlOrDeepLink = canonicalUrl,
                 linkOrigin = rawLinkOrigin,
@@ -217,18 +242,30 @@ object AppAdapterRegistry {
         override val packageNames = pkgs
         override val appLabel = label
         override fun extract(visibleTexts: List<String>, viewIds: Map<String, String>): AdapterExtraction {
+            val rawUrl = findByIdContains(viewIds, "url_bar", "location_bar", "address_bar")
+            val visibleUrl = rawUrl?.let { BrowserAndLinkRules.cleanCanonicalUrl(it) ?: it }
+                ?: BrowserAndLinkRules.extractFirstVisibleUrl(visibleTexts + viewIds.values)
             val search = findByIdContains(viewIds, "search_box", "search_src_text", "googleapp_search_box")
-            val clean = cleanTexts(visibleTexts).filter { it != search }
+            val clean = cleanTexts(visibleTexts).filter { it != search && it != rawUrl }
             val title = clean.firstOrNull()
+            val exactLabel = GoogleAppNameResolver.resolveExactLabel(
+                packageName = pkgs.firstOrNull(),
+                fallbackLabel = label,
+                url = visibleUrl,
+                visibleTexts = clean,
+            )
+            val driveFolder = if (exactLabel == "Google Drive Folder") {
+                GoogleAppNameResolver.extractFolderName(clean)
+            } else null
             return AdapterExtraction(
-                appLabel = label,
+                appLabel = exactLabel,
                 contentType = if (!search.isNullOrBlank()) "search" else "page",
                 title = title ?: search,
                 caption = clean.getOrNull(1),
-                folder = null,
+                folder = driveFolder,
                 accountOrChat = null,
-                urlOrDeepLink = null,
-                linkOrigin = "not_captured",
+                urlOrDeepLink = visibleUrl,
+                linkOrigin = if (visibleUrl != null) "chrome_bar" else "not_captured",
                 searchQuery = search,
                 uncertain = search == null && title == null,
             )
@@ -914,12 +951,21 @@ object AppAdapterRegistry {
                 visibleUrl != null -> "chrome_bar"
                 else -> null
             }
+            val exactLabel = GoogleAppNameResolver.resolveExactLabel(
+                packageName = pkgs.firstOrNull(),
+                fallbackLabel = label,
+                url = visibleUrl,
+                visibleTexts = clean,
+            )
+            val driveFolder = if (exactLabel == "Google Drive Folder") {
+                GoogleAppNameResolver.extractFolderName(clean)
+            } else null
             return AdapterExtraction(
-                appLabel = label,
+                appLabel = exactLabel,
                 contentType = if (!search.isNullOrBlank()) "search" else "item",
                 title = title,
                 caption = clean.getOrNull(1),
-                folder = null,
+                folder = driveFolder,
                 accountOrChat = null,
                 urlOrDeepLink = visibleUrl,
                 linkOrigin = linkOrigin,

@@ -77,6 +77,7 @@ fun AskScreen(
     var isAnalyzing by remember { mutableStateOf(false) }
     val autoFindRunning by AutoFindController.isRunning.collectAsState()
     val autoFindStatus by AutoFindController.statusMessage.collectAsState()
+    val lastBestCandidate by AutoFindController.lastBestCandidate.collectAsState()
 
     val speechLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
@@ -133,6 +134,13 @@ fun AskScreen(
                         statusMessage = autoFindStatus,
                         onStop = { AutoFindController.cancel(context, "Auto-find stopped.") },
                     )
+                } else {
+                    lastBestCandidate?.let { best ->
+                        AutoFindBestCandidateBanner(
+                            summary = best,
+                            onDismiss = { AutoFindController.clearLastBestCandidate() },
+                        )
+                    }
                 }
                 Text(
                     text = "Ask in plain words about apps, reels, posts, chats, notifications, or times. Everything stays on your phone.",
