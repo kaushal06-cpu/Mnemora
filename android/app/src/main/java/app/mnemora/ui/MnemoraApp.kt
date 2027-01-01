@@ -629,6 +629,55 @@ private fun TrackingStoppedWarningCard(
     }
 }
 
+/**
+ * Theme mode picker. The light theme already existed in LoomTheme but, with no in-app override,
+ * was unreachable on a phone that stays in system dark mode - this card is that override.
+ */
+@Composable
+private fun AppearanceCard(store: AppSwitchStore) {
+    val mode by store.themeMode.collectAsState()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+            .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "Appearance",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = "\"System\" follows your phone's own light/dark setting. Choose Light or Dark to always use that theme in Mnemora.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf("system" to "System", "light" to "Light", "dark" to "Dark").forEach { (value, label) ->
+                val selected = mode == value
+                OutlinedButton(
+                    onClick = { store.setThemeMode(value) },
+                    modifier = Modifier.weight(1f),
+                    colors = if (selected) {
+                        ButtonDefaults.outlinedButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                        )
+                    } else {
+                        ButtonDefaults.outlinedButtonColors()
+                    },
+                ) {
+                    Text(label, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun HealthCard(
     health: CaptureHealthState,
@@ -1025,6 +1074,9 @@ private fun Phase1SettingsScreen(
                 text = "Settings",
                 style = MaterialTheme.typography.headlineMedium,
             )
+        }
+        item {
+            AppearanceCard(store = store)
         }
         item {
             HealthCard(
