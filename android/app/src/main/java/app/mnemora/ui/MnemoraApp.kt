@@ -116,9 +116,19 @@ class MnemoraViewModel(private val savedState: SavedStateHandle) : ViewModel() {
         LocalDate.now().toString(),
     )
     val askDraft: StateFlow<String> = savedState.getStateFlow("ask_draft", "")
+    val seenSection: StateFlow<String> = savedState.getStateFlow("seen_section", "ITEMS")
 
     fun selectTab(tab: LoomTab) {
         savedState["active_tab"] = tab.name
+    }
+
+    fun selectSeenSection(section: String) {
+        savedState["seen_section"] = section
+    }
+
+    fun openSeenSection(section: String) {
+        savedState["seen_section"] = section
+        savedState["active_tab"] = LoomTab.SEEN.name
     }
 
     fun selectDate(date: LocalDate) {
@@ -139,6 +149,7 @@ fun MnemoraApp(vm: MnemoraViewModel = viewModel()) {
     val tabName by vm.activeTab.collectAsState()
     val selectedDateIso by vm.selectedDateIso.collectAsState()
     val askDraft by vm.askDraft.collectAsState()
+    val seenSection by vm.seenSection.collectAsState()
     val currentTab = runCatching { LoomTab.valueOf(tabName) }.getOrDefault(LoomTab.TODAY)
     val selectedDate = runCatching { LocalDate.parse(selectedDateIso) }.getOrDefault(LocalDate.now())
 
@@ -351,6 +362,9 @@ fun MnemoraApp(vm: MnemoraViewModel = viewModel()) {
                                     mediaLauncher.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE))
                                 }
                             },
+                            onOpenFlow = { vm.selectTab(LoomTab.FLOW) },
+                            onOpenSeenItems = { vm.openSeenSection("ITEMS") },
+                            onOpenSeenAlerts = { vm.openSeenSection("NOTIFICATIONS") },
                         )
 
                         LoomTab.FLOW -> FlowGraphScreen(
@@ -412,6 +426,8 @@ fun MnemoraApp(vm: MnemoraViewModel = viewModel()) {
                             notifications = notifications,
                             notificationListenerEnabled = permissions.notificationListenerEnabled,
                             switches = switches,
+                            initialSection = seenSection,
+                            onSectionChanged = vm::selectSeenSection,
                         )
 
                         LoomTab.LOOSE_ENDS -> LooseEndsAndInsightsScreen(
@@ -447,6 +463,9 @@ private fun Phase1DayBookScreen(
     onTogglePause: () -> Unit,
     onRequestNotifications: () -> Unit,
     onRequestMedia: () -> Unit,
+    onOpenFlow: () -> Unit = {},
+    onOpenSeenItems: () -> Unit = {},
+    onOpenSeenAlerts: () -> Unit = {},
 ) {
     var newestFirst by remember { mutableStateOf(true) }
     var hideNoise by remember { mutableStateOf(true) }
@@ -594,6 +613,9 @@ private fun Phase1DayBookScreen(
                 visitCount = orderedSessions.size,
                 itemCount = dayItems.size,
                 notificationCount = dayNotificationsCount,
+                onTapVisits = onOpenFlow,
+                onTapItems = onOpenSeenItems,
+                onTapAlerts = onOpenSeenAlerts,
             )
         }
 
@@ -885,7 +907,7 @@ private fun AppearanceCard(store: AppSwitchStore) {
             fontWeight = FontWeight.SemiBold,
         )
         Text(
-            text = "\"System\" follows your phone's own light/dark setting. Choose Light or Dark to always use that theme in Mnemora.",
+            text = "Light is the default theme. Choose System to follow your phone's light/dark setting, or Dark to always use night mode.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
         )
@@ -893,7 +915,7 @@ private fun AppearanceCard(store: AppSwitchStore) {
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            listOf("system" to "System", "light" to "Light", "dark" to "Dark").forEach { (value, label) ->
+            listOf("light" to "Light", "system" to "System", "dark" to "Dark").forEach { (value, label) ->
                 val selected = mode == value
                 OutlinedButton(
                     onClick = { store.setThemeMode(value) },
@@ -1684,6 +1706,11 @@ private fun Phase5PrivacyControlsCard(
             }
         }
 
+        val hasAppPin by store.hasAppPin.collectAsState()
+        val hasAndroidLock = hostActivity?.hasAnyAndroidLock() == true
+        var pinDraft by remember { mutableStateOf("") }
+        var pinFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1691,9 +1718,9 @@ private fun Phase5PrivacyControlsCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Biometric / PIN app lock", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    Text("App lock (biometric / PIN)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "Locks Mnemora on launch using fingerprint, face, or device PIN. Status: $biometricReadiness",
+                        "Locks Mnemora on launch using fingerprint, face (when exposed by Android), device PIN, or your Mnemora PIN. Status: $biometricReadiness",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
                     )
@@ -1701,15 +1728,95 @@ private fun Phase5PrivacyControlsCard(
                 OutlinedButton(
                     onClick = {
                         val next = !biometricEnabled
-                        store.setBiometricLockEnabled(next)
-                        statusNote = if (next) {
-                            "App lock enabled. Tap Test lock now to confirm your sensor/PIN works."
+                        if (next && !hasAndroidLock && !hasAppPin) {
+                            statusNote = "Set a Mnemora PIN below (or add a screen lock in Android Settings) before turning on App lock."
                         } else {
-                            "App lock disabled."
+                            store.setBiometricLockEnabled(next)
+                            statusNote = if (next) {
+                                "App lock enabled. Keep your Mnemora PIN set if your phone uses 2D camera face unlock."
+                            } else {
+                                "App lock disabled."
+                            }
                         }
                     }
                 ) {
                     Text(if (biometricEnabled) "On" else "Off")
+                }
+            }
+            if (!hasAndroidLock) {
+                Text(
+                    text = "Heads up: 2D front-camera face unlock on many Android phones is not shared with apps by Android. Set a Mnemora PIN below so you can always unlock reliably.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Weld,
+                )
+                OutlinedButton(
+                    onClick = { hostActivity?.openAndroidSecuritySettings() },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Open Android Security Settings")
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = if (hasAppPin) "Mnemora PIN (backup lock enabled)" else "Mnemora PIN (recommended 4–6 digit fallback)",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                OutlinedTextField(
+                    value = pinDraft,
+                    onValueChange = { raw ->
+                        pinDraft = raw.filter { it in '0'..'9' }.take(app.mnemora.domain.AppPinRules.MAX_LENGTH)
+                    },
+                    label = { Text(if (hasAppPin) "New 4–6 digit PIN" else "Choose 4–6 digit PIN") },
+                    singleLine = true,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            if (store.setAppPin(pinDraft)) {
+                                pinDraft = ""
+                                pinFeedback = true to "Mnemora PIN saved (stored securely as a salted hash)."
+                                statusNote = "Mnemora PIN ready."
+                            } else {
+                                pinFeedback = false to "Enter 4 to 6 digits."
+                            }
+                        },
+                        enabled = pinDraft.length >= app.mnemora.domain.AppPinRules.MIN_LENGTH,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(if (hasAppPin) "Update PIN" else "Save PIN")
+                    }
+                    if (hasAppPin) {
+                        OutlinedButton(
+                            onClick = {
+                                store.clearAppPin()
+                                pinDraft = ""
+                                pinFeedback = true to "Mnemora PIN removed."
+                                if (biometricEnabled && !hasAndroidLock) {
+                                    store.setBiometricLockEnabled(false)
+                                    statusNote = "App lock turned off because no PIN or Android screen lock remains."
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Remove PIN", color = Madder)
+                        }
+                    }
+                }
+                pinFeedback?.let { (ok, msg) ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (ok) Verdigris else MaterialTheme.colorScheme.error,
+                    )
                 }
             }
             var biometricTestFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
@@ -1729,7 +1836,7 @@ private fun Phase5PrivacyControlsCard(
                 },
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Test biometric / PIN lock now")
+                Text("Test biometric / device lock now")
             }
             biometricTestFeedback?.let { (ok, msg) ->
                 Text(
@@ -2234,14 +2341,17 @@ private fun TodayStatsStrip(
     visitCount: Int,
     itemCount: Int,
     notificationCount: Int,
+    onTapVisits: () -> Unit = {},
+    onTapItems: () -> Unit = {},
+    onTapAlerts: () -> Unit = {},
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        TodayStatTile(label = "Visits", value = visitCount.toString(), modifier = Modifier.weight(1f))
-        TodayStatTile(label = "Items", value = itemCount.toString(), modifier = Modifier.weight(1f))
-        TodayStatTile(label = "Alerts", value = notificationCount.toString(), modifier = Modifier.weight(1f))
+        TodayStatTile(label = "Visits", value = visitCount.toString(), onClick = onTapVisits, modifier = Modifier.weight(1f))
+        TodayStatTile(label = "Items", value = itemCount.toString(), onClick = onTapItems, modifier = Modifier.weight(1f))
+        TodayStatTile(label = "Alerts", value = notificationCount.toString(), onClick = onTapAlerts, modifier = Modifier.weight(1f))
     }
 }
 
@@ -2249,12 +2359,14 @@ private fun TodayStatsStrip(
 private fun TodayStatTile(
     label: String,
     value: String,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
         modifier = modifier
             .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
             .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f), RoundedCornerShape(8.dp))
+            .clickable { onClick() }
             .padding(horizontal = 10.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),

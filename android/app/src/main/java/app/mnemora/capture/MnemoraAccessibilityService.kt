@@ -161,10 +161,11 @@ class MnemoraAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Throttle content inspection to protect battery during rapid scrolling.
+        // Throttle content inspection to protect battery during rapid scrolling (faster while Auto-Find is active).
+        val minThrottleMs = if (AutoFindController.isActive()) AUTO_FIND_THROTTLE_MS else CONTENT_THROTTLE_MS
         if (ev.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
             ev.eventType != AccessibilityEvent.TYPE_VIEW_CLICKED &&
-            nowMs - lastContentInspectMs < CONTENT_THROTTLE_MS
+            nowMs - lastContentInspectMs < minThrottleMs
         ) {
             return
         }
@@ -653,6 +654,7 @@ class MnemoraAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val CONTENT_THROTTLE_MS = 750L
+        private const val AUTO_FIND_THROTTLE_MS = 420L
         private const val MEDIA_REFRESH_THROTTLE_MS = 1_500L
         private const val SCREENSHOT_THROTTLE_MS = 1_800L
         private const val SCREENSHOT_SETTLE_DELAY_MS = 320L

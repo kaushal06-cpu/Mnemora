@@ -1,6 +1,7 @@
 package app.mnemora
 
 import app.mnemora.capture.AppAdapterRegistry
+import app.mnemora.domain.AppPinRules
 import app.mnemora.domain.AppSwitchFormatter
 import app.mnemora.domain.AppSwitchRecord
 import app.mnemora.domain.AppSwitchSequence
@@ -1517,6 +1518,168 @@ class MnemoraDomainTest {
         assertEquals(listOf("Videos"), AutoFindMatcher.preferredTabLabels("YouTube", "video"))
         assertEquals(listOf("Posts", "Activity"), AutoFindMatcher.preferredTabLabels("LinkedIn", "post"))
     }
+
+    @Test
+    fun engagementViewIdExtractionAndNoteSearchWork() {
+        val viewIds = mapOf(
+            "com.instagram.android:id/clips_like_count" to "1,23,456",
+            "com.instagram.android:id/comment_count" to "342",
+            "com.instagram.android:id/direct_share_count" to "1.5K",
+            "com.instagram.android:id/repost_count" to "18",
+            "com.instagram.android:id/follower_count" to "999K",
+            "com.instagram.android:id/timestamp_text" to "45",
+        )
+        val extracted = EngagementMetricsRules.extractFromLinesAndViewIds(
+            lines = listOf("@chef_maya", "Crispy noodles"),
+            viewIds = viewIds,
+        )
+        assertEquals(123_456L, extracted.likes)
+        assertEquals("1,23,456", extracted.likesRaw)
+        assertEquals(342L, extracted.comments)
+        assertEquals(1_500L, extracted.shares)
+        assertEquals("1.5K", extracted.sharesRaw)
+        assertEquals(18L, extracted.reposts)
+
+        val verbal = EngagementMetricsRules.extractFromLines(
+            listOf("Like number is 48.2K", "View 120 comments", "Send number is 14", "Reshare 7"),
+        )
+        assertEquals(48_200L, verbal.likes)
+        assertEquals(120L, verbal.comments)
+        assertEquals(14L, verbal.shares)
+        assertEquals(7L, verbal.reposts)
+
+        val item = ScreenItemRecord(
+            id = "note-item-1",
+            eventKind = "screen_item",
+            contentType = "reel",
+            packageName = "com.instagram.android",
+            appLabel = "Instagram",
+            title = null,
+            caption = "Late night ramen",
+            accountOrChannel = "@chef_maya",
+            folder = null,
+            fileName = null,
+            urlOrDeepLink = null,
+            linkOrigin = "not_captured",
+            searchWords = null,
+            startTimeMs = 1000L,
+            endTimeMs = 6000L,
+            timezoneId = "UTC",
+            sourceOrigin = "accessibility",
+            uniqueImageId = null,
+            encryptedSnapshotPath = null,
+            mediaDurationMs = null,
+            mediaPositionMs = null,
+            skimmed = false,
+            uncertain = false,
+            engagement = extracted,
+        )
+        assertTrue(EngagementMetricsRules.matchesItemSearch(item, "weekend dinner", extraText = "try for weekend dinner"))
+        assertFalse(EngagementMetricsRules.matchesItemSearch(item, "weekend dinner", extraText = ""))
+    }
+
+    @Test
+    fun autoFindPreventsRepostTabAndScoresInAccountReels() {
+        assertTrue(AutoFindMatcher.isForbiddenTabLabel("Reposts"))
+        assertTrue(AutoFindMatcher.isForbiddenTabLabel("Reposts tab"))
+        assertTrue(AutoFindMatcher.isForbiddenTabLabel("Tagged, tab 4 of 4"))
+        assertFalse(AutoFindMatcher.isForbiddenTabLabel("Reels"))
+        assertFalse(AutoFindMatcher.isForbiddenTabLabel("Shorts"))
+
+        assertTrue(
+            AutoFindMatcher.isProfileGridScreen(
+                visibleTexts = listOf("@chef_maya", "Posts", "Reels", "Reposts", "Tagged"),
+                viewIds = emptyMap(),
+            ),
+        )
+        assertFalse(
+            AutoFindMatcher.isProfileGridScreen(
+                visibleTexts = listOf("@chef_maya", "12.5K likes", "342 comments", "Audio original"),
+                viewIds = mapOf("com.instagram.android:id/clips_like_count" to "12.5K"),
+            ),
+        )
+
+        assertTrue(
+            AutoFindMatcher.isPreferredTabNode(
+                appLabel = "Instagram",
+                contentType = "reel",
+                text = "",
+                desc = "Reels, tab 2 of 4",
+                viewId = "com.instagram.android:id/profile_tab_clips",
+            ),
+        )
+        assertFalse(
+            AutoFindMatcher.isPreferredTabNode(
+                appLabel = "Instagram",
+                contentType = "reel",
+                text = "Reposts",
+                desc = "Reposts tab",
+                viewId = "com.instagram.android:id/profile_tab_reposts",
+            ),
+        )
+        assertTrue(
+            AutoFindMatcher.isGridThumbnailLabel(
+                contentType = "reel",
+                text = "",
+                desc = "Reel by chef_maya at row 1, column 1",
+                viewId = "com.instagram.android:id/clips_grid_item_imageview",
+            ),
+        )
+
+        val target = AutoFindTarget(
+            packageName = "com.instagram.android",
+            appLabel = "Instagram",
+            contentType = "reel",
+            accountOrChannel = "@chef_maya",
+            title = null,
+            caption = "Garlic ramen noodles",
+            targetEngagement = EngagementMetrics(
+                likes = 12_500L, likesRaw = "12.5K",
+                comments = 342L, commentsRaw = "342",
+                shares = 89L, sharesRaw = "89",
+                reposts = 14L, repostsRaw = "14",
+            ),
+            searchQuery = null,
+        )
+        val liveEngOnly = EngagementMetrics(
+            likes = 12_490L, likesRaw = "12,490",
+            comments = 342L, commentsRaw = "342",
+            shares = 89L, sharesRaw = "89",
+            reposts = 14L, repostsRaw = "14",
+        )
+        // Rejected when account is not confirmed outside an account session.
+        val outsideSession = AutoFindMatcher.scoreCandidate(
+            target = target,
+            visibleTexts = listOf("Garlic ramen noodles"),
+            liveEngagement = liveEngOnly,
+            allowEngagementOnlyInAccount = false,
+        )
+        assertFalse(outsideSession.isExactMatch)
+
+        // Accepted inside verified target account session when 3+ metrics match with 0 mismatches.
+        val insideSession = AutoFindMatcher.scoreCandidate(
+            target = target,
+            visibleTexts = listOf("Garlic ramen noodles"),
+            liveEngagement = liveEngOnly,
+            allowEngagementOnlyInAccount = true,
+        )
+        assertTrue(insideSession.isExactMatch)
+    }
+
+    @Test
+    fun appPinRulesValidateHashAndVerifySafely() {
+        assertFalse(AppPinRules.isValidPin("123"))
+        assertFalse(AppPinRules.isValidPin("1234567"))
+        assertFalse(AppPinRules.isValidPin("12ab"))
+        assertTrue(AppPinRules.isValidPin("2580"))
+        assertTrue(AppPinRules.isValidPin("904217"))
+
+        val first = AppPinRules.createCredential("2580")
+        val second = AppPinRules.createCredential("2580")
+        assertTrue(first.saltBase64 != second.saltBase64)
+        assertTrue(first.hashBase64 != second.hashBase64)
+        assertTrue(AppPinRules.verifyPin("2580", first.saltBase64, first.hashBase64))
+        assertFalse(AppPinRules.verifyPin("2581", first.saltBase64, first.hashBase64))
+        assertFalse(AppPinRules.verifyPin("2580", null, first.hashBase64))
+    }
 }
-
-

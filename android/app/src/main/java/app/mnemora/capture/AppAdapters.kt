@@ -297,7 +297,7 @@ object AppAdapterRegistry {
                 linkOrigin = if (visibleUrl != null) "chrome_bar" else if (channelUrl != null) "not_captured" else "not_captured",
                 searchQuery = search, // ONLY real typed search box words; exact open query is built dynamically
                 uncertain = title == null && account == null,
-                engagement = EngagementMetricsRules.extractFromLines(visibleTexts + viewIds.values).takeUnless { it.isEmpty() },
+                engagement = EngagementMetricsRules.extractFromLinesAndViewIds(visibleTexts, viewIds).takeUnless { it.isEmpty() },
             )
         }
     }
@@ -464,7 +464,7 @@ object AppAdapterRegistry {
                 linkOrigin = resolvedOrigin,
                 searchQuery = search,
                 uncertain = account == null && caption == null,
-                engagement = EngagementMetricsRules.extractFromLines(visibleTexts + viewIds.values).takeUnless { it.isEmpty() },
+                engagement = EngagementMetricsRules.extractFromLinesAndViewIds(visibleTexts, viewIds).takeUnless { it.isEmpty() },
             )
         }
     }
@@ -517,7 +517,7 @@ object AppAdapterRegistry {
                 linkOrigin = if (visibleUrl != null) "chrome_bar" else "not_captured",
                 searchQuery = search,
                 uncertain = title == null && caption == null,
-                engagement = EngagementMetricsRules.extractFromLines(visibleTexts + viewIds.values).takeUnless { it.isEmpty() },
+                engagement = EngagementMetricsRules.extractFromLinesAndViewIds(visibleTexts, viewIds).takeUnless { it.isEmpty() },
             )
         }
     }
@@ -584,7 +584,7 @@ object AppAdapterRegistry {
                 linkOrigin = if (visibleUrl != null) "chrome_bar" else "not_captured",
                 searchQuery = search,
                 uncertain = author == null && postText == null,
-                engagement = EngagementMetricsRules.extractFromLines(visibleTexts + viewIds.values).takeUnless { it.isEmpty() },
+                engagement = EngagementMetricsRules.extractFromLinesAndViewIds(visibleTexts, viewIds).takeUnless { it.isEmpty() },
             )
         }
     }
@@ -693,7 +693,7 @@ object AppAdapterRegistry {
                 linkOrigin = if (visibleUrl != null) "chrome_bar" else "not_captured",
                 searchQuery = search,
                 uncertain = title == null && subreddit == null,
-                engagement = EngagementMetricsRules.extractFromLines(visibleTexts + viewIds.values).takeUnless { it.isEmpty() },
+                engagement = EngagementMetricsRules.extractFromLinesAndViewIds(visibleTexts, viewIds).takeUnless { it.isEmpty() },
             )
         }
     }
@@ -725,7 +725,7 @@ object AppAdapterRegistry {
                 linkOrigin = if (visibleUrl != null) "chrome_bar" else "not_captured",
                 searchQuery = search,
                 uncertain = handle == null && caption == null,
-                engagement = EngagementMetricsRules.extractFromLines(visibleTexts + viewIds.values).takeUnless { it.isEmpty() },
+                engagement = EngagementMetricsRules.extractFromLinesAndViewIds(visibleTexts, viewIds).takeUnless { it.isEmpty() },
             )
         }
     }
@@ -766,7 +766,7 @@ object AppAdapterRegistry {
                 linkOrigin = if (visibleUrl != null) "chrome_bar" else "not_captured",
                 searchQuery = search,
                 uncertain = author == null && caption == null,
-                engagement = EngagementMetricsRules.extractFromLines(visibleTexts + viewIds.values).takeUnless { it.isEmpty() },
+                engagement = EngagementMetricsRules.extractFromLinesAndViewIds(visibleTexts, viewIds).takeUnless { it.isEmpty() },
             )
         }
     }
@@ -802,7 +802,7 @@ object AppAdapterRegistry {
                 },
                 searchQuery = search,
                 uncertain = handle == null && caption == null,
-                engagement = EngagementMetricsRules.extractFromLines(visibleTexts + viewIds.values).takeUnless { it.isEmpty() },
+                engagement = EngagementMetricsRules.extractFromLinesAndViewIds(visibleTexts, viewIds).takeUnless { it.isEmpty() },
             )
         }
     }
@@ -839,7 +839,7 @@ object AppAdapterRegistry {
                 },
                 searchQuery = search,
                 uncertain = handle == null && caption == null,
-                engagement = EngagementMetricsRules.extractFromLines(visibleTexts + viewIds.values).takeUnless { it.isEmpty() },
+                engagement = EngagementMetricsRules.extractFromLinesAndViewIds(visibleTexts, viewIds).takeUnless { it.isEmpty() },
             )
         }
     }
@@ -925,7 +925,7 @@ object AppAdapterRegistry {
                 linkOrigin = linkOrigin,
                 searchQuery = search,
                 uncertain = visibleUrl == null && title == null,
-                engagement = EngagementMetricsRules.extractFromLines(visibleTexts + viewIds.values).takeUnless { it.isEmpty() },
+                engagement = EngagementMetricsRules.extractFromLinesAndViewIds(visibleTexts, viewIds).takeUnless { it.isEmpty() },
             )
         }
     }

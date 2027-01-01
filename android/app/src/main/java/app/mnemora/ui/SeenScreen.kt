@@ -33,6 +33,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -72,6 +73,7 @@ private enum class SeenSection { ITEMS, NOTIFICATIONS }
 
 private enum class SeenItemFilter(val label: String) {
     ALL("All"),
+    STARRED("Starred"),
     EXACT("Exact links"),
     VIDEO("Videos"),
     REEL("Reels"),
@@ -85,16 +87,62 @@ private enum class SeenItemFilter(val label: String) {
 }
 
 @Composable
+internal fun AutoFindStatusBanner(
+    statusMessage: String?,
+    onStop: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(Woad.copy(alpha = 0.14f), RoundedCornerShape(8.dp))
+            .border(1.dp, Woad.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = statusMessage ?: "Auto-Find is running…",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        DisableSelection {
+            TextButton(onClick = onStop) {
+                Text("Stop", color = Madder, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
 fun SeenScreen(
     store: AppSwitchStore,
     items: List<ScreenItemRecord>,
     notifications: List<CapturedNotificationRecord> = emptyList(),
     notificationListenerEnabled: Boolean = true,
     switches: List<AppSwitchRecord> = emptyList(),
+    initialSection: String = "ITEMS",
+    onSectionChanged: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
-    var section by remember { mutableStateOf(SeenSection.ITEMS) }
+    val starredIds by store.starredItemIds.collectAsState()
+    val itemNotes by store.itemNotes.collectAsState()
+    val autoFindRunning by AutoFindController.isRunning.collectAsState()
+    val autoFindStatus by AutoFindController.statusMessage.collectAsState()
+
+    var section by remember {
+        mutableStateOf(
+            if (initialSection == "NOTIFICATIONS") SeenSection.NOTIFICATIONS else SeenSection.ITEMS
+        )
+    }
+    LaunchedEffect(initialSection) {
+        section = if (initialSection == "NOTIFICATIONS") SeenSection.NOTIFICATIONS else SeenSection.ITEMS
+    }
+
     var selectedItem by remember { mutableStateOf<ScreenItemRecord?>(null) }
     var selectedNotification by remember { mutableStateOf<CapturedNotificationRecord?>(null) }
     var itemQuery by remember { mutableStateOf("") }
@@ -133,11 +181,12 @@ fun SeenScreen(
         }
     }
 
-    val filteredItems = remember(visibleItems, itemQuery, activeFilter) {
+    val filteredItems = remember(visibleItems, itemQuery, activeFilter, starredIds, itemNotes) {
         val q = itemQuery.trim().lowercase()
         visibleItems.filter { item ->
             val matchesFilter = when (activeFilter) {
                 SeenItemFilter.ALL -> true
+                SeenItemFilter.STARRED -> item.id in starredIds
                 SeenItemFilter.EXACT -> !item.urlOrDeepLink.isNullOrBlank() &&
                     BrowserAndLinkRules.linkBadgeLabel(item.urlOrDeepLink, item.linkOrigin) in setOf("exact", "matched")
                 SeenItemFilter.VIDEO -> item.contentType == "video"
@@ -152,7 +201,11 @@ fun SeenScreen(
             }
             if (!matchesFilter) return@filter false
             if (q.isEmpty()) return@filter true
-            app.mnemora.domain.EngagementMetricsRules.matchesItemSearch(item, itemQuery)
+            app.mnemora.domain.EngagementMetricsRules.matchesItemSearch(
+                item = item,
+                query = itemQuery,
+                extraText = itemNotes[item.id].orEmpty(),
+            )
         }
     }
 
@@ -181,6 +234,7 @@ fun SeenScreen(
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     section = SeenSection.ITEMS
+                                    onSectionChanged("ITEMS")
                                 },
                                 modifier = Modifier.weight(1f),
                             ) {
@@ -190,6 +244,7 @@ fun SeenScreen(
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     section = SeenSection.NOTIFICATIONS
+                                    onSectionChanged("NOTIFICATIONS")
                                 },
                                 modifier = Modifier.weight(1f),
                             ) {
@@ -200,6 +255,7 @@ fun SeenScreen(
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     section = SeenSection.ITEMS
+                                    onSectionChanged("ITEMS")
                                 },
                                 modifier = Modifier.weight(1f),
                             ) {
@@ -209,6 +265,7 @@ fun SeenScreen(
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     section = SeenSection.NOTIFICATIONS
+                                    onSectionChanged("NOTIFICATIONS")
                                 },
                                 modifier = Modifier.weight(1f),
                             ) {
@@ -217,9 +274,15 @@ fun SeenScreen(
                         }
                     }
                 }
+                if (autoFindRunning) {
+                    AutoFindStatusBanner(
+                        statusMessage = autoFindStatus,
+                        onStop = { AutoFindController.cancel(context, "Auto-find stopped.") },
+                    )
+                }
                 Text(
                     text = if (section == SeenSection.ITEMS) {
-                        "Videos, reels, posts, stories, ads, chats, and photos saved automatically. Tap any card to open, search, or paste an exact link."
+                        "Videos, reels, posts, stories, ads, chats, and photos saved automatically. Tap any card to star, add a note, share, or auto-find."
                     } else {
                         "Incoming notifications saved locally with exact app, sender, text, conversation, channel, and time. OTP/verification codes are hidden automatically."
                     },
@@ -251,9 +314,10 @@ fun SeenScreen(
                     DisableSelection {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(SeenItemFilter.entries, key = { it.name }) { filter ->
-                                val count = remember(visibleItems, filter) {
+                                val count = remember(visibleItems, filter, starredIds) {
                                     when (filter) {
                                         SeenItemFilter.ALL -> visibleItems.size
+                                        SeenItemFilter.STARRED -> visibleItems.count { it.id in starredIds }
                                         SeenItemFilter.EXACT -> visibleItems.count {
                                             !it.urlOrDeepLink.isNullOrBlank() &&
                                                 BrowserAndLinkRules.linkBadgeLabel(it.urlOrDeepLink, it.linkOrigin) in setOf("exact", "matched")
@@ -326,6 +390,8 @@ fun SeenScreen(
                     ScreenItemCard(
                         store = store,
                         item = item,
+                        isStarred = item.id in starredIds,
+                        note = itemNotes[item.id],
                         onClick = { selectedItem = item },
                     )
                 }
@@ -605,6 +671,8 @@ private fun NotificationDetailDialog(
 fun ScreenItemCard(
     store: AppSwitchStore,
     item: ScreenItemRecord,
+    isStarred: Boolean = false,
+    note: String? = null,
     onClick: () -> Unit,
 ) {
     val dur = item.durationMs()
@@ -642,10 +710,10 @@ fun ScreenItemCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "${item.appLabel} · ${item.contentType}",
+                text = (if (isStarred) "★ " else "") + "${item.appLabel} · ${item.contentType}",
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = Woad,
+                color = if (isStarred) Weld else Woad,
             )
             if (item.skimmed) {
                 Text(
@@ -700,6 +768,15 @@ fun ScreenItemCard(
                 text = engagementSummary,
                 style = MaterialTheme.typography.labelSmall,
                 color = Woad,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (!note.isNullOrBlank()) {
+            Text(
+                text = "Note: $note",
+                style = MaterialTheme.typography.labelSmall,
+                color = Verdigris,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -791,8 +868,15 @@ fun ScreenItemDetailDialog(
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val autoFindRunning by AutoFindController.isRunning.collectAsState()
+    val autoFindStatus by AutoFindController.statusMessage.collectAsState()
+    val starredIds by store.starredItemIds.collectAsState()
+    val itemNotes by store.itemNotes.collectAsState()
     var localOverride by remember(item.id) { mutableStateOf<ScreenItemRecord?>(null) }
     val activeItem = localOverride ?: allItems.firstOrNull { it.id == item.id } ?: item
+    val isStarred = activeItem.id in starredIds
+    val savedNote = itemNotes[activeItem.id].orEmpty()
+    var noteDraft by remember(activeItem.id, savedNote) { mutableStateOf(savedNote) }
+    var confirmDelete by remember(activeItem.id) { mutableStateOf(false) }
     val dur = activeItem.durationMs()
     var showSeenBefore by remember(activeItem.id) { mutableStateOf(false) }
     var showContextTimeline by remember(activeItem.id) { mutableStateOf(false) }
@@ -948,7 +1032,69 @@ fun ScreenItemDetailDialog(
 
                     DisableSelection {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        store.toggleStarItem(activeItem.id)
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(if (isStarred) "★ Starred" else "☆ Star", maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        val summary = BrowserAndLinkRules.formatCopyableSummary(
+                                            appLabel = activeItem.appLabel,
+                                            accountOrChannel = activeItem.accountOrChannel,
+                                            title = activeItem.title,
+                                            caption = activeItem.caption,
+                                            url = activeItem.urlOrDeepLink,
+                                        )
+                                        val payload = if (savedNote.isNotBlank()) "$summary\nNote: $savedNote" else summary
+                                        IntentLaunchers.shareText(
+                                            context = context,
+                                            subject = "${activeItem.appLabel} · ${activeItem.contentType}",
+                                            text = payload,
+                                        )
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("Share", maxLines = 1)
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = noteDraft,
+                                onValueChange = { noteDraft = it.take(500) },
+                                label = { Text("Personal note (searchable)") },
+                                placeholder = { Text("e.g. Recipe to try this weekend") },
+                                modifier = Modifier.fillMaxWidth(),
+                                minLines = 1,
+                                maxLines = 3,
+                            )
+                            if (noteDraft.trim() != savedNote) {
+                                OutlinedButton(
+                                    onClick = {
+                                        store.setItemNote(activeItem.id, noteDraft)
+                                        Toast.makeText(
+                                            context,
+                                            if (noteDraft.isBlank()) "Note cleared." else "Note saved.",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(if (noteDraft.isBlank()) "Clear note" else "Save note")
+                                }
+                            }
+
                             if (!activeItem.urlOrDeepLink.isNullOrBlank() &&
+                                activeItem.linkOrigin != "profile_handle" &&
                                 BrowserAndLinkRules.isSafeWebUrl(activeItem.urlOrDeepLink)
                             ) {
                                 Button(
@@ -966,11 +1112,6 @@ fun ScreenItemDetailDialog(
                                     Text(
                                         when (activeItem.linkOrigin) {
                                             "youtube_search" -> "Open matched video in ${activeItem.appLabel}"
-                                            "profile_handle" -> if (activeItem.contentType == "story") {
-                                                "Open story in ${activeItem.appLabel}"
-                                            } else {
-                                                "Open profile in ${activeItem.appLabel}"
-                                            }
                                             else -> "Open exact link in ${activeItem.appLabel}"
                                         },
                                     )
@@ -1002,28 +1143,6 @@ fun ScreenItemDetailDialog(
                                 Text("Paste exact link from clipboard")
                             }
 
-                            if (openAccountUrl != null && openAccountUrl != activeItem.urlOrDeepLink) {
-                                OutlinedButton(
-                                    onClick = {
-                                        IntentLaunchers.openLink(
-                                            context = context,
-                                            appLabel = activeItem.appLabel,
-                                            url = openAccountUrl,
-                                            packageName = activeItem.packageName,
-                                        )
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text(
-                                        when {
-                                            activeItem.appLabel == "Instagram" && activeItem.contentType == "story" -> "Open ${activeItem.accountOrChannel} story"
-                                            activeItem.appLabel == "YouTube" -> "Open channel ${activeItem.accountOrChannel}"
-                                            else -> "Open ${activeItem.accountOrChannel ?: "account"} in ${activeItem.appLabel}"
-                                        },
-                                    )
-                                }
-                            }
-
                             if (!exactQueryText.isNullOrBlank()) {
                                 OutlinedButton(
                                     onClick = {
@@ -1050,7 +1169,7 @@ fun ScreenItemDetailDialog(
                                 !activeItem.title.isNullOrBlank() ||
                                 !activeItem.caption.isNullOrBlank()
                             ) {
-                                OutlinedButton(
+                                Button(
                                     onClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         if (autoFindRunning) {
@@ -1076,7 +1195,14 @@ fun ScreenItemDetailDialog(
                                 ) {
                                     Text(
                                         if (autoFindRunning) "Stop auto-find"
-                                        else "Auto-find exact ${activeItem.contentType} (beta)",
+                                        else "Auto-find exact ${activeItem.contentType}",
+                                    )
+                                }
+                                if (autoFindRunning && !autoFindStatus.isNullOrBlank()) {
+                                    Text(
+                                        text = autoFindStatus.orEmpty(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Woad,
                                     )
                                 }
                             }
@@ -1113,6 +1239,36 @@ fun ScreenItemDetailDialog(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text("Open ${activeItem.appLabel}")
+                            }
+
+                            if (!confirmDelete) {
+                                TextButton(
+                                    onClick = { confirmDelete = true },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Delete this item", color = Madder)
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { confirmDelete = false },
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text("Cancel")
+                                    }
+                                    Button(
+                                        onClick = {
+                                            store.deleteScreenItem(activeItem.id)
+                                            onDismiss()
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text("Confirm delete")
+                                    }
+                                }
                             }
                             if (!reconstructed.isEmpty()) {
                                 OutlinedButton(

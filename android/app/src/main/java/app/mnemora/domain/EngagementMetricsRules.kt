@@ -131,29 +131,35 @@ data class EngagementSearchFilter(
  * Pure-JVM extractor and exact matcher for likes, comments, shares, and reposts across all apps.
  */
 object EngagementMetricsRules {
-    private const val NUM_TOKEN = """(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*([kKmMbB])?"""
+    private const val NUM_TOKEN = """(\d{1,3}(?:,\d{2,3})+|\d+(?:\.\d+)?)\s*([kKmMbB])?"""
+    private val bareCountRegex = Regex("""^\s*$NUM_TOKEN\s*$""")
 
     private val likesPatterns = listOf(
         Regex("""along\s+with\s+$NUM_TOKEN\s+other\s+people""", RegexOption.IGNORE_CASE),
         Regex("""liked\s+by\s+.+?\s+and\s+$NUM_TOKEN\s+others?""", RegexOption.IGNORE_CASE),
+        Regex("""like\s+number\s+is\s+$NUM_TOKEN""", RegexOption.IGNORE_CASE),
         Regex("""\b$NUM_TOKEN\s*(?:likes?|reactions?|upvotes?)\b""", RegexOption.IGNORE_CASE),
         Regex("""\b(?:likes?|liked|reactions?|upvotes?)\s*[,:-]?\s*$NUM_TOKEN\b""", RegexOption.IGNORE_CASE),
     )
 
     private val commentsPatterns = listOf(
         Regex("""view\s+all\s+$NUM_TOKEN\s+comments?""", RegexOption.IGNORE_CASE),
+        Regex("""view\s+$NUM_TOKEN\s+comments?""", RegexOption.IGNORE_CASE),
+        Regex("""comment\s+number\s+is\s+$NUM_TOKEN""", RegexOption.IGNORE_CASE),
         Regex("""\b$NUM_TOKEN\s*(?:comments?|replies)\b""", RegexOption.IGNORE_CASE),
         Regex("""\b(?:comments?|comment|replies)\s*[,:-]?\s*$NUM_TOKEN\b""", RegexOption.IGNORE_CASE),
     )
 
     private val sharesPatterns = listOf(
+        Regex("""(?:share|send)\s+number\s+is\s+$NUM_TOKEN""", RegexOption.IGNORE_CASE),
         Regex("""\b$NUM_TOKEN\s*(?:shares?|sends?|forwards?)\b""", RegexOption.IGNORE_CASE),
-        Regex("""\b(?:shares?|share|sends?|forwards?)\s*[,:-]?\s*$NUM_TOKEN\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:shares?|share|sends?|send|forwards?)\s*[,:-]?\s*$NUM_TOKEN\b""", RegexOption.IGNORE_CASE),
     )
 
     private val repostsPatterns = listOf(
+        Regex("""(?:repost|reshare|retweet)\s+number\s+is\s+$NUM_TOKEN""", RegexOption.IGNORE_CASE),
         Regex("""\b$NUM_TOKEN\s*(?:reposts?|retweets?|reshares?)\b""", RegexOption.IGNORE_CASE),
-        Regex("""\b(?:reposts?|repost|retweets?|retweet|reshares?)\s*[,:-]?\s*$NUM_TOKEN\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:reposts?|repost|retweets?|retweet|reshares?|reshare)\s*[,:-]?\s*$NUM_TOKEN\b""", RegexOption.IGNORE_CASE),
     )
 
     private val noiseLineRegex = Regex(
@@ -168,7 +174,7 @@ object EngagementMetricsRules {
         return noiseLineRegex.matches(trimmed)
     }
 
-    /** Parses a human-formatted count string like "1,234", "12.5K", or "2M" into an exact Long. */
+    /** Parses a human-formatted count string like "1,234", "1,23,456", "12.5K", or "2M" into an exact Long. */
     fun parseCount(numberPart: String, suffixPart: String?): Long? {
         val normalized = numberPart.replace(",", "").trim()
         val base = normalized.toDoubleOrNull() ?: return null
@@ -180,6 +186,17 @@ object EngagementMetricsRules {
             else -> 1.0
         }
         return kotlin.math.round(base * mult).toLong().takeIf { it >= 0L }
+    }
+
+    /** Parses a standalone counter text (e.g. "12.5K" or "342") when paired with a known metric view ID. */
+    fun extractBareCount(rawText: String?): Pair<Long, String>? {
+        val text = rawText?.trim()?.takeIf { it.isNotEmpty() && it.length <= 24 } ?: return null
+        val m = bareCountRegex.matchEntire(text) ?: return null
+        val num = m.groupValues.getOrNull(1)?.takeIf { it.isNotBlank() } ?: return null
+        val suf = m.groupValues.getOrNull(2)?.takeIf { it.isNotBlank() }
+        val parsed = parseCount(num, suf) ?: return null
+        val rawFormatted = if (suf != null) "$num${suf.uppercase(Locale.US)}" else num
+        return parsed to rawFormatted
     }
 
     /** Extracts exact likes, comments, shares, and reposts from visible screen lines and view-ID descriptions. */
@@ -196,6 +213,56 @@ object EngagementMetricsRules {
             if (comments == null) comments = matchFirst(text, commentsPatterns)
             if (shares == null) shares = matchFirst(text, sharesPatterns)
             if (reposts == null) reposts = matchFirst(text, repostsPatterns)
+            if (likes != null && comments != null && shares != null && reposts != null) break
+        }
+
+        return EngagementMetrics(
+            likes = likes?.first,
+            likesRaw = likes?.second,
+            comments = comments?.first,
+            commentsRaw = comments?.second,
+            shares = shares?.first,
+            sharesRaw = shares?.second,
+            reposts = reposts?.first,
+            repostsRaw = reposts?.second,
+        )
+    }
+
+    /**
+     * Extracts likes, comments, shares, and reposts using BOTH full text patterns AND view-ID hints.
+     * Crucial for Instagram Reels / YouTube Shorts / TikTok where counters appear as bare numbers
+     * (e.g. "12.5K") under view IDs like `clips_like_count`, `comment_count`, `share_count`, `repost_count`.
+     */
+    fun extractFromLinesAndViewIds(
+        lines: List<String>,
+        viewIds: Map<String, String>,
+    ): EngagementMetrics {
+        val fromLines = extractFromLines(lines + viewIds.values)
+        var likes = fromLines.likes?.let { it to (fromLines.likesRaw ?: it.toString()) }
+        var comments = fromLines.comments?.let { it to (fromLines.commentsRaw ?: it.toString()) }
+        var shares = fromLines.shares?.let { it to (fromLines.sharesRaw ?: it.toString()) }
+        var reposts = fromLines.reposts?.let { it to (fromLines.repostsRaw ?: it.toString()) }
+
+        for ((rawId, rawValue) in viewIds) {
+            val id = rawId.lowercase(Locale.US)
+            val value = rawValue.trim()
+            if (value.isEmpty() || value.length > 120) continue
+            val isNegativeContext = id.contains("timestamp") || id.contains("follower") ||
+                id.contains("following") || id.contains("duration") || id.contains("position")
+            if (isNegativeContext) continue
+
+            if (likes == null && (id.contains("like_count") || id.contains("likes_count") || id.contains("like_button") || id.contains("reaction_count") || id.contains("upvote"))) {
+                likes = extractBareCount(value) ?: matchFirst(value, likesPatterns)
+            }
+            if (comments == null && (id.contains("comment_count") || id.contains("comments_count") || id.contains("comment_button") || id.contains("reply_count"))) {
+                comments = extractBareCount(value) ?: matchFirst(value, commentsPatterns)
+            }
+            if (shares == null && (id.contains("share_count") || id.contains("shares_count") || id.contains("direct_share") || id.contains("send_count") || id.contains("share_button"))) {
+                shares = extractBareCount(value) ?: matchFirst(value, sharesPatterns)
+            }
+            if (reposts == null && (id.contains("repost_count") || id.contains("reposts_count") || id.contains("reshare_count") || id.contains("retweet_count") || id.contains("repost_button"))) {
+                reposts = extractBareCount(value) ?: matchFirst(value, repostsPatterns)
+            }
             if (likes != null && comments != null && shares != null && reposts != null) break
         }
 
@@ -248,11 +315,12 @@ object EngagementMetricsRules {
 
     /**
      * Exact multi-field filter used in Seen search: matches account name, title, caption, URL,
-     * and any exact likes / comments / shares / reposts counts requested in [query].
+     * personal notes, and any exact likes / comments / shares / reposts counts requested in [query].
      */
     fun matchesItemSearch(
         item: ScreenItemRecord,
         query: String,
+        extraText: String = "",
     ): Boolean {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return true
@@ -282,7 +350,8 @@ object EngagementMetricsRules {
             append(item.accountOrChannel.orEmpty()).append(' ')
             append(item.searchWords.orEmpty()).append(' ')
             append(item.urlOrDeepLink.orEmpty()).append(' ')
-            append(item.engagement?.toSearchableText().orEmpty())
+            append(item.engagement?.toSearchableText().orEmpty()).append(' ')
+            append(extraText)
         }.lowercase(Locale.US)
 
         return tokens.all { tok ->

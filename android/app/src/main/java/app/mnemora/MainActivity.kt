@@ -2,8 +2,10 @@ package app.mnemora
 
 import android.app.KeyguardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -13,20 +15,29 @@ import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.DisableSelection
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
@@ -38,6 +49,7 @@ import app.mnemora.capture.RecognitionWorker
 import app.mnemora.capture.UpdateCheckWorker
 import app.mnemora.capture.UsageAndMediaImporter
 import app.mnemora.data.AppSwitchStore
+import app.mnemora.domain.AppPinRules
 import app.mnemora.domain.IntruderAlertRules
 import app.mnemora.ui.CancelableSelectionHost
 import app.mnemora.ui.FingerKnotLogo
@@ -74,7 +86,7 @@ class MainActivity : FragmentActivity() {
             if (cb != null) {
                 cb(false, "Screen lock / PIN test cancelled or failed.")
             } else {
-                lockStatus = "Unlock cancelled — tap Unlock to try again."
+                lockStatus = "Unlock cancelled — try again."
                 maybeCaptureIntruderAlert(reason = "failed_auth")
             }
         }
@@ -101,6 +113,7 @@ class MainActivity : FragmentActivity() {
             val themeMode by store.themeMode.collectAsState()
             val vaultReady by store.vaultReady.collectAsState()
             val biometricEnabled by store.biometricLockEnabledState.collectAsState()
+            val hasAppPin by store.hasAppPin.collectAsState()
             val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
             val resolvedDark = when (themeMode) {
                 "light" -> false
@@ -108,7 +121,7 @@ class MainActivity : FragmentActivity() {
                 else -> systemDark
             }
 
-            androidx.compose.runtime.LaunchedEffect(vaultReady, biometricEnabled) {
+            androidx.compose.runtime.LaunchedEffect(vaultReady, biometricEnabled, hasAppPin) {
                 if (vaultReady && !initialLockResolved) {
                     initialLockResolved = true
                     AppUpdateManager.checkForUpdateAsync(
@@ -119,7 +132,11 @@ class MainActivity : FragmentActivity() {
                     )
                     if (biometricEnabled) {
                         unlocked = false
-                        promptBiometricUnlock()
+                        if (hasAnyAndroidLock()) {
+                            promptBiometricUnlock()
+                        } else if (!hasAppPin) {
+                            lockStatus = noLockEnrolledExplanation()
+                        }
                     } else {
                         unlocked = true
                     }
@@ -160,6 +177,11 @@ class MainActivity : FragmentActivity() {
                             MnemoraApp()
                         }
                         else -> {
+                            val androidLockReady = hasAnyAndroidLock()
+                            val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                            val deviceSecure = keyguard?.isDeviceSecure == true
+                            var pinEntry by remember { mutableStateOf("") }
+
                             Surface(
                                 modifier = Modifier.fillMaxSize(),
                                 color = MaterialTheme.colorScheme.background,
@@ -170,7 +192,7 @@ class MainActivity : FragmentActivity() {
                                             .fillMaxSize()
                                             .safeDrawingPadding()
                                             .padding(32.dp),
-                                        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+                                        verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                     ) {
                                         FingerKnotLogo(size = 56.dp)
@@ -180,26 +202,100 @@ class MainActivity : FragmentActivity() {
                                             color = MaterialTheme.colorScheme.onBackground,
                                         )
                                         Text(
-                                            text = lockStatus ?: "Unlock with your fingerprint, face, or device PIN to open your Day Book.",
+                                            text = lockStatus ?: when {
+                                                androidLockReady && hasAppPin ->
+                                                    "Unlock with your fingerprint, face, device PIN, or your Mnemora PIN."
+                                                androidLockReady ->
+                                                    "Unlock with your fingerprint, face, or device PIN to open your Day Book."
+                                                hasAppPin ->
+                                                    "Enter your Mnemora PIN to open your Day Book."
+                                                else ->
+                                                    noLockEnrolledExplanation()
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
+                                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.8f),
+                                            textAlign = TextAlign.Center,
                                         )
                                         DisableSelection {
                                             Column(
+                                                modifier = Modifier.widthIn(max = 320.dp),
                                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(10.dp),
                                             ) {
-                                                Button(onClick = { promptBiometricUnlock() }) {
-                                                    Text("Unlock with face / fingerprint")
+                                                if (hasAppPin) {
+                                                    OutlinedTextField(
+                                                        value = pinEntry,
+                                                        onValueChange = { raw ->
+                                                            pinEntry = raw.filter { it in '0'..'9' }.take(AppPinRules.MAX_LENGTH)
+                                                        },
+                                                        label = { Text("Mnemora PIN") },
+                                                        singleLine = true,
+                                                        visualTransformation = PasswordVisualTransformation(),
+                                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                    )
+                                                    Button(
+                                                        onClick = {
+                                                            if (store.verifyAppPin(pinEntry)) {
+                                                                consecutiveAuthFailures = 0
+                                                                pinEntry = ""
+                                                                lockStatus = null
+                                                                unlocked = true
+                                                            } else {
+                                                                consecutiveAuthFailures += 1
+                                                                pinEntry = ""
+                                                                lockStatus = "Wrong Mnemora PIN — try again."
+                                                                maybeCaptureIntruderAlert(reason = "failed_auth")
+                                                            }
+                                                        },
+                                                        enabled = pinEntry.length >= AppPinRules.MIN_LENGTH,
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                    ) {
+                                                        Text("Unlock with Mnemora PIN")
+                                                    }
                                                 }
-                                                androidx.compose.material3.OutlinedButton(
-                                                    onClick = {
-                                                        if (!launchDeviceCredentialFallback("Unlock Mnemora", "Confirm your device PIN, pattern, or password", null)) {
-                                                            lockStatus = getBiometricReadinessLabel()
-                                                        }
-                                                    },
-                                                ) {
-                                                    Text("Use device PIN / pattern")
+                                                if (androidLockReady) {
+                                                    Button(
+                                                        onClick = { promptBiometricUnlock() },
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                    ) {
+                                                        Text("Unlock with face / fingerprint")
+                                                    }
+                                                }
+                                                if (deviceSecure) {
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            if (!launchDeviceCredentialFallback("Unlock Mnemora", "Confirm your device PIN, pattern, or password", null)) {
+                                                                lockStatus = getBiometricReadinessLabel()
+                                                            }
+                                                        },
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                    ) {
+                                                        Text("Use device PIN / pattern")
+                                                    }
+                                                }
+                                                if (!androidLockReady && !hasAppPin) {
+                                                    Button(
+                                                        onClick = { openAndroidSecuritySettings() },
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                    ) {
+                                                        Text("Open Android Security Settings")
+                                                    }
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            store.setBiometricLockEnabled(false)
+                                                            consecutiveAuthFailures = 0
+                                                            lockStatus = null
+                                                            unlocked = true
+                                                        },
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                    ) {
+                                                        Text("Turn off lock & open Mnemora")
+                                                    }
+                                                } else if (!androidLockReady) {
+                                                    TextButton(onClick = { openAndroidSecuritySettings() }) {
+                                                        Text("Open Android Security Settings")
+                                                    }
                                                 }
                                             }
                                         }
@@ -235,15 +331,38 @@ class MainActivity : FragmentActivity() {
                 autoInstallWhenReady = store.isAutoDownloadUpdatesEnabled(),
             )
         }
-        if (initialLockResolved && !unlocked && !promptActive && store.isBiometricLockEnabled()) {
+        if (initialLockResolved && !unlocked && !promptActive && store.isBiometricLockEnabled() && hasAnyAndroidLock()) {
             promptBiometricUnlock()
         }
     }
 
+    fun hasAnyAndroidLock(): Boolean {
+        val (_, status) = resolveBestAuthenticators()
+        if (status == BiometricManager.BIOMETRIC_SUCCESS) return true
+        val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        return keyguard?.isDeviceSecure == true
+    }
+
+    fun openAndroidSecuritySettings() {
+        val candidates = listOf(
+            Intent(Settings.ACTION_SECURITY_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS),
+        )
+        for (intent in candidates) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (runCatching { startActivity(intent) }.isSuccess) return
+        }
+    }
+
+    private fun noLockEnrolledExplanation(): String =
+        "Android reports no Class 2/3 fingerprint, face, or screen lock available to apps. " +
+            "2D front-camera face unlock on many phones isn't exposed to Mnemora by Android. " +
+            "Set a screen lock (PIN/fingerprint) in Android Settings, or turn off lock below and add a Mnemora PIN in Settings."
+
     private fun resolveBestAuthenticators(): Pair<Int, Int> {
         val manager = BiometricManager.from(this)
-        // Check BIOMETRIC_WEAK first so Class 2 Face Unlock (common on Vivo/Xiaomi/OnePlus/Samsung)
-        // is actually offered instead of being bypassed when only fingerprint is Class 3.
+        // Check BIOMETRIC_WEAK first so Class 2 Face Unlock (when exposed by the OEM)
+        // is offered instead of being skipped when only fingerprint is Class 3.
         val candidates = listOf(
             BiometricManager.Authenticators.BIOMETRIC_WEAK or
                 BiometricManager.Authenticators.DEVICE_CREDENTIAL,
@@ -270,6 +389,7 @@ class MainActivity : FragmentActivity() {
             .setTitle(title)
             .setSubtitle(subtitle)
             .setAllowedAuthenticators(mask)
+            .setConfirmationRequired(false)
         if ((mask and BiometricManager.Authenticators.DEVICE_CREDENTIAL) == 0) {
             builder.setNegativeButtonText("Cancel")
         }
@@ -307,17 +427,20 @@ class MainActivity : FragmentActivity() {
             }
         }
         return when (status) {
-            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> "No fingerprint, face, or screen lock enrolled in Android Settings."
-            BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE -> "No biometric sensor found (set a device PIN/pattern lock in Settings)."
-            BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE -> "Biometric sensor temporarily unavailable."
-            BiometricManager.BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED -> "Security update required for biometric unlock."
+            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED ->
+                "No Class 2/3 fingerprint, face, or screen lock exposed to apps. Set a screen lock or use a Mnemora PIN."
+            BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE ->
+                "No biometric sensor exposed to apps (set a device PIN/pattern or Mnemora PIN)."
+            BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE ->
+                "Biometric sensor temporarily unavailable."
+            BiometricManager.BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED ->
+                "Security update required for biometric unlock."
             else -> "Biometric status unavailable (code $status)."
         }
     }
 
     fun runBiometricTest(onResult: (ok: Boolean, message: String) -> Unit) {
         if (promptActive) {
-            // Clear stale flag if the previous system prompt died without invoking callbacks.
             promptActive = false
         }
         val (mask, status) = resolveBestAuthenticators()
@@ -341,17 +464,10 @@ class MainActivity : FragmentActivity() {
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                     promptActive = false
-                    // Fix: this is a deliberate self-test the user asked to run, not a real
-                    // unlock attempt by someone else, so it must never feed the intruder-alert
-                    // counter or take a photo of the person testing their own lock.
                     onResult(false, "Biometric test ended: $errString")
                 }
 
                 override fun onAuthenticationFailed() {
-                    // Fix: this previously gave no feedback at all on a single misread scan
-                    // (very common) - the Settings screen looked like the button had done
-                    // nothing. Now it reports the attempt immediately; the system dialog stays
-                    // open underneath for another try. Not counted as an intruder-alert failure.
                     onResult(false, "Not recognised — try again, or dismiss the prompt to stop testing.")
                 }
             },
@@ -373,19 +489,19 @@ class MainActivity : FragmentActivity() {
 
     private fun maybeCaptureIntruderAlert(reason: String) {
         val store = AppSwitchStore.get(this)
+        if (!hasAnyAndroidLock() && !store.hasAppPinConfigured()) return
         val nowMs = System.currentTimeMillis()
-        // Capture immediately on every failed unlock attempt when intruder selfie is explicitly enabled.
         val shouldCapture = IntruderAlertRules.shouldCaptureAlert(
             featureEnabled = store.isIntruderSelfieEnabled(),
             hasCameraPermission = IntruderCameraCapture.hasCameraPermission(this),
-            consecutiveFailures = consecutiveAuthFailures.coerceAtLeast(1),
+            consecutiveFailures = consecutiveAuthFailures,
             lastCaptureMs = lastIntruderCaptureMs,
             nowMs = nowMs,
-            threshold = 1,
+            threshold = 2,
         )
         if (!shouldCapture) return
         lastIntruderCaptureMs = nowMs
-        val attempts = consecutiveAuthFailures.coerceAtLeast(1)
+        val attempts = consecutiveAuthFailures.coerceAtLeast(2)
         IntruderCameraCapture.captureEncryptedSelfieAsync(this) { encryptedPath, error ->
             store.recordIntruderAlert(
                 reason = reason,
@@ -403,6 +519,7 @@ class MainActivity : FragmentActivity() {
 
     private fun promptBiometricUnlock() {
         if (promptActive) return
+        val store = AppSwitchStore.get(this)
         val (mask, status) = resolveBestAuthenticators()
         when (status) {
             BiometricManager.BIOMETRIC_SUCCESS -> {
@@ -447,18 +564,21 @@ class MainActivity : FragmentActivity() {
                     promptActive = false
                     unlocked = false
                     if (!launchDeviceCredentialFallback("Unlock Mnemora", "Confirm your device PIN, pattern, or password", null)) {
-                        lockStatus = "Locked — could not open prompt: ${err.message ?: "unsupported sensor"}. Tap Use device PIN."
+                        lockStatus = "Locked — could not open prompt: ${err.message ?: "unsupported sensor"}."
                     }
                 }
             }
             else -> {
-                // Keep locked if biometric/device lock is turned on; never silently open without verification.
                 val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
                 if (keyguard?.isDeviceSecure == true && launchDeviceCredentialFallback("Unlock Mnemora", "Confirm your device PIN, pattern, or password", null)) {
                     return
                 }
                 unlocked = false
-                lockStatus = getBiometricReadinessLabel() + " Set a screen lock in Android Settings or turn off lock in Mnemora Settings."
+                lockStatus = if (store.hasAppPinConfigured()) {
+                    "Enter your Mnemora PIN to unlock."
+                } else {
+                    noLockEnrolledExplanation()
+                }
             }
         }
     }

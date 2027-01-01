@@ -68,6 +68,23 @@ object IntentLaunchers {
         cb?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
     }.getOrNull()
 
+    fun shareText(context: Context, subject: String, text: String) {
+        if (text.isBlank()) return
+        runCatching {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                if (subject.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, subject)
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            val chooser = Intent.createChooser(send, "Share memory").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
+        }.onFailure {
+            Toast.makeText(context, "Could not open share sheet.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     /** Launches the exact app you were using, returning true if opened. */
     fun openApp(context: Context, packageName: String?, appLabel: String? = null): Boolean {
         val pkg = resolvePackage(appLabel, packageName) ?: return false

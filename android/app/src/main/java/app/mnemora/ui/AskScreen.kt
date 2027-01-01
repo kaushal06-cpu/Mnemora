@@ -76,6 +76,7 @@ fun AskScreen(
     var voiceNote by remember { mutableStateOf<String?>(null) }
     var isAnalyzing by remember { mutableStateOf(false) }
     val autoFindRunning by AutoFindController.isRunning.collectAsState()
+    val autoFindStatus by AutoFindController.statusMessage.collectAsState()
 
     val speechLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
@@ -125,8 +126,14 @@ fun AskScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "ask-header") {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(text = "Ask", style = MaterialTheme.typography.headlineMedium)
+                if (autoFindRunning) {
+                    AutoFindStatusBanner(
+                        statusMessage = autoFindStatus,
+                        onStop = { AutoFindController.cancel(context, "Auto-find stopped.") },
+                    )
+                }
                 Text(
                     text = "Ask in plain words about apps, reels, posts, chats, notifications, or times. Everything stays on your phone.",
                     style = MaterialTheme.typography.bodySmall,

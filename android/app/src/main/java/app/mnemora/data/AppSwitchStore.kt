@@ -65,11 +65,8 @@ class AppSwitchStore private constructor(private val appContext: Context) {
     private val _firstRunExclusionsDone = MutableStateFlow(false)
     val firstRunExclusionsDone: StateFlow<Boolean> = _firstRunExclusionsDone.asStateFlow()
 
-    // Theme mode: "system" (default, follows the phone's own setting), "light", or "dark".
-    // Added because LoomTheme always matched the phone's system setting with no in-app override,
-    // so on a phone that is always in system dark mode, the light theme that already existed in
-    // code was never reachable.
-    private val _themeMode = MutableStateFlow("system")
+    // Theme mode: "light" (default), "system" (follows phone setting), or "dark".
+    private val _themeMode = MutableStateFlow("light")
     val themeMode: StateFlow<String> = _themeMode.asStateFlow()
 
     // Whether the first-use walkthrough (what Mnemora records / never records / what each tab
@@ -108,6 +105,15 @@ class AppSwitchStore private constructor(private val appContext: Context) {
     private val _intruderAlerts = MutableStateFlow<List<app.mnemora.domain.IntruderAlertRecord>>(emptyList())
     val intruderAlerts: StateFlow<List<app.mnemora.domain.IntruderAlertRecord>> = _intruderAlerts.asStateFlow()
 
+    private val _starredItemIds = MutableStateFlow<Set<String>>(emptySet())
+    val starredItemIds: StateFlow<Set<String>> = _starredItemIds.asStateFlow()
+
+    private val _itemNotes = MutableStateFlow<Map<String, String>>(emptyMap())
+    val itemNotes: StateFlow<Map<String, String>> = _itemNotes.asStateFlow()
+
+    private val _hasAppPin = MutableStateFlow(false)
+    val hasAppPin: StateFlow<Boolean> = _hasAppPin.asStateFlow()
+
     private val _health = MutableStateFlow(CaptureHealthState())
     val health: StateFlow<CaptureHealthState> = _health.asStateFlow()
 
@@ -137,6 +143,10 @@ class AppSwitchStore private constructor(private val appContext: Context) {
     private var autoDeleteDays: Int = 90
     @Volatile
     private var biometricLockEnabled: Boolean = false
+    @Volatile
+    private var appPinSalt: String? = null
+    @Volatile
+    private var appPinHash: String? = null
     @Volatile
     private var firstRunExclusionsCompleted: Boolean = false
     @Volatile
@@ -855,7 +865,7 @@ class AppSwitchStore private constructor(private val appContext: Context) {
     }
 
     fun setThemeMode(mode: String) {
-        val safe = if (mode in setOf("system", "light", "dark")) mode else "system"
+        val safe = if (mode in setOf("system", "light", "dark")) mode else "light"
         _themeMode.value = safe
         dbExecutor.execute {
             synchronized(lock) {
@@ -872,6 +882,123 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         dbExecutor.execute {
             synchronized(lock) {
                 runCatching { dao?.setMeta(CaptureMetaEntity(META_BIOMETRIC_LOCK, if (enabled) "1" else "0")) }
+            }
+        }
+    }
+
+    fun hasAppPinConfigured(): Boolean = !appPinSalt.isNullOrBlank() && !appPinHash.isNullOrBlank()
+
+    fun setAppPin(pin: String): Boolean {
+        val trimmed = pin.trim()
+        if (!app.mnemora.domain.AppPinRules.isValidPin(trimmed)) return false
+        val cred = app.mnemora.domain.AppPinRules.createCredential(trimmed)
+        appPinSalt = cred.saltBase64
+        appPinHash = cred.hashBase64
+        _hasAppPin.value = true
+        dbExecutor.execute {
+            synchronized(lock) {
+                runCatching {
+                    dao?.setMeta(CaptureMetaEntity(META_APP_PIN_SALT, cred.saltBase64))
+                    dao?.setMeta(CaptureMetaEntity(META_APP_PIN_HASH, cred.hashBase64))
+                }
+            }
+        }
+        return true
+    }
+
+    fun clearAppPin() {
+        appPinSalt = null
+        appPinHash = null
+        _hasAppPin.value = false
+        dbExecutor.execute {
+            synchronized(lock) {
+                runCatching {
+                    dao?.setMeta(CaptureMetaEntity(META_APP_PIN_SALT, ""))
+                    dao?.setMeta(CaptureMetaEntity(META_APP_PIN_HASH, ""))
+                }
+            }
+        }
+    }
+
+    fun verifyAppPin(pin: String): Boolean =
+        app.mnemora.domain.AppPinRules.verifyPin(pin.trim(), appPinSalt, appPinHash)
+
+    fun toggleStarItem(itemId: String) {
+        if (itemId.isBlank()) return
+        val next = _starredItemIds.value.toMutableSet()
+        if (!next.add(itemId)) next.remove(itemId)
+        val snapshot = next.toSet()
+        _starredItemIds.value = snapshot
+        dbExecutor.execute {
+            synchronized(lock) {
+                val arr = JSONArray()
+                snapshot.forEach { arr.put(it) }
+                runCatching { dao?.setMeta(CaptureMetaEntity(META_STARRED_ITEM_IDS, arr.toString())) }
+            }
+        }
+    }
+
+    fun setItemNote(itemId: String, note: String) {
+        if (itemId.isBlank()) return
+        val trimmed = note.trim().take(500)
+        val next = _itemNotes.value.toMutableMap()
+        if (trimmed.isEmpty()) {
+            next.remove(itemId)
+        } else {
+            next[itemId] = trimmed
+            while (next.size > MAX_ITEM_NOTES) {
+                val first = next.keys.firstOrNull() ?: break
+                next.remove(first)
+            }
+        }
+        val snapshot = next.toMap()
+        _itemNotes.value = snapshot
+        dbExecutor.execute {
+            synchronized(lock) {
+                val obj = JSONObject()
+                for ((k, v) in snapshot) obj.put(k, v)
+                runCatching { dao?.setMeta(CaptureMetaEntity(META_ITEM_NOTES, obj.toString())) }
+            }
+        }
+    }
+
+    fun deleteScreenItem(itemId: String) {
+        if (itemId.isBlank()) return
+        dbExecutor.execute {
+            synchronized(lock) {
+                val activeDao = dao ?: return@execute
+                val removed = _screenItems.value.firstOrNull { it.id == itemId }
+                runCatching { activeDao.deleteEventById(itemId) }
+                val remainingItems = _screenItems.value.filterNot { it.id == itemId }
+                _screenItems.value = remainingItems
+
+                val removedPath = removed?.encryptedSnapshotPath
+                if (!removedPath.isNullOrBlank()) {
+                    val stillReferenced = remainingItems.any { it.encryptedSnapshotPath == removedPath }
+                    if (!stillReferenced) {
+                        runCatching { File(removedPath).delete() }
+                    }
+                }
+
+                if (engagementByItemId.remove(itemId) != null) {
+                    persistEngagementLocked(activeDao)
+                }
+
+                val nextStars = _starredItemIds.value - itemId
+                if (nextStars.size != _starredItemIds.value.size) {
+                    _starredItemIds.value = nextStars
+                    val arr = JSONArray()
+                    nextStars.forEach { arr.put(it) }
+                    runCatching { activeDao.setMeta(CaptureMetaEntity(META_STARRED_ITEM_IDS, arr.toString())) }
+                }
+
+                if (_itemNotes.value.containsKey(itemId)) {
+                    val nextNotes = _itemNotes.value - itemId
+                    _itemNotes.value = nextNotes
+                    val obj = JSONObject()
+                    for ((k, v) in nextNotes) obj.put(k, v)
+                    runCatching { activeDao.setMeta(CaptureMetaEntity(META_ITEM_NOTES, obj.toString())) }
+                }
             }
         }
     }
@@ -1112,7 +1239,40 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                 autoDeleteDays = activeDao.getMeta(META_AUTO_DELETE_DAYS)?.toIntOrNull()?.coerceIn(7, 3_650) ?: 90
                 biometricLockEnabled = activeDao.getMeta(META_BIOMETRIC_LOCK) == "1"
                 _biometricLockEnabled.value = biometricLockEnabled
-                _themeMode.value = activeDao.getMeta(META_THEME_MODE)?.takeIf { it in setOf("system", "light", "dark") } ?: "system"
+                appPinSalt = activeDao.getMeta(META_APP_PIN_SALT)?.takeIf { it.isNotBlank() }
+                appPinHash = activeDao.getMeta(META_APP_PIN_HASH)?.takeIf { it.isNotBlank() }
+                _hasAppPin.value = hasAppPinConfigured()
+                _themeMode.value = activeDao.getMeta(META_THEME_MODE)?.takeIf { it in setOf("system", "light", "dark") } ?: "light"
+                val rawStars = activeDao.getMeta(META_STARRED_ITEM_IDS)?.takeIf { it.isNotBlank() }
+                _starredItemIds.value = if (rawStars != null) {
+                    runCatching {
+                        val arr = JSONArray(rawStars)
+                        buildSet {
+                            for (i in 0 until arr.length()) {
+                                val id = arr.optString(i)
+                                if (id.isNotBlank()) add(id)
+                            }
+                        }
+                    }.getOrDefault(emptySet())
+                } else {
+                    emptySet()
+                }
+                val rawNotes = activeDao.getMeta(META_ITEM_NOTES)?.takeIf { it.isNotBlank() }
+                _itemNotes.value = if (rawNotes != null) {
+                    runCatching {
+                        val obj = JSONObject(rawNotes)
+                        val loaded = mutableMapOf<String, String>()
+                        val keys = obj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            val v = obj.optString(k).trim()
+                            if (k.isNotBlank() && v.isNotBlank()) loaded[k] = v
+                        }
+                        loaded.toMap()
+                    }.getOrDefault(emptyMap())
+                } else {
+                    emptyMap()
+                }
                 _onboardingSeen.value = activeDao.getMeta(META_ONBOARDING_SEEN) == "1"
                 firstRunExclusionsCompleted = activeDao.getMeta(META_FIRST_RUN_DONE) == "1"
                 _firstRunExclusionsDone.value = firstRunExclusionsCompleted
@@ -1579,6 +1739,11 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         private const val META_INTRUDER_SELFIE_ENABLED = "intruder_selfie_enabled"
         private const val META_INTRUDER_ALERTS = "intruder_alerts_log"
         private const val META_ITEM_ENGAGEMENT = "item_engagement_map"
+        private const val META_STARRED_ITEM_IDS = "starred_item_ids"
+        private const val META_ITEM_NOTES = "item_notes_map"
+        private const val META_APP_PIN_SALT = "app_pin_salt"
+        private const val META_APP_PIN_HASH = "app_pin_hash"
+        private const val MAX_ITEM_NOTES = 500
         private const val MAX_ENGAGEMENT_ENTRIES = 500
         private const val MAX_CAPTURE_MISSES = 200
         private const val MAX_NOTIFICATIONS = 500

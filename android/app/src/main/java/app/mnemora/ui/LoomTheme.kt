@@ -59,7 +59,7 @@ private val LoomDarkColors = darkColorScheme(
  */
 @Composable
 fun LoomTheme(
-    mode: String = "system",
+    mode: String = "light",
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit,
 ) {
