@@ -169,6 +169,8 @@ class MnemoraDomainTest {
         assertNull(BrowserAndLinkRules.appLabelForUrl("https://instagram.com.evil.example/reel/xyz"))
         assertNull(BrowserAndLinkRules.extractShareableSocialUrl("https://instagram.com.evil.example/reel/xyz"))
         assertFalse(BrowserAndLinkRules.isSafeWebUrl("javascript:alert(1)"))
+        assertEquals("exact", BrowserAndLinkRules.linkBadgeLabel("https://www.instagram.com/p/abc/", "browser"))
+        assertEquals("not available", BrowserAndLinkRules.linkBadgeLabel("https://example.com/", "unknown_origin"))
 
         assertEquals("alice_dev", BrowserAndLinkRules.strictHandleOrNull("@alice_dev"))
         assertNull(BrowserAndLinkRules.strictHandleOrNull("Alice Dev"))
