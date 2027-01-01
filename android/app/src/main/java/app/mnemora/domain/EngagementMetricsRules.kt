@@ -19,7 +19,9 @@ data class EngagementMetrics(
     val repostsRaw: String? = null,
 ) {
     fun isEmpty(): Boolean =
-        likes == null && comments == null && shares == null && reposts == null
+        likes == null && comments == null && shares == null && reposts == null &&
+            likesRaw.isNullOrBlank() && commentsRaw.isNullOrBlank() &&
+            sharesRaw.isNullOrBlank() && repostsRaw.isNullOrBlank()
 
     fun formatSummary(): String = listOfNotNull(
         formatOne(likes, likesRaw, "like", "likes"),
@@ -28,24 +30,28 @@ data class EngagementMetrics(
         formatOne(reposts, repostsRaw, "repost", "reposts"),
     ).joinToString(" · ")
 
+    /**
+     * Keeps compact labels (for example "12.5K") searchable as displayed. They are rounded
+     * platform labels, so do not also index their calculated expansion as an exact number.
+     */
     fun toSearchableText(): String = buildString {
-        if (likes != null) {
-            append(likes).append(" likes ").append(formatComma(likes)).append(" likes ")
-            likesRaw?.let { append(it.lowercase()).append(" likes ") }
-        }
-        if (comments != null) {
-            append(comments).append(" comments ").append(formatComma(comments)).append(" comments ")
-            commentsRaw?.let { append(it.lowercase()).append(" comments ") }
-        }
-        if (shares != null) {
-            append(shares).append(" shares ").append(formatComma(shares)).append(" shares ")
-            sharesRaw?.let { append(it.lowercase()).append(" shares ") }
-        }
-        if (reposts != null) {
-            append(reposts).append(" reposts ").append(formatComma(reposts)).append(" reposts ")
-            repostsRaw?.let { append(it.lowercase()).append(" reposts ") }
-        }
+        appendSearchCount(likes, likesRaw, "likes")
+        appendSearchCount(comments, commentsRaw, "comments")
+        appendSearchCount(shares, sharesRaw, "shares")
+        appendSearchCount(reposts, repostsRaw, "reposts")
     }.trim()
+
+    private fun StringBuilder.appendSearchCount(count: Long?, raw: String?, unit: String) {
+        val displayed = raw?.trim()?.takeIf { it.isNotBlank() }
+        if (displayed != null) {
+            append(displayed.lowercase()).append(' ').append(unit).append(' ')
+            if (!isCompactCountLabel(displayed)) {
+                count?.let { append(it).append(' ').append(unit).append(' ') }
+            }
+        } else if (count != null) {
+            append(count).append(' ').append(formatComma(count)).append(' ').append(unit).append(' ')
+        }
+    }
 
     fun mergeWith(other: EngagementMetrics?): EngagementMetrics {
         if (other == null || other.isEmpty()) return this
@@ -82,6 +88,10 @@ data class EngagementSearchFilter(
     val shares: Long? = null,
     val reposts: Long? = null,
     val rawTokens: List<String> = emptyList(),
+    val likesRaw: String? = null,
+    val commentsRaw: String? = null,
+    val sharesRaw: String? = null,
+    val repostsRaw: String? = null,
 ) {
     fun isEmpty(): Boolean =
         likes == null && comments == null && shares == null && reposts == null && rawTokens.isEmpty()
@@ -89,15 +99,21 @@ data class EngagementSearchFilter(
     fun matches(metrics: EngagementMetrics?): Boolean {
         if (isEmpty()) return true
         if (metrics == null || metrics.isEmpty()) return false
-        if (likes != null && !countMatches(metrics.likes, likes)) return false
-        if (comments != null && !countMatches(metrics.comments, comments)) return false
-        if (shares != null && !countMatches(metrics.shares, shares)) return false
-        if (reposts != null && !countMatches(metrics.reposts, reposts)) return false
+        if (likes != null && !countMatches(metrics.likes, metrics.likesRaw, likes, likesRaw)) return false
+        if (comments != null && !countMatches(metrics.comments, metrics.commentsRaw, comments, commentsRaw)) return false
+        if (shares != null && !countMatches(metrics.shares, metrics.sharesRaw, shares, sharesRaw)) return false
+        if (reposts != null && !countMatches(metrics.reposts, metrics.repostsRaw, reposts, repostsRaw)) return false
         return true
     }
 
-    private fun countMatches(actual: Long?, target: Long): Boolean {
+    private fun countMatches(actual: Long?, actualRaw: String?, target: Long, targetRaw: String?): Boolean {
         if (actual == null) return false
+        if (isCompactCountLabel(targetRaw)) {
+            // Compact values are rounded. Match the same visible label only; don't claim a precise total.
+            return normalizeCountLabel(actualRaw) == normalizeCountLabel(targetRaw)
+        }
+        // An exact integer query cannot be verified from a rounded K/M/B value.
+        if (isCompactCountLabel(actualRaw)) return false
         return actual == target
     }
 }
@@ -143,7 +159,7 @@ object EngagementMetricsRules {
         return noiseLineRegex.matches(trimmed)
     }
 
-    /** Parses a human-formatted count string like "1,234", "12.5K", or "2M" into an exact Long. */
+    /** Converts a display count to a comparable number; suffixed values remain rounded labels, not exact totals. */
     fun parseCount(numberPart: String, suffixPart: String?): Long? {
         val normalized = numberPart.replace(",", "").trim()
         val base = normalized.toDoubleOrNull() ?: return null
@@ -199,6 +215,10 @@ object EngagementMetricsRules {
             comments = comments,
             shares = shares,
             reposts = reposts,
+            likesRaw = matchFirst(text, likesPatterns)?.second,
+            commentsRaw = matchFirst(text, commentsPatterns)?.second,
+            sharesRaw = matchFirst(text, sharesPatterns)?.second,
+            repostsRaw = matchFirst(text, repostsPatterns)?.second,
         )
     }
 
@@ -254,6 +274,12 @@ object EngagementMetricsRules {
             haystack.contains(tok) || (tok.startsWith("@") && haystack.contains(tok.removePrefix("@")))
         }
     }
+
+    private fun isCompactCountLabel(raw: String?): Boolean =
+        !raw.isNullOrBlank() && Regex("""\d(?:[.,]\d+)?\s*[kmb]""", RegexOption.IGNORE_CASE).containsMatchIn(raw)
+
+    private fun normalizeCountLabel(raw: String?): String? =
+        raw?.trim()?.replace(",", ".")?.replace(Regex("""\s+"""), "")?.uppercase(Locale.US)
 
     private fun matchFirst(text: String, patterns: List<Regex>): Pair<Long, String>? {
         for (regex in patterns) {
