@@ -51,6 +51,11 @@ object QuestionParser {
         "pinterest" to "Pinterest",
         "youtube" to "YouTube",
         "whatsapp" to "WhatsApp",
+        "facebook" to "Facebook",
+        "linkedin" to "LinkedIn",
+        "threads" to "Threads",
+        "tiktok" to "TikTok",
+        "spotify" to "Spotify",
     )
 
     private val colourTerms = setOf(
@@ -67,6 +72,8 @@ object QuestionParser {
         "photo", "photos", "picture", "pictures", "video", "videos", "reel", "reels",
         "short", "shorts", "pin", "pins", "screenshot", "screenshots", "page", "pages",
         "now", "is", "are", "using", "latest", "recent", "currently", "current", "just",
+        "like", "likes", "comment", "comments", "share", "shares", "repost", "reposts",
+        "retweet", "retweets", "reshare", "reshares", "reaction", "reactions", "post", "posts",
     )
 
     fun parse(

@@ -142,13 +142,7 @@ fun SeenScreen(
             }
             if (!matchesFilter) return@filter false
             if (q.isEmpty()) return@filter true
-            item.appLabel.lowercase().contains(q) ||
-                item.title.orEmpty().lowercase().contains(q) ||
-                item.caption.orEmpty().lowercase().contains(q) ||
-                item.accountOrChannel.orEmpty().lowercase().contains(q) ||
-                item.urlOrDeepLink.orEmpty().lowercase().contains(q) ||
-                item.fileName.orEmpty().lowercase().contains(q) ||
-                item.folder.orEmpty().lowercase().contains(q)
+            app.mnemora.domain.EngagementMetricsRules.matchesItemSearch(item, itemQuery)
         }
     }
 
@@ -231,7 +225,7 @@ fun SeenScreen(
                     OutlinedTextField(
                         value = itemQuery,
                         onValueChange = { itemQuery = it },
-                        label = { Text("Search items (app, title, account, link)") },
+                        label = { Text("Search account, caption, likes, comments, shares, reposts") },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         trailingIcon = if (itemQuery.isNotEmpty()) {
@@ -688,6 +682,18 @@ fun ScreenItemCard(
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.76f),
             )
         }
+        val engagementSummary = remember(item.engagement) {
+            item.engagement?.formatSummary().orEmpty()
+        }
+        if (engagementSummary.isNotBlank()) {
+            Text(
+                text = engagementSummary,
+                style = MaterialTheme.typography.labelSmall,
+                color = Woad,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         Text(
             text = formattedTime,
             style = MaterialTheme.typography.labelSmall,
@@ -856,6 +862,7 @@ fun ScreenItemDetailDialog(
                     ItemDetailField("Account / channel / chat", activeItem.accountOrChannel.orEmpty())
                     ItemDetailField("Caption / snippet", activeItem.caption.orEmpty())
                     ItemDetailField("Search words", activeItem.searchWords.orEmpty())
+                    ItemDetailField("Likes / comments / shares / reposts", activeItem.engagement?.formatSummary().orEmpty())
                     ItemDetailField("Folder", activeItem.folder.orEmpty())
                     ItemDetailField("File name", activeItem.fileName.orEmpty())
                     ItemDetailField("Link", activeItem.urlOrDeepLink.orEmpty())

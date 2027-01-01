@@ -137,6 +137,7 @@ class AppSwitchStore private constructor(private val appContext: Context) {
     @Volatile
     private var lastHealthCostEmitMs: Long = 0L
 
+    private val engagementByItemId = mutableMapOf<String, app.mnemora.domain.EngagementMetrics>()
     private var dao: MemoryVaultDao? = null
 
     init {
@@ -511,15 +512,62 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         dbExecutor.execute {
             synchronized(lock) {
                 val activeDao = dao ?: return@execute
-                runCatching { activeDao.upsertEvent(item.toEntity()) }
+                val mergedEngagement = item.engagement?.let { incoming ->
+                    val merged = engagementByItemId[item.id]?.mergeWith(incoming) ?: incoming
+                    if (!merged.isEmpty()) {
+                        engagementByItemId[item.id] = merged
+                        persistEngagementLocked(activeDao)
+                    }
+                    merged
+                } ?: engagementByItemId[item.id]
+                val enrichedItem = if (mergedEngagement != item.engagement) {
+                    item.copy(engagement = mergedEngagement)
+                } else {
+                    item
+                }
+                runCatching { activeDao.upsertEvent(enrichedItem.toEntity()) }
                     .onFailure { lastError = "Failed to save screen item: ${it.message}" }
-                val updated = (_screenItems.value.filterNot { it.id == item.id } + item)
+                val updated = (_screenItems.value.filterNot { it.id == enrichedItem.id } + enrichedItem)
                     .sortedByDescending { it.startTimeMs }
                     .take(1_000)
                 _screenItems.value = updated
                 emitHealthLocked()
             }
         }
+    }
+
+    private fun persistEngagementLocked(activeDao: MemoryVaultDao) {
+        // Keep only the newest MAX_ENGAGEMENT_ENTRIES items matching current history.
+        if (engagementByItemId.size > MAX_ENGAGEMENT_ENTRIES) {
+            val activeIds = _screenItems.value.map { it.id }.toSet()
+            val iter = engagementByItemId.keys.iterator()
+            while (engagementByItemId.size > MAX_ENGAGEMENT_ENTRIES && iter.hasNext()) {
+                val k = iter.next()
+                if (k !in activeIds) iter.remove()
+            }
+            while (engagementByItemId.size > MAX_ENGAGEMENT_ENTRIES) {
+                val firstKey = engagementByItemId.keys.firstOrNull() ?: break
+                engagementByItemId.remove(firstKey)
+            }
+        }
+        val root = JSONObject()
+        for ((id, m) in engagementByItemId) {
+            if (m.isEmpty()) continue
+            root.put(
+                id,
+                JSONObject().apply {
+                    m.likes?.let { put("l", it) }
+                    m.likesRaw?.let { put("lr", it) }
+                    m.comments?.let { put("c", it) }
+                    m.commentsRaw?.let { put("cr", it) }
+                    m.shares?.let { put("s", it) }
+                    m.sharesRaw?.let { put("sr", it) }
+                    m.reposts?.let { put("r", it) }
+                    m.repostsRaw?.let { put("rr", it) }
+                },
+            )
+        }
+        runCatching { activeDao.setMeta(CaptureMetaEntity(META_ITEM_ENGAGEMENT, root.toString())) }
     }
 
     fun upsertScreenItems(items: List<ScreenItemRecord>) {
@@ -1056,8 +1104,36 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                 val switchEntities = activeDao.getAllAppSwitches()
                 _switches.value = AppSwitchSequence.normalizeAndNumber(switchEntities.map { it.toSwitchDomain() })
 
+                val rawEngagement = activeDao.getMeta(META_ITEM_ENGAGEMENT)?.takeIf { it.isNotBlank() }
+                engagementByItemId.clear()
+                if (rawEngagement != null) {
+                    runCatching {
+                        val obj = JSONObject(rawEngagement)
+                        val keys = obj.keys()
+                        while (keys.hasNext()) {
+                            val id = keys.next()
+                            val o = obj.optJSONObject(id) ?: continue
+                            val metrics = app.mnemora.domain.EngagementMetrics(
+                                likes = if (o.has("l")) o.optLong("l") else null,
+                                likesRaw = o.optString("lr").takeIf { it.isNotBlank() },
+                                comments = if (o.has("c")) o.optLong("c") else null,
+                                commentsRaw = o.optString("cr").takeIf { it.isNotBlank() },
+                                shares = if (o.has("s")) o.optLong("s") else null,
+                                sharesRaw = o.optString("sr").takeIf { it.isNotBlank() },
+                                reposts = if (o.has("r")) o.optLong("r") else null,
+                                repostsRaw = o.optString("rr").takeIf { it.isNotBlank() },
+                            )
+                            if (!metrics.isEmpty()) {
+                                engagementByItemId[id] = metrics
+                            }
+                        }
+                    }
+                }
+
                 val itemEntities = activeDao.getRecentScreenItems()
-                _screenItems.value = itemEntities.map { it.toScreenItemDomain() }
+                _screenItems.value = itemEntities.map { ent ->
+                    ent.toScreenItemDomain().copy(engagement = engagementByItemId[ent.id])
+                }
 
                 val loadedAnalyses = mutableMapOf<String, app.mnemora.domain.ImageAnalysisResult>()
                 for (item in _screenItems.value) {
@@ -1433,6 +1509,8 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         private const val META_LAST_NOTIFIED_UPDATE_BUILD = "last_notified_update_build"
         private const val META_INTRUDER_SELFIE_ENABLED = "intruder_selfie_enabled"
         private const val META_INTRUDER_ALERTS = "intruder_alerts_log"
+        private const val META_ITEM_ENGAGEMENT = "item_engagement_map"
+        private const val MAX_ENGAGEMENT_ENTRIES = 500
         private const val MAX_CAPTURE_MISSES = 200
         private const val MAX_NOTIFICATIONS = 500
 

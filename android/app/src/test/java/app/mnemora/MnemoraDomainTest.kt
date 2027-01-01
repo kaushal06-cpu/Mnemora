@@ -8,6 +8,8 @@ import app.mnemora.domain.AppUpdateRules
 import app.mnemora.domain.BrowserAndLinkRules
 import app.mnemora.domain.CaptureGapRecord
 import app.mnemora.domain.DayBookBuilder
+import app.mnemora.domain.EngagementMetrics
+import app.mnemora.domain.EngagementMetricsRules
 import app.mnemora.domain.GitHubReleaseAsset
 import app.mnemora.domain.HashingAndSafety
 import app.mnemora.domain.ImageAnalysisResult
@@ -599,7 +601,18 @@ class MnemoraDomainTest {
         assertEquals("Mastering Coroutines", ytVideo.title)
         assertEquals("@kotlin_official", ytVideo.accountOrChat)
         assertNull(ytVideo.urlOrDeepLink)
-        assertEquals("Mastering Coroutines kotlin_official", ytVideo.searchQuery)
+        assertNull(ytVideo.searchQuery)
+        assertEquals(
+            "Mastering Coroutines kotlin_official",
+            BrowserAndLinkRules.buildExactContentQuery(
+                appLabel = "YouTube",
+                contentType = ytVideo.contentType,
+                title = ytVideo.title,
+                accountOrChannel = ytVideo.accountOrChat,
+                caption = ytVideo.caption,
+                searchWords = ytVideo.searchQuery,
+            ),
+        )
 
         val ytShort = yt.extract(
             visibleTexts = listOf("Shorts", "One-minute Compose tip", "@dev_tips"),
@@ -1033,7 +1046,7 @@ class MnemoraDomainTest {
 
     @Test
     fun noisyFeedFilteringAndExactSearchQueriesWork() {
-        // WhatsApp ignores status/date noise and keeps contact + written message + combined searchQuery
+        // WhatsApp ignores status/date noise, keeps contact + written message, and leaves searchQuery null when no search was typed.
         val wa = AppAdapterRegistry.forPackage("com.whatsapp")
         val waNoisy = wa.extract(
             visibleTexts = listOf("Today", "Unread", "Pinned", "End-to-end encrypted", "Mom", "online", "Bring milk home at 8", "✓✓"),
@@ -1044,22 +1057,32 @@ class MnemoraDomainTest {
         )
         assertEquals("Mom", waNoisy.accountOrChat)
         assertEquals("Bring milk home at 8", waNoisy.caption)
-        assertEquals("Mom Bring milk home at 8", waNoisy.searchQuery)
+        assertNull(waNoisy.searchQuery)
+        assertEquals(
+            "Mom Bring milk home at 8",
+            BrowserAndLinkRules.buildExactContentQuery("WhatsApp", waNoisy.contentType, waNoisy.title, waNoisy.accountOrChat, waNoisy.caption, waNoisy.searchQuery),
+        )
 
-        // Instagram reel/ad builds exact searchQuery without boilerplate noise
+        // Instagram reel/ad builds exact open query without boilerplate/UI noise and leaves searchQuery null.
         val ig = AppAdapterRegistry.forPackage("com.instagram.android")
         val igNoisy = ig.extract(
-            visibleTexts = listOf("Suggested for you", "Follow", "Sponsored", "Original audio", "See translation", "@coffee_roast", "Best pour-over beans in town"),
+            visibleTexts = listOf("Suggested for you", "Follow", "Sponsored", "Original audio", "See translation", "@coffee_roast", "Best pour-over beans in town", "1,234 likes", "View all 89 comments"),
             viewIds = mapOf(
                 "com.instagram.android:id/clips_author_username" to "coffee_roast",
                 "com.instagram.android:id/clips_caption" to "Best pour-over beans in town",
+                "com.instagram.android:id/caption_toggle" to "Captions",
             ),
         )
         assertEquals("ad", igNoisy.contentType)
         assertEquals("@coffee_roast", igNoisy.accountOrChat)
-        assertEquals("coffee_roast Best pour-over beans in town", igNoisy.searchQuery)
+        assertEquals("Best pour-over beans in town", igNoisy.caption)
+        assertNull(igNoisy.searchQuery)
+        assertEquals(
+            "coffee_roast Best pour-over beans in town",
+            BrowserAndLinkRules.buildExactContentQuery("Instagram", igNoisy.contentType, igNoisy.title, igNoisy.accountOrChat, igNoisy.caption, igNoisy.searchQuery),
+        )
 
-        // LinkedIn ignores "1st", "Visible to anyone", "Reposted", "see more"
+        // LinkedIn ignores "1st", "Visible to anyone", "Reposted", "see more" and leaves searchQuery null.
         val li = AppAdapterRegistry.forPackage("com.linkedin.android")
         val liNoisy = li.extract(
             visibleTexts = listOf("Reposted", "1st", "Visible to anyone", "see more", "Rohan Patel", "How we cut Android cold start time by 60%"),
@@ -1069,21 +1092,29 @@ class MnemoraDomainTest {
             ),
         )
         assertEquals("Rohan Patel", liNoisy.accountOrChat)
-        assertEquals("Rohan Patel How we cut Android cold start time by 60%", liNoisy.searchQuery)
+        assertNull(liNoisy.searchQuery)
+        assertEquals(
+            "Rohan Patel How we cut Android cold start time by 60%",
+            BrowserAndLinkRules.buildExactContentQuery("LinkedIn", liNoisy.contentType, liNoisy.title, liNoisy.accountOrChat, liNoisy.caption, liNoisy.searchQuery),
+        )
 
-        // Facebook ignores "Suggested for you", "Public", "Reels and short videos"
+        // Facebook ignores "Suggested for you", "Public", "Reels and short videos" and leaves searchQuery null.
         val fb = AppAdapterRegistry.forPackage("com.facebook.katana")
         val fbNoisy = fb.extract(
             visibleTexts = listOf("Suggested for you", "Public", "Reels and short videos", "Travel Club", "Hidden waterfall trail near Lonavala"),
             viewIds = emptyMap(),
         )
         assertEquals("Travel Club", fbNoisy.accountOrChat)
-        assertEquals("Travel Club Hidden waterfall trail near Lonavala", fbNoisy.searchQuery)
+        assertNull(fbNoisy.searchQuery)
+        assertEquals(
+            "Travel Club Hidden waterfall trail near Lonavala",
+            BrowserAndLinkRules.buildExactContentQuery("Facebook", fbNoisy.contentType, fbNoisy.title, fbNoisy.accountOrChat, fbNoisy.caption, fbNoisy.searchQuery),
+        )
 
-        // YouTube Shorts ignores "Remix", "Clip", "Download", "Live", "Mix"
+        // YouTube Shorts ignores "Remix", "Clip", "Download", "Live", "Mix" and leaves searchQuery null.
         val yt = AppAdapterRegistry.forPackage("com.google.android.youtube")
         val ytNoisy = yt.extract(
-            visibleTexts = listOf("Shorts", "Remix", "Clip", "Download", "Live", "Mix", "Build smoother Compose animations", "@ComposeTips"),
+            visibleTexts = listOf("Shorts", "Remix", "Clip", "Download", "Live", "Mix", "Build smoother Compose animations", "@ComposeTips", "Double tap to play", "Show transcript"),
             viewIds = mapOf(
                 "com.google.android.youtube:id/reel_player_overlay_title" to "Build smoother Compose animations",
                 "com.google.android.youtube:id/byline" to "@ComposeTips",
@@ -1092,7 +1123,159 @@ class MnemoraDomainTest {
         assertEquals("reel", ytNoisy.contentType)
         assertEquals("Build smoother Compose animations", ytNoisy.title)
         assertEquals("@ComposeTips", ytNoisy.accountOrChat)
-        assertEquals("Build smoother Compose animations ComposeTips", ytNoisy.searchQuery)
+        assertNull(ytNoisy.searchQuery)
+        assertEquals(
+            "Build smoother Compose animations ComposeTips",
+            BrowserAndLinkRules.buildExactContentQuery("YouTube", ytNoisy.contentType, ytNoisy.title, ytNoisy.accountOrChat, ytNoisy.caption, ytNoisy.searchQuery),
+        )
+    }
+
+    @Test
+    fun engagementMetricsExtractionAndExactSearchWork() {
+        // Parsing diverse human-formatted engagement strings.
+        val parsed = EngagementMetricsRules.extractFromLines(
+            listOf(
+                "1,234 likes",
+                "View all 89 comments",
+                "18 shares",
+                "9 reposts",
+            ),
+        )
+        assertEquals(1234L, parsed.likes)
+        assertEquals(89L, parsed.comments)
+        assertEquals(18L, parsed.shares)
+        assertEquals(9L, parsed.reposts)
+        assertEquals("1,234 likes · 89 comments · 18 shares · 9 reposts", parsed.formatSummary())
+
+        val ytMetrics = EngagementMetricsRules.extractFromLines(
+            listOf(
+                "Like this video along with 3,412 other people",
+                "Comment, 14 comments",
+                "Share, 22 shares",
+                "4.1K retweets",
+            ),
+        )
+        assertEquals(3412L, ytMetrics.likes)
+        assertEquals(14L, ytMetrics.comments)
+        assertEquals(22L, ytMetrics.shares)
+        assertEquals(4100L, ytMetrics.reposts)
+        assertEquals("4.1K", ytMetrics.repostsRaw)
+
+        val igLikedBy = EngagementMetricsRules.extractFromLines(listOf("Liked by alice and 1,200 others", "12.5K likes"))
+        assertEquals(1200L, igLikedBy.likes)
+
+        val compact = EngagementMetricsRules.extractFromLines(listOf("12.5K likes"))
+        assertEquals(12500L, compact.likes)
+        assertEquals("12.5K", compact.likesRaw)
+
+        // Noise lines are rejected while legitimate captions are kept.
+        assertTrue(EngagementMetricsRules.isEngagementOrUiNoise("1,234 likes"))
+        assertTrue(EngagementMetricsRules.isEngagementOrUiNoise("View all 89 comments"))
+        assertTrue(EngagementMetricsRules.isEngagementOrUiNoise("Double tap to play"))
+        assertTrue(EngagementMetricsRules.isEngagementOrUiNoise("Video player"))
+        assertTrue(EngagementMetricsRules.isEngagementOrUiNoise("Tap to unmute"))
+        assertTrue(EngagementMetricsRules.isEngagementOrUiNoise("Go to channel"))
+        assertTrue(EngagementMetricsRules.isEngagementOrUiNoise("Show transcript"))
+        assertFalse(EngagementMetricsRules.isEngagementOrUiNoise("Liked this tutorial"))
+        assertFalse(EngagementMetricsRules.isEngagementOrUiNoise("Share your thoughts in the comments"))
+
+        // mergeWith preserves previously captured counts when a later snapshot sees only partial metrics.
+        val merged = EngagementMetrics(likes = 1234L, likesRaw = "1,234", comments = 89L, commentsRaw = "89")
+            .mergeWith(EngagementMetrics(shares = 18L, sharesRaw = "18", reposts = 9L, repostsRaw = "9"))
+        assertEquals(1234L, merged.likes)
+        assertEquals(89L, merged.comments)
+        assertEquals(18L, merged.shares)
+        assertEquals(9L, merged.reposts)
+
+        // Adapter extraction captures engagement cleanly without polluting captions or searchQuery.
+        val igExtract = AppAdapterRegistry.forPackage("com.instagram.android").extract(
+            visibleTexts = listOf("@coffee_roast", "Best pour-over beans in town", "1,234 likes", "View all 89 comments", "18 shares", "9 reposts"),
+            viewIds = mapOf(
+                "com.instagram.android:id/clips_author_username" to "coffee_roast",
+                "com.instagram.android:id/clips_caption" to "Best pour-over beans in town",
+            ),
+        )
+        assertEquals("Best pour-over beans in town", igExtract.caption)
+        assertNull(igExtract.searchQuery)
+        assertEquals(1234L, igExtract.engagement?.likes)
+        assertEquals(89L, igExtract.engagement?.comments)
+        assertEquals(18L, igExtract.engagement?.shares)
+        assertEquals(9L, igExtract.engagement?.reposts)
+
+        val redditExtract = AppAdapterRegistry.forPackage("com.reddit.frontpage").extract(
+            visibleTexts = listOf("r/androiddev", "Compose performance tips", "245 upvotes", "31 comments", "12 shares"),
+            viewIds = emptyMap(),
+        )
+        assertEquals(245L, redditExtract.engagement?.likes)
+        assertEquals(31L, redditExtract.engagement?.comments)
+        assertEquals(12L, redditExtract.engagement?.shares)
+        assertNull(redditExtract.searchQuery)
+
+        // Seen exact multi-field search matches account + exact counts and rejects off-by-one counts.
+        val t0 = 1_798_732_752_000L
+        val igItem = ScreenItemRecord(
+            id = "ig-1", eventKind = "screen_item", contentType = "reel",
+            packageName = "com.instagram.android", appLabel = "Instagram",
+            title = "Best pour-over beans in town", caption = "Best pour-over beans in town",
+            accountOrChannel = "@coffee_roast", folder = null, fileName = null,
+            urlOrDeepLink = "https://www.instagram.com/coffee_roast/", linkOrigin = "profile_handle",
+            searchWords = null, startTimeMs = t0, endTimeMs = t0 + 15_000L, timezoneId = "UTC",
+            sourceOrigin = "accessibility", uniqueImageId = null, encryptedSnapshotPath = null,
+            mediaDurationMs = null, mediaPositionMs = null, skimmed = false, uncertain = false,
+            engagement = parsed,
+        )
+        val xItem = igItem.copy(
+            id = "x-1", packageName = "com.twitter.android", appLabel = "X",
+            contentType = "post", accountOrChannel = "@kotlin_dev",
+            title = "Kotlin 2.1 release notes", caption = "Kotlin 2.1 release notes",
+            urlOrDeepLink = null, linkOrigin = "not_captured",
+            engagement = EngagementMetrics(likes = 12500L, likesRaw = "12.5K", comments = 40L, commentsRaw = "40", shares = 7L, sharesRaw = "7", reposts = 4100L, repostsRaw = "4.1K"),
+        )
+        assertTrue(EngagementMetricsRules.matchesItemSearch(igItem, "@coffee_roast 1234 likes 89 comments 18 shares 9 reposts"))
+        assertTrue(EngagementMetricsRules.matchesItemSearch(igItem, "coffee_roast 1,234 likes 9 reposts"))
+        assertFalse(EngagementMetricsRules.matchesItemSearch(igItem, "@coffee_roast 1235 likes"))
+        assertFalse(EngagementMetricsRules.matchesItemSearch(igItem, "88 comments"))
+        assertTrue(EngagementMetricsRules.matchesItemSearch(xItem, "@kotlin_dev 12.5K likes 4.1K reposts"))
+
+        // Ask (MemoryQueryEngine) honors exact engagement counts and skips unrelated notifications/switches.
+        val now = ZonedDateTime.of(2026, 12, 31, 16, 0, 0, 0, ZoneId.of("UTC"))
+        val igNotif = CapturedNotificationRecord(
+            id = "n-ig", packageName = "com.instagram.android", appLabel = "Instagram",
+            title = "coffee_roast", text = "Started a live video", subText = null,
+            conversationTitle = null, messagesSummary = null, channelId = "live", category = "social",
+            postedAtMs = t0, timezoneId = "UTC", dedupKey = "n-ig-k", isRedacted = false,
+        )
+        val igSwitch = AppSwitchRecord("sw-ig", 1, "com.instagram.android", "Instagram", t0, t0 + 20_000L, "UTC", "accessibility")
+        val exactAns = MemoryQueryEngine.answer(
+            question = "Instagram @coffee_roast 1234 likes 89 comments 18 shares 9 reposts",
+            switches = listOf(igSwitch),
+            items = listOf(igItem, xItem),
+            gaps = emptyList(),
+            now = now,
+            notifications = listOf(igNotif),
+        )
+        assertEquals(1, exactAns.matches.size)
+        assertEquals("ig-1", exactAns.matches.first().id)
+
+        val wrongCountAns = MemoryQueryEngine.answer(
+            question = "Instagram 1235 likes",
+            switches = listOf(igSwitch),
+            items = listOf(igItem, xItem),
+            gaps = emptyList(),
+            now = now,
+            notifications = listOf(igNotif),
+        )
+        assertTrue(wrongCountAns.matches.isEmpty())
+
+        val compactAns = MemoryQueryEngine.answer(
+            question = "X @kotlin_dev 12.5K likes 4.1K reposts",
+            switches = emptyList(),
+            items = listOf(igItem, xItem),
+            gaps = emptyList(),
+            now = now,
+        )
+        assertEquals(1, compactAns.matches.size)
+        assertEquals("x-1", compactAns.matches.first().id)
     }
 }
 

@@ -267,6 +267,24 @@ object MemoryQueryEngine {
             )
         }
 
+        val engagementFilter = EngagementMetricsRules.parseSearchFilter(trimmed)
+        val hasEngagementFilter = engagementFilter.likes != null ||
+            engagementFilter.comments != null ||
+            engagementFilter.shares != null ||
+            engagementFilter.reposts != null
+
+        val effectiveKeywords = if (hasEngagementFilter) {
+            val cleanedTokens = EngagementMetricsRules.stripEngagementPhrases(trimmed)
+                .lowercase()
+                .replace(Regex("""[^a-z0-9\s]"""), " ")
+                .split(Regex("""\s+"""))
+                .filter { it.length >= 2 }
+                .toSet()
+            parsed.keywords.filter { it in cleanedTokens }
+        } else {
+            parsed.keywords
+        }
+
         val itemMatches = items.mapNotNull { item ->
             if (parsed.startEpochMs != null && item.startTimeMs < parsed.startEpochMs) return@mapNotNull null
             if (parsed.endEpochMs != null && item.startTimeMs > parsed.endEpochMs) return@mapNotNull null
@@ -274,6 +292,9 @@ object MemoryQueryEngine {
                 return@mapNotNull null
             }
             if (parsed.contentTypes.isNotEmpty() && parsed.contentTypes.none { it.equals(item.contentType, ignoreCase = true) }) {
+                return@mapNotNull null
+            }
+            if (hasEngagementFilter && !engagementFilter.matches(item.engagement)) {
                 return@mapNotNull null
             }
 
@@ -287,6 +308,7 @@ object MemoryQueryEngine {
                 append(item.folder.orEmpty()).append(' ')
                 append(item.fileName.orEmpty()).append(' ')
                 append(item.urlOrDeepLink.orEmpty()).append(' ')
+                append(item.engagement?.toSearchableText().orEmpty()).append(' ')
                 append(analysis?.description.orEmpty()).append(' ')
                 append(analysis?.ocrText.orEmpty()).append(' ')
                 append(analysis?.labels?.joinToString(" ").orEmpty()).append(' ')
@@ -296,12 +318,15 @@ object MemoryQueryEngine {
             val missingColour = parsed.colourWords.any { c -> !searchable.contains(c) }
             if (missingColour) return@mapNotNull null
 
-            val matchedKeywords = parsed.keywords.filter { kw -> searchable.contains(kw) }
-            if (parsed.keywords.isNotEmpty() && matchedKeywords.isEmpty()) return@mapNotNull null
+            val matchedKeywords = effectiveKeywords.filter { kw -> searchable.contains(kw) }
+            if (effectiveKeywords.isNotEmpty() && matchedKeywords.isEmpty()) return@mapNotNull null
 
             val reasonParts = mutableListOf<String>()
             parsed.timeLabel?.let { reasonParts.add(it) }
             if (parsed.apps.isNotEmpty()) reasonParts.add(item.appLabel)
+            if (hasEngagementFilter && item.engagement != null) {
+                reasonParts.add(item.engagement.formatSummary())
+            }
             if (parsed.colourWords.isNotEmpty()) reasonParts.add("colours: ${parsed.colourWords.joinToString(", ")}")
             if (matchedKeywords.isNotEmpty()) reasonParts.add("matched: ${matchedKeywords.joinToString(", ")}")
             if (reasonParts.isEmpty()) reasonParts.add("recorded ${item.contentType}")
@@ -325,7 +350,7 @@ object MemoryQueryEngine {
 
         val lowerQ = trimmed.lowercase()
         val asksNotification = lowerQ.contains("notification") || lowerQ.contains("alert") || lowerQ.contains("notified")
-        val notifMatches = if (notifications.isNotEmpty() && parsed.contentTypes.isEmpty() && parsed.colourWords.isEmpty()) {
+        val notifMatches = if (!hasEngagementFilter && notifications.isNotEmpty() && parsed.contentTypes.isEmpty() && parsed.colourWords.isEmpty()) {
             val notifKeywords = parsed.keywords.filterNot { it in setOf("notification", "notifications", "alert", "alerts", "notified") }
             notifications.mapNotNull { n ->
                 if (parsed.startEpochMs != null && n.postedAtMs < parsed.startEpochMs) return@mapNotNull null
@@ -369,8 +394,9 @@ object MemoryQueryEngine {
 
         // If no screen items or notifications matched and query has no colour/keyword/content-type restriction, fall back to app switches.
         val combinedMatches = if (mergedMatches.isEmpty() &&
+            !hasEngagementFilter &&
             parsed.colourWords.isEmpty() &&
-            parsed.keywords.isEmpty() &&
+            effectiveKeywords.isEmpty() &&
             parsed.contentTypes.isEmpty()
         ) {
             switches.filter { sw ->

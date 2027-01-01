@@ -28,6 +28,7 @@ data class ScreenItemRecord(
     val mediaPositionMs: Long?,
     val skimmed: Boolean,
     val uncertain: Boolean,
+    val engagement: EngagementMetrics? = null,
 ) {
     fun durationMs(): Long? {
         val end = endTimeMs ?: return null

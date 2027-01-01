@@ -1,6 +1,8 @@
 package app.mnemora.capture
 
 import app.mnemora.domain.BrowserAndLinkRules
+import app.mnemora.domain.EngagementMetrics
+import app.mnemora.domain.EngagementMetricsRules
 import app.mnemora.domain.ScreenItemRules
 
 data class AdapterExtraction(
@@ -15,6 +17,7 @@ data class AdapterExtraction(
     val searchQuery: String?,
     val isIncognito: Boolean = false,
     val uncertain: Boolean = false,
+    val engagement: EngagementMetrics? = null,
 )
 
 interface AppAdapter {
@@ -137,7 +140,8 @@ object AppAdapterRegistry {
                 value.lowercase() !in boilerplateLabels &&
                 !pointerNoiseRegex.matches(value) &&
                 !pureCounterRegex.matches(value) &&
-                !clockLineRegex.matches(value)
+                !clockLineRegex.matches(value) &&
+                !EngagementMetricsRules.isEngagementOrUiNoise(value)
         }
         .distinct()
 
@@ -277,14 +281,6 @@ object AppAdapterRegistry {
                 requiredDomainHint = "youtu",
             )
             val channelUrl = BrowserAndLinkRules.buildOpenAccountUrl("YouTube", account)
-            val combinedSearch = search ?: BrowserAndLinkRules.buildExactContentQuery(
-                appLabel = label,
-                contentType = if (isShort) "reel" else "video",
-                title = title,
-                accountOrChannel = account,
-                caption = null,
-                searchWords = null,
-            )
             return AdapterExtraction(
                 appLabel = label,
                 contentType = when {
@@ -299,8 +295,9 @@ object AppAdapterRegistry {
                 accountOrChat = account,
                 urlOrDeepLink = visibleUrl, // Never guess a YouTube video ID; channel handle opens via Open account
                 linkOrigin = if (visibleUrl != null) "chrome_bar" else if (channelUrl != null) "not_captured" else "not_captured",
-                searchQuery = if (!search.isNullOrBlank()) search else combinedSearch,
+                searchQuery = search, // ONLY real typed search box words; exact open query is built dynamically
                 uncertain = title == null && account == null,
+                engagement = EngagementMetricsRules.extractFromLines(visibleTexts + viewIds.values).takeUnless { it.isEmpty() },
             )
         }
     }
@@ -403,10 +400,12 @@ object AppAdapterRegistry {
             val caption = findByIdContains(
                 viewIds,
                 "clips_caption",
+                "caption_text",
+                "post_caption",
                 "row_feed_comment_textview_layout",
                 "caption",
-                ignoreKeysContaining = listOf("location", "timestamp"),
-            ) ?: clean.firstOrNull {
+                ignoreKeysContaining = listOf("location", "timestamp", "toggle", "button", "switch", "count"),
+            )?.takeUnless { EngagementMetricsRules.isEngagementOrUiNoise(it) } ?: clean.firstOrNull {
                 it != account &&
                     it != "@$account" &&
                     !it.equals("Sponsored", ignoreCase = true) &&
@@ -454,15 +453,6 @@ object AppAdapterRegistry {
                 else -> clean.firstOrNull()
             }
 
-            val exactQuery = search ?: BrowserAndLinkRules.buildExactContentQuery(
-                appLabel = label,
-                contentType = contentType,
-                title = titleText,
-                accountOrChannel = displayAccount,
-                caption = caption,
-                searchWords = null,
-            )
-
             return AdapterExtraction(
                 appLabel = label,
                 contentType = contentType,
@@ -472,8 +462,9 @@ object AppAdapterRegistry {
                 accountOrChat = displayAccount,
                 urlOrDeepLink = resolvedUrl,
                 linkOrigin = resolvedOrigin,
-                searchQuery = exactQuery,
+                searchQuery = search,
                 uncertain = account == null && caption == null,
+                engagement = EngagementMetricsRules.extractFromLines(visibleTexts + viewIds.values).takeUnless { it.isEmpty() },
             )
         }
     }
@@ -526,6 +517,7 @@ object AppAdapterRegistry {
                 linkOrigin = if (visibleUrl != null) "chrome_bar" else "not_captured",
                 searchQuery = search,
                 uncertain = title == null && caption == null,
+                engagement = EngagementMetricsRules.extractFromLines(visibleTexts + viewIds.values).takeUnless { it.isEmpty() },
             )
         }
     }
@@ -581,14 +573,6 @@ object AppAdapterRegistry {
                 isProfile -> "profile"
                 else -> "post"
             }
-            val exactQuery = search ?: BrowserAndLinkRules.buildExactContentQuery(
-                appLabel = label,
-                contentType = contentType,
-                title = postText?.take(90) ?: author,
-                accountOrChannel = author,
-                caption = postText,
-                searchWords = null,
-            )
             return AdapterExtraction(
                 appLabel = label,
                 contentType = contentType,
@@ -598,8 +582,9 @@ object AppAdapterRegistry {
                 accountOrChat = author,
                 urlOrDeepLink = visibleUrl, // Never guess LinkedIn post IDs
                 linkOrigin = if (visibleUrl != null) "chrome_bar" else "not_captured",
-                searchQuery = exactQuery,
+                searchQuery = search,
                 uncertain = author == null && postText == null,
+                engagement = EngagementMetricsRules.extractFromLines(visibleTexts + viewIds.values).takeUnless { it.isEmpty() },
             )
         }
     }
@@ -642,15 +627,6 @@ object AppAdapterRegistry {
             }
 
             val contentType = if (!search.isNullOrBlank()) "search" else "chat"
-            val exactQuery = search ?: BrowserAndLinkRules.buildExactContentQuery(
-                appLabel = label,
-                contentType = contentType,
-                title = contact,
-                accountOrChannel = contact,
-                caption = messageSnippet?.take(200),
-                searchWords = null,
-            )
-
             return AdapterExtraction(
                 appLabel = label,
                 contentType = contentType,
@@ -660,7 +636,7 @@ object AppAdapterRegistry {
                 accountOrChat = contact,
                 urlOrDeepLink = null, // Never guess a phone number or wa.me link
                 linkOrigin = "not_captured",
-                searchQuery = exactQuery,
+                searchQuery = search,
                 uncertain = contact == null,
             )
         }
@@ -717,6 +693,7 @@ object AppAdapterRegistry {
                 linkOrigin = if (visibleUrl != null) "chrome_bar" else "not_captured",
                 searchQuery = search,
                 uncertain = title == null && subreddit == null,
+                engagement = EngagementMetricsRules.extractFromLines(visibleTexts + viewIds.values).takeUnless { it.isEmpty() },
             )
         }
     }
@@ -748,6 +725,7 @@ object AppAdapterRegistry {
                 linkOrigin = if (visibleUrl != null) "chrome_bar" else "not_captured",
                 searchQuery = search,
                 uncertain = handle == null && caption == null,
+                engagement = EngagementMetricsRules.extractFromLines(visibleTexts + viewIds.values).takeUnless { it.isEmpty() },
             )
         }
     }
@@ -777,14 +755,6 @@ object AppAdapterRegistry {
                 isReel -> "reel"
                 else -> "post"
             }
-            val exactQuery = search ?: BrowserAndLinkRules.buildExactContentQuery(
-                appLabel = label,
-                contentType = contentType,
-                title = caption?.take(90) ?: author,
-                accountOrChannel = author,
-                caption = caption,
-                searchWords = null,
-            )
             return AdapterExtraction(
                 appLabel = label,
                 contentType = contentType,
@@ -794,8 +764,9 @@ object AppAdapterRegistry {
                 accountOrChat = author,
                 urlOrDeepLink = visibleUrl,
                 linkOrigin = if (visibleUrl != null) "chrome_bar" else "not_captured",
-                searchQuery = exactQuery,
+                searchQuery = search,
                 uncertain = author == null && caption == null,
+                engagement = EngagementMetricsRules.extractFromLines(visibleTexts + viewIds.values).takeUnless { it.isEmpty() },
             )
         }
     }
@@ -831,6 +802,7 @@ object AppAdapterRegistry {
                 },
                 searchQuery = search,
                 uncertain = handle == null && caption == null,
+                engagement = EngagementMetricsRules.extractFromLines(visibleTexts + viewIds.values).takeUnless { it.isEmpty() },
             )
         }
     }
@@ -867,6 +839,7 @@ object AppAdapterRegistry {
                 },
                 searchQuery = search,
                 uncertain = handle == null && caption == null,
+                engagement = EngagementMetricsRules.extractFromLines(visibleTexts + viewIds.values).takeUnless { it.isEmpty() },
             )
         }
     }
@@ -952,6 +925,7 @@ object AppAdapterRegistry {
                 linkOrigin = linkOrigin,
                 searchQuery = search,
                 uncertain = visibleUrl == null && title == null,
+                engagement = EngagementMetricsRules.extractFromLines(visibleTexts + viewIds.values).takeUnless { it.isEmpty() },
             )
         }
     }

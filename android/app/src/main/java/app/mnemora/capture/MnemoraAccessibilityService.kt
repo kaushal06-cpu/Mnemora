@@ -317,14 +317,24 @@ class MnemoraAccessibilityService : AccessibilityService() {
 
             val prev = activeItem
             if (!ScreenItemRules.isNewItem(prev?.packageName, activeSignature, windowPkg, signature)) {
-                // Same item still visible: refresh playback position if available.
-                if (prev != null && mediaSnap?.positionMs != null && mediaSnap.positionMs != prev.mediaPositionMs) {
-                    val updated = prev.copy(
-                        mediaDurationMs = mediaSnap.durationMs ?: prev.mediaDurationMs,
-                        mediaPositionMs = mediaSnap.positionMs,
-                    )
-                    activeItem = updated
-                    store.upsertScreenItem(updated)
+                // Same item still visible: refresh playback position or newly visible engagement metrics.
+                if (prev != null) {
+                    val posChanged = mediaSnap?.positionMs != null && mediaSnap.positionMs != prev.mediaPositionMs
+                    val mergedEng = if (extracted.engagement != null) {
+                        prev.engagement?.mergeWith(extracted.engagement) ?: extracted.engagement
+                    } else {
+                        prev.engagement
+                    }
+                    val engChanged = mergedEng != prev.engagement
+                    if (posChanged || engChanged) {
+                        val updated = prev.copy(
+                            mediaDurationMs = mediaSnap?.durationMs ?: prev.mediaDurationMs,
+                            mediaPositionMs = mediaSnap?.positionMs ?: prev.mediaPositionMs,
+                            engagement = mergedEng,
+                        )
+                        activeItem = updated
+                        store.upsertScreenItem(updated)
+                    }
                 }
                 return
             }
@@ -356,6 +366,7 @@ class MnemoraAccessibilityService : AccessibilityService() {
                 mediaPositionMs = mediaSnap?.positionMs,
                 skimmed = false,
                 uncertain = extracted.uncertain,
+                engagement = extracted.engagement,
             )
 
             activeItem = newItem
