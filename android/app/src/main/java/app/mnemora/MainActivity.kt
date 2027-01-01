@@ -253,15 +253,18 @@ class MainActivity : FragmentActivity() {
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                     promptActive = false
-                    if (errorCode == BiometricPrompt.ERROR_LOCKOUT || errorCode == BiometricPrompt.ERROR_LOCKOUT_PERMANENT) {
-                        maybeCaptureIntruderAlert(reason = "lockout")
-                    }
+                    // Fix: this is a deliberate self-test the user asked to run, not a real
+                    // unlock attempt by someone else, so it must never feed the intruder-alert
+                    // counter or take a photo of the person testing their own lock.
                     onResult(false, "Biometric test ended: $errString")
                 }
 
                 override fun onAuthenticationFailed() {
-                    consecutiveAuthFailures += 1
-                    maybeCaptureIntruderAlert(reason = "failed_auth")
+                    // Fix: this previously gave no feedback at all on a single misread scan
+                    // (very common) - the Settings screen looked like the button had done
+                    // nothing. Now it reports the attempt immediately; the system dialog stays
+                    // open underneath for another try. Not counted as an intruder-alert failure.
+                    onResult(false, "Not recognised — try again, or dismiss the prompt to stop testing.")
                 }
             },
         )
