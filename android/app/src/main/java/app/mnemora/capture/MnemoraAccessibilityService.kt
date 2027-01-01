@@ -472,38 +472,66 @@ class MnemoraAccessibilityService : AccessibilityService() {
         mediaBounds: MutableList<Rect>,
         maxNodes: Int,
     ): Int {
-        data class Entry(val node: AccessibilityNodeInfo, val isRoot: Boolean, val score: Int)
-        val queue = ArrayDeque<Entry>()
-        queue.addFirst(Entry(root, isRoot = true, score = 1000))
-        var visited = 0
+        data class Entry(
+            val node: AccessibilityNodeInfo,
+            val isRoot: Boolean,
+            val className: String,
+            val widthPx: Int,
+            val heightPx: Int,
+            val leftPx: Int,
+            val topPx: Int,
+            val rightPx: Int,
+            val bottomPx: Int,
+            val text: String?,
+            val desc: String?,
+            val viewId: String?,
+        )
         val scratchRect = Rect()
+        root.getBoundsInScreen(scratchRect)
+        val queue = ArrayDeque<Entry>()
+        queue.addFirst(
+            Entry(
+                node = root,
+                isRoot = true,
+                className = root.className?.toString().orEmpty(),
+                widthPx = scratchRect.width(),
+                heightPx = scratchRect.height(),
+                leftPx = scratchRect.left,
+                topPx = scratchRect.top,
+                rightPx = scratchRect.right,
+                bottomPx = scratchRect.bottom,
+                text = root.text?.toString()?.trim(),
+                desc = root.contentDescription?.toString()?.trim(),
+                viewId = root.viewIdResourceName,
+            ),
+        )
+        var visited = 0
 
         while (queue.isNotEmpty() && visited < maxNodes) {
             val current = queue.removeFirst()
             val node = current.node
             try {
-                if (node.isPassword) continue // Never inspect password fields
+                if (current.isRoot && node.isPassword) continue // Never inspect password fields
                 visited++
 
-                val className = node.className?.toString().orEmpty()
-                node.getBoundsInScreen(scratchRect)
-                if (className.contains("ImageView", ignoreCase = true) ||
-                    className.contains("VideoView", ignoreCase = true) ||
-                    className.contains("TextureView", ignoreCase = true) ||
-                    className.contains("SurfaceView", ignoreCase = true)
+                val className = current.className
+                if (current.widthPx >= 240 && current.heightPx >= 200 && (
+                        className.contains("ImageView", ignoreCase = true) ||
+                            className.contains("VideoView", ignoreCase = true) ||
+                            className.contains("TextureView", ignoreCase = true) ||
+                            className.contains("SurfaceView", ignoreCase = true)
+                        )
                 ) {
-                    if (scratchRect.width() >= 240 && scratchRect.height() >= 200) {
-                        mediaBounds.add(Rect(scratchRect))
-                    }
+                    mediaBounds.add(Rect(current.leftPx, current.topPx, current.rightPx, current.bottomPx))
                 }
 
-                val nodeId = node.viewIdResourceName
+                val nodeId = current.viewId
                 val isChatMessageId = nodeId != null && (
                     nodeId.contains("message_text", ignoreCase = true) ||
                         nodeId.contains("single_msg_tv", ignoreCase = true) ||
                         nodeId.contains("conversations_row_message", ignoreCase = true)
                     )
-                val text = node.text?.toString()?.trim()
+                val text = current.text
                 if (!text.isNullOrEmpty()) {
                     texts.add(text)
                     if (nodeId != null) {
@@ -512,7 +540,7 @@ class MnemoraAccessibilityService : AccessibilityService() {
                         }
                     }
                 }
-                val desc = node.contentDescription?.toString()?.trim()
+                val desc = current.desc
                 if (!desc.isNullOrEmpty() && desc.length in 2..300 && desc != text) {
                     texts.add(desc)
                     if (nodeId != null) {
@@ -533,15 +561,32 @@ class MnemoraAccessibilityService : AccessibilityService() {
                         continue
                     }
                     child.getBoundsInScreen(scratchRect)
+                    val cClass = child.className?.toString().orEmpty()
+                    val cText = child.text?.toString()?.trim()
+                    val cDesc = child.contentDescription?.toString()?.trim()
+                    val cId = child.viewIdResourceName
                     val score = ScreenItemRules.nodePriorityScore(
-                        className = child.className?.toString().orEmpty(),
+                        className = cClass,
                         widthPx = scratchRect.width(),
                         heightPx = scratchRect.height(),
-                        hasText = !child.text.isNullOrBlank(),
-                        hasViewId = !child.viewIdResourceName.isNullOrBlank(),
-                        hasContentDesc = !child.contentDescription.isNullOrBlank(),
+                        hasText = !cText.isNullOrBlank(),
+                        hasViewId = !cId.isNullOrBlank(),
+                        hasContentDesc = !cDesc.isNullOrBlank(),
                     )
-                    val entry = Entry(child, isRoot = false, score = score)
+                    val entry = Entry(
+                        node = child,
+                        isRoot = false,
+                        className = cClass,
+                        widthPx = scratchRect.width(),
+                        heightPx = scratchRect.height(),
+                        leftPx = scratchRect.left,
+                        topPx = scratchRect.top,
+                        rightPx = scratchRect.right,
+                        bottomPx = scratchRect.bottom,
+                        text = cText,
+                        desc = cDesc,
+                        viewId = cId,
+                    )
                     if (score >= 60) {
                         queue.addFirst(entry)
                     } else {

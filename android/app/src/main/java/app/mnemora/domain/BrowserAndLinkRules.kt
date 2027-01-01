@@ -11,6 +11,12 @@ import java.nio.charset.StandardCharsets
  * across YouTube, Instagram, Facebook, LinkedIn, Pinterest, Reddit, X, Threads, TikTok, and Spotify.
  * Never fabricates video/post/reel/ad IDs or phone numbers.
  */
+enum class NavigationTier {
+    EXACT_DESTINATION,
+    TARGETED_SEARCH,
+    NOT_CAPTURED,
+}
+
 object BrowserAndLinkRules {
 
     private val handleRegex = Regex("""^[A-Za-z0-9._-]{2,40}$""")
@@ -34,7 +40,8 @@ object BrowserAndLinkRules {
     )
 
     /**
-     * Standardized link labels: exact, matched, profile, partial, or not available.
+     * Standardized link labels: exact, matched, profile, partial, unverified, or not available.
+     * Unknown origins NEVER claim to be "exact".
      */
     fun linkBadgeLabel(url: String?, linkOrigin: String?): String {
         if (url.isNullOrBlank() || linkOrigin == "not_captured") return "not available"
@@ -43,29 +50,78 @@ object BrowserAndLinkRules {
             "youtube_search" -> "matched"
             "profile_handle" -> "profile"
             "chrome_bar_partial" -> "partial"
-            else -> "exact"
+            else -> "unverified"
         }
     }
 
+    /**
+     * Three-tier honest navigation classification:
+     * 1. EXACT_DESTINATION — verified safe web URL from a trusted capture origin.
+     * 2. TARGETED_SEARCH — no direct post/video URL, but enough captured details to search in-app.
+     * 3. NOT_CAPTURED — neither a verified link nor usable search details were captured.
+     */
+    fun navigationTier(
+        url: String?,
+        linkOrigin: String?,
+        hasSearchableContent: Boolean,
+    ): NavigationTier {
+        val badge = linkBadgeLabel(url, linkOrigin)
+        if (!url.isNullOrBlank() && isSafeWebUrl(url) && badge in setOf("exact", "matched")) {
+            return NavigationTier.EXACT_DESTINATION
+        }
+        if (hasSearchableContent || badge == "profile" || badge == "partial") {
+            return NavigationTier.TARGETED_SEARCH
+        }
+        return NavigationTier.NOT_CAPTURED
+    }
+
+    fun navigationTierLabel(tier: NavigationTier): String = when (tier) {
+        NavigationTier.EXACT_DESTINATION -> "Exact destination"
+        NavigationTier.TARGETED_SEARCH -> "Targeted search"
+        NavigationTier.NOT_CAPTURED -> "Not captured"
+    }
+
+    /** Extracts the normalized lowercase hostname (without leading "www.") from a safe http/https URL. */
+    fun parsedHostOrNull(rawUrl: String?): String? {
+        if (rawUrl.isNullOrBlank() || !isSafeWebUrl(rawUrl)) return null
+        val host = runCatching { URI(rawUrl.trim()).host }.getOrNull()?.lowercase()?.trimEnd('.') ?: return null
+        return host.removePrefix("www.").takeIf { it.isNotBlank() }
+    }
+
+    /** True only when [host] equals [domain] or is a strict subdomain of [domain]. */
+    fun hostMatches(host: String?, domain: String): Boolean {
+        if (host.isNullOrBlank()) return false
+        val d = domain.lowercase().removePrefix("www.").trimEnd('.')
+        return host == d || host.endsWith(".$d")
+    }
+
+    fun hostMatchesUrl(rawUrl: String?, domain: String): Boolean =
+        hostMatches(parsedHostOrNull(rawUrl), domain)
+
     fun classifyVisitedUrlContentType(url: String): String {
-        val lower = url.lowercase()
+        val host = parsedHostOrNull(url)
+        val uri = runCatching { URI(url.trim()) }.getOrNull()
+        val path = uri?.rawPath.orEmpty().lowercase()
+        val query = uri?.rawQuery.orEmpty().lowercase()
         return when {
-            lower.contains("youtube.com/shorts/") -> "reel"
-            lower.contains("instagram.com/reel/") || lower.contains("instagram.com/reels/") -> "reel"
-            lower.contains("facebook.com/reel/") || lower.contains("fb.watch/") -> "reel"
-            lower.contains("tiktok.com/") && lower.contains("/video/") -> "reel"
-            lower.contains("youtube.com/watch") || lower.contains("youtube.com/live/") || lower.contains("youtu.be/") -> "video"
-            lower.contains("facebook.com/watch") || lower.contains("facebook.com/") && lower.contains("/videos/") -> "video"
-            lower.contains("pinterest.") && lower.contains("/pin/") || lower.contains("pin.it/") -> "pin"
-            lower.contains("instagram.com/stories/") -> "story"
-            lower.contains("instagram.com/p/") -> "post"
-            lower.contains("linkedin.com/posts/") || lower.contains("linkedin.com/feed/update/") -> "post"
-            lower.contains("reddit.com/r/") && lower.contains("/comments/") || lower.contains("redd.it/") -> "post"
-            (lower.contains("x.com/") || lower.contains("twitter.com/")) && lower.contains("/status/") -> "post"
-            lower.contains("threads.net/") && lower.contains("/post/") -> "post"
-            lower.contains("facebook.com/") && (lower.contains("/posts/") || lower.contains("story_fbid=") || lower.contains("/permalink/")) -> "post"
-            lower.contains("open.spotify.com/") -> "video"
-            lower.contains("/search") && (lower.contains("q=") || lower.contains("search_query=") || lower.contains("keywords=")) -> "search"
+            hostMatches(host, "youtube.com") && path.startsWith("/shorts/") -> "reel"
+            hostMatches(host, "instagram.com") && (path.startsWith("/reel/") || path.startsWith("/reels/")) -> "reel"
+            hostMatches(host, "facebook.com") && path.startsWith("/reel/") || hostMatches(host, "fb.watch") -> "reel"
+            hostMatches(host, "tiktok.com") && path.contains("/video/") -> "reel"
+            hostMatches(host, "youtube.com") && (path.startsWith("/watch") || path.startsWith("/live/")) || hostMatches(host, "youtu.be") -> "video"
+            hostMatches(host, "facebook.com") && (path.startsWith("/watch") || path.contains("/videos/")) -> "video"
+            hostMatches(host, "pinterest.com") && path.contains("/pin/") ||
+                (host != null && host.startsWith("pinterest.")) && path.contains("/pin/") ||
+                hostMatches(host, "pin.it") -> "pin"
+            hostMatches(host, "instagram.com") && path.startsWith("/stories/") -> "story"
+            hostMatches(host, "instagram.com") && path.startsWith("/p/") -> "post"
+            hostMatches(host, "linkedin.com") && (path.startsWith("/posts/") || path.startsWith("/feed/update/")) -> "post"
+            hostMatches(host, "reddit.com") && path.startsWith("/r/") && path.contains("/comments/") || hostMatches(host, "redd.it") -> "post"
+            (hostMatches(host, "x.com") || hostMatches(host, "twitter.com")) && path.contains("/status/") -> "post"
+            hostMatches(host, "threads.net") && path.contains("/post/") -> "post"
+            hostMatches(host, "facebook.com") && (path.contains("/posts/") || query.contains("story_fbid=") || path.contains("/permalink/")) -> "post"
+            hostMatches(host, "open.spotify.com") -> "video"
+            path.contains("/search") && (query.contains("q=") || query.contains("search_query=") || query.contains("keywords=")) -> "search"
             else -> "page"
         }
     }
@@ -167,18 +223,18 @@ object BrowserAndLinkRules {
             ?: bareDomainUrlRegex.find(rawText)?.value?.let { "https://$it" }
             ?: return null
         val url = cleanCanonicalUrl(match) ?: return null
-        val lower = url.lowercase()
+        val host = parsedHostOrNull(url) ?: return null
         return when {
-            lower.contains("instagram.com/") -> url to "Instagram"
-            lower.contains("pinterest.") || lower.contains("pin.it/") -> url to "Pinterest"
-            lower.contains("youtube.com/") || lower.contains("youtu.be/") -> url to "YouTube"
-            lower.contains("linkedin.com/") || lower.contains("lnkd.in/") -> url to "LinkedIn"
-            lower.contains("facebook.com/") || lower.contains("fb.watch/") || lower.contains("fb.com/") -> url to "Facebook"
-            lower.contains("reddit.com/") || lower.contains("redd.it/") -> url to "Reddit"
-            lower.contains("x.com/") || lower.contains("twitter.com/") -> url to "X"
-            lower.contains("threads.net/") -> url to "Threads"
-            lower.contains("tiktok.com/") -> url to "TikTok"
-            lower.contains("open.spotify.com/") -> url to "Spotify"
+            hostMatches(host, "instagram.com") -> url to "Instagram"
+            hostMatches(host, "pinterest.com") || Regex("""^(?:[a-z]{2}\.)?pinterest\.[a-z.]+$""").matches(host) || hostMatches(host, "pin.it") -> url to "Pinterest"
+            hostMatches(host, "youtube.com") || hostMatches(host, "youtu.be") -> url to "YouTube"
+            hostMatches(host, "linkedin.com") || hostMatches(host, "lnkd.in") -> url to "LinkedIn"
+            hostMatches(host, "facebook.com") || hostMatches(host, "fb.watch") || hostMatches(host, "fb.com") -> url to "Facebook"
+            hostMatches(host, "reddit.com") || hostMatches(host, "redd.it") -> url to "Reddit"
+            hostMatches(host, "x.com") || hostMatches(host, "twitter.com") -> url to "X"
+            hostMatches(host, "threads.net") -> url to "Threads"
+            hostMatches(host, "tiktok.com") -> url to "TikTok"
+            hostMatches(host, "open.spotify.com") -> url to "Spotify"
             else -> null
         }
     }
@@ -248,13 +304,11 @@ object BrowserAndLinkRules {
         searchWords: String?,
     ): String? {
         val cleanSearch = cleanQueryFragment(searchWords)
-        if (!cleanSearch.isNullOrBlank()) return cleanSearch.take(140)
-
         val cleanTitle = cleanQueryFragment(title)
         val cleanAccount = cleanQueryFragment(accountOrChannel)
         val cleanCaption = cleanQueryFragment(caption)
 
-        val parts = when (appLabel) {
+        val contentParts = when (appLabel) {
             "YouTube" -> {
                 val base = listOfNotNull(cleanTitle, cleanAccount?.removePrefix("@"))
                 if (base.isEmpty()) listOfNotNull(cleanCaption?.take(80)) else base
@@ -287,8 +341,18 @@ object BrowserAndLinkRules {
             else -> listOfNotNull(cleanTitle?.take(90), cleanAccount?.removePrefix("@"), cleanCaption?.take(60)).distinct()
         }
 
-        val joined = parts
-            .distinctBy { it.lowercase() }
+        // Preserve BOTH typed searchWords and captured title/author/caption instead of returning early.
+        val parts = (listOfNotNull(cleanSearch?.take(90)) + contentParts)
+            .filter { it.isNotBlank() }
+
+        val deduped = mutableListOf<String>()
+        for (part in parts) {
+            val lowerPart = part.lowercase()
+            if (deduped.any { it.lowercase() == lowerPart || it.lowercase().contains(lowerPart) }) continue
+            deduped.add(part)
+        }
+
+        val joined = deduped
             .joinToString(" ")
             .replace(Regex("""\s+"""), " ")
             .trim()

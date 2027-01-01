@@ -117,8 +117,11 @@ object IntentLaunchers {
             if (runCatching { context.startActivity(inApp) }.isSuccess) return
 
             // Instagram fallback via instagram:// scheme for profiles when https handler isn't bound.
-            if (pkg == "com.instagram.android" && cleanUrl.contains("instagram.com/") && !cleanUrl.contains("/stories/")) {
-                val seg = cleanUrl.substringAfter("instagram.com/").trim('/').substringBefore('/')
+            if (pkg == "com.instagram.android" &&
+                BrowserAndLinkRules.hostMatchesUrl(cleanUrl, "instagram.com") &&
+                !cleanUrl.contains("/stories/")
+            ) {
+                val seg = runCatching { Uri.parse(cleanUrl).pathSegments.firstOrNull() }.getOrNull().orEmpty()
                 if (seg.isNotBlank() && seg !in setOf("reel", "reels", "p", "stories", "explore")) {
                     val igDeep = Intent(Intent.ACTION_VIEW, Uri.parse("instagram://user?username=$seg")).apply {
                         setPackage(pkg)
@@ -129,7 +132,9 @@ object IntentLaunchers {
             }
 
             // Facebook fallback via fb://facewebmodal/ so exact post/reel/video opens inside the app.
-            if (pkg == "com.facebook.katana" && (cleanUrl.contains("facebook.com/") || cleanUrl.contains("fb.watch/"))) {
+            if (pkg == "com.facebook.katana" &&
+                (BrowserAndLinkRules.hostMatchesUrl(cleanUrl, "facebook.com") || BrowserAndLinkRules.hostMatchesUrl(cleanUrl, "fb.watch"))
+            ) {
                 val fbDeep = Intent(
                     Intent.ACTION_VIEW,
                     Uri.parse("fb://facewebmodal/f?href=${Uri.encode(cleanUrl)}"),
@@ -235,19 +240,19 @@ object IntentLaunchers {
         }
     }
 
-    private fun inferPackageFromUrl(url: String): String? {
-        val lower = url.lowercase()
+    internal fun inferPackageFromUrl(url: String): String? {
+        val host = BrowserAndLinkRules.parsedHostOrNull(url) ?: return null
         return when {
-            lower.contains("youtube.com/") || lower.contains("youtu.be/") -> "com.google.android.youtube"
-            lower.contains("instagram.com/") -> "com.instagram.android"
-            lower.contains("threads.net/") -> "com.instagram.barcelona"
-            lower.contains("facebook.com/") || lower.contains("fb.watch/") || lower.contains("fb.com/") -> "com.facebook.katana"
-            lower.contains("pinterest.") || lower.contains("pin.it/") -> "com.pinterest"
-            lower.contains("linkedin.com/") || lower.contains("lnkd.in/") -> "com.linkedin.android"
-            lower.contains("reddit.com/") || lower.contains("redd.it/") -> "com.reddit.frontpage"
-            lower.contains("x.com/") || lower.contains("twitter.com/") -> "com.twitter.android"
-            lower.contains("tiktok.com/") -> "com.zhiliaoapp.musically"
-            lower.contains("open.spotify.com/") -> "com.spotify.music"
+            BrowserAndLinkRules.hostMatches(host, "youtube.com") || BrowserAndLinkRules.hostMatches(host, "youtu.be") -> "com.google.android.youtube"
+            BrowserAndLinkRules.hostMatches(host, "instagram.com") -> "com.instagram.android"
+            BrowserAndLinkRules.hostMatches(host, "threads.net") -> "com.instagram.barcelona"
+            BrowserAndLinkRules.hostMatches(host, "facebook.com") || BrowserAndLinkRules.hostMatches(host, "fb.watch") || BrowserAndLinkRules.hostMatches(host, "fb.com") -> "com.facebook.katana"
+            BrowserAndLinkRules.hostMatches(host, "pinterest.com") || Regex("""^(?:[a-z]{2}\.)?pinterest\.[a-z.]+$""").matches(host) || BrowserAndLinkRules.hostMatches(host, "pin.it") -> "com.pinterest"
+            BrowserAndLinkRules.hostMatches(host, "linkedin.com") || BrowserAndLinkRules.hostMatches(host, "lnkd.in") -> "com.linkedin.android"
+            BrowserAndLinkRules.hostMatches(host, "reddit.com") || BrowserAndLinkRules.hostMatches(host, "redd.it") -> "com.reddit.frontpage"
+            BrowserAndLinkRules.hostMatches(host, "x.com") || BrowserAndLinkRules.hostMatches(host, "twitter.com") -> "com.twitter.android"
+            BrowserAndLinkRules.hostMatches(host, "tiktok.com") -> "com.zhiliaoapp.musically"
+            BrowserAndLinkRules.hostMatches(host, "open.spotify.com") -> "com.spotify.music"
             else -> null
         }
     }

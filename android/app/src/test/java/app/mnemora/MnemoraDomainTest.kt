@@ -6,7 +6,10 @@ import app.mnemora.domain.AppSwitchRecord
 import app.mnemora.domain.AppSwitchSequence
 import app.mnemora.domain.AppUpdateRules
 import app.mnemora.domain.BrowserAndLinkRules
+import app.mnemora.domain.CaptureCompleteness
+import app.mnemora.domain.CaptureCompletenessRules
 import app.mnemora.domain.CaptureGapRecord
+import app.mnemora.domain.ContextReconstructor
 import app.mnemora.domain.DayBookBuilder
 import app.mnemora.domain.EngagementMetrics
 import app.mnemora.domain.EngagementMetricsRules
@@ -15,6 +18,8 @@ import app.mnemora.domain.HashingAndSafety
 import app.mnemora.domain.ImageAnalysisResult
 import app.mnemora.domain.IntruderAlertRecord
 import app.mnemora.domain.IntruderAlertRules
+import app.mnemora.domain.LocalSemanticEngine
+import app.mnemora.domain.NavigationTier
 import app.mnemora.domain.MemoryQueryAnswer
 import app.mnemora.domain.MemoryQueryEngine
 import app.mnemora.domain.Phase5Insights
@@ -1276,6 +1281,151 @@ class MnemoraDomainTest {
         )
         assertEquals(1, compactAns.matches.size)
         assertEquals("x-1", compactAns.matches.first().id)
+    }
+
+    @Test
+    fun reviewRoadmapFixesAndIntelligenceEngineWork() {
+        // 1. Unknown linkOrigin NEVER claims "exact".
+        assertEquals("unverified", BrowserAndLinkRules.linkBadgeLabel("https://example.com/p", "mystery_origin"))
+        assertEquals("unverified", BrowserAndLinkRules.linkBadgeLabel("https://example.com/p", null))
+        assertEquals("exact", BrowserAndLinkRules.linkBadgeLabel("https://example.com/p", "exact_share"))
+        assertEquals(
+            NavigationTier.EXACT_DESTINATION,
+            BrowserAndLinkRules.navigationTier("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "exact_share", true),
+        )
+        assertEquals(
+            NavigationTier.TARGETED_SEARCH,
+            BrowserAndLinkRules.navigationTier(null, "not_captured", hasSearchableContent = true),
+        )
+        assertEquals(
+            NavigationTier.NOT_CAPTURED,
+            BrowserAndLinkRules.navigationTier(null, "not_captured", hasSearchableContent = false),
+        )
+
+        // 2. Strict hostname routing blocks spoofed URLs containing another domain in the query/path.
+        assertNull(BrowserAndLinkRules.extractShareableSocialUrl("https://evil.example/?r=youtube.com/watch?v=123"))
+        assertNull(BrowserAndLinkRules.extractShareableSocialUrl("https://notyoutube.com/watch?v=123"))
+        assertEquals("YouTube", BrowserAndLinkRules.extractShareableSocialUrl("https://m.youtube.com/watch?v=dQw4w9WgXcQ")?.second)
+        assertEquals("page", BrowserAndLinkRules.classifyVisitedUrlContentType("https://evil.example/youtube.com/shorts/abc"))
+        assertEquals("reel", BrowserAndLinkRules.classifyVisitedUrlContentType("https://www.youtube.com/shorts/dQw4w9WgXcQ"))
+        assertTrue(BrowserAndLinkRules.hostMatchesUrl("https://m.instagram.com/reel/abc/", "instagram.com"))
+        assertFalse(BrowserAndLinkRules.hostMatchesUrl("https://evil-instagram.com/reel/abc/", "instagram.com"))
+
+        // 3. buildExactContentQuery keeps BOTH typed searchWords AND captured title/author/caption.
+        val mergedQuery = BrowserAndLinkRules.buildExactContentQuery(
+            appLabel = "YouTube",
+            contentType = "video",
+            title = "Compose Performance Deep Dive",
+            accountOrChannel = "@AndroidDevelopers",
+            caption = null,
+            searchWords = "compose jank",
+        )
+        assertEquals("compose jank Compose Performance Deep Dive AndroidDevelopers", mergedQuery)
+
+        // 4. Abbreviated engagement counts ("12.5K") are marked approximate and never masquerade as exact integers.
+        val approx = EngagementMetricsRules.extractFromLines(listOf("12.5K likes", "89 comments"))
+        assertTrue(approx.isLikesApproximate())
+        assertFalse(approx.isCommentsApproximate())
+        assertTrue(approx.hasAnyApproximate())
+        assertEquals("≈12.5K likes · 89 comments", approx.formatSummary())
+        assertTrue(EngagementMetricsRules.parseSearchFilter("12.5K likes").matches(approx))
+        assertFalse(EngagementMetricsRules.parseSearchFilter("12500 likes").matches(approx))
+        assertTrue(EngagementMetricsRules.parseSearchFilter("89 comments").matches(approx))
+
+        // 5. LocalSemanticEngine + MemoryQueryEngine hybrid search finds meaning without exact wording.
+        val utc = ZoneId.of("UTC")
+        val now = ZonedDateTime.of(2026, 12, 31, 18, 0, 0, 0, utc)
+        val tBase = now.minusHours(2).toInstant().toEpochMilli()
+
+        val sneakerAd = ScreenItemRecord(
+            id = "ad-1", eventKind = "screen_item", contentType = "ad",
+            packageName = "com.instagram.android", appLabel = "Instagram",
+            title = "Ad by @stride_lab", caption = "Black running sneakers drop today",
+            accountOrChannel = "@stride_lab", folder = null, fileName = null,
+            urlOrDeepLink = "https://www.instagram.com/stride_lab/", linkOrigin = "profile_handle",
+            searchWords = null, startTimeMs = tBase, endTimeMs = tBase + 10_000L, timezoneId = "UTC",
+            sourceOrigin = "accessibility", uniqueImageId = null, encryptedSnapshotPath = null,
+            mediaDurationMs = null, mediaPositionMs = null, skimmed = false, uncertain = false,
+        )
+        val mountainPhoto = ScreenItemRecord(
+            id = "pic-1", eventKind = "screen_item", contentType = "photo",
+            packageName = "com.pinterest", appLabel = "Pinterest",
+            title = "Snowy ridge trail at sunrise", caption = "Scenic hike in the Alps",
+            accountOrChannel = "@alpine_views", folder = null, fileName = null,
+            urlOrDeepLink = null, linkOrigin = "not_captured",
+            searchWords = null, startTimeMs = tBase + 60_000L, endTimeMs = tBase + 85_000L, timezoneId = "UTC",
+            sourceOrigin = "accessibility", uniqueImageId = null, encryptedSnapshotPath = null,
+            mediaDurationMs = null, mediaPositionMs = null, skimmed = false, uncertain = false,
+        )
+
+        val adScore = LocalSemanticEngine.scoreDocument(
+            listOf("black", "shoes", "advertisement"),
+            "instagram ad black running sneakers drop today",
+        )
+        assertTrue(adScore.isMatch)
+        assertTrue(adScore.directMatches.contains("black"))
+        assertTrue(adScore.conceptMatches.isNotEmpty())
+
+        val adAns = MemoryQueryEngine.answer(
+            question = "that black shoes advertisement I saw today",
+            switches = emptyList(),
+            items = listOf(sneakerAd, mountainPhoto),
+            gaps = emptyList(),
+            now = now,
+        )
+        assertTrue(adAns.matches.any { it.id == "ad-1" })
+        assertEquals("ad-1", adAns.matches.first().id)
+
+        val mountainAns = MemoryQueryEngine.answer(
+            question = "Where was that beautiful mountain picture?",
+            switches = emptyList(),
+            items = listOf(sneakerAd, mountainPhoto),
+            gaps = emptyList(),
+            now = now,
+        )
+        assertTrue(mountainAns.matches.any { it.id == "pic-1" })
+
+        // 6. CaptureCompleteness honestly classifies complete, partial, and limited items.
+        val completeItem = sneakerAd.copy(
+            urlOrDeepLink = "https://www.instagram.com/p/ABC123/",
+            linkOrigin = "exact_share",
+        )
+        val limitedItem = sneakerAd.copy(
+            title = null, caption = null, accountOrChannel = null,
+            urlOrDeepLink = null, linkOrigin = "not_captured", uncertain = true,
+        )
+        assertEquals(CaptureCompleteness.COMPLETE, CaptureCompletenessRules.assess(completeItem).level)
+        assertEquals(CaptureCompleteness.PARTIAL, CaptureCompletenessRules.assess(sneakerAd).level)
+        assertEquals(CaptureCompleteness.LIMITED, CaptureCompletenessRules.assess(limitedItem).level)
+
+        // 7. ContextReconstructor builds ordered before -> target -> after chains with timestamps.
+        val beforeSwitch = AppSwitchRecord("sw-0", 1, "com.google.android.youtube", "YouTube", tBase - 120_000L, tBase - 30_000L, "UTC", "accessibility")
+        val afterSearch = ScreenItemRecord(
+            id = "ch-1", eventKind = "screen_item", contentType = "search",
+            packageName = "com.android.chrome", appLabel = "Chrome",
+            title = "stride lab shoes", caption = null, accountOrChannel = null, folder = null, fileName = null,
+            urlOrDeepLink = "https://www.google.com/search?q=stride+lab", linkOrigin = "chrome_bar",
+            searchWords = "stride lab shoes", startTimeMs = tBase + 25_000L, endTimeMs = tBase + 55_000L,
+            timezoneId = "UTC", sourceOrigin = "accessibility", uniqueImageId = null, encryptedSnapshotPath = null,
+            mediaDurationMs = null, mediaPositionMs = null, skimmed = false, uncertain = false,
+        )
+        val ctx = ContextReconstructor.reconstructAround(
+            targetId = sneakerAd.id,
+            targetAppLabel = sneakerAd.appLabel,
+            targetContentType = sneakerAd.contentType,
+            targetSummary = sneakerAd.title.orEmpty(),
+            targetStartMs = sneakerAd.startTimeMs,
+            targetEndMs = sneakerAd.endTimeMs,
+            targetTimezoneId = sneakerAd.timezoneId,
+            switches = listOf(beforeSwitch),
+            items = listOf(sneakerAd, afterSearch),
+        )
+        assertEquals(1, ctx.before.size)
+        assertEquals("YouTube", ctx.before.first().appLabel)
+        assertEquals(1, ctx.after.size)
+        assertEquals("Chrome", ctx.after.first().appLabel)
+        assertTrue(ctx.after.first().summary.contains("stride lab shoes"))
+        assertTrue(ctx.formatCompactChain().contains("→ [Instagram]"))
     }
 }
 

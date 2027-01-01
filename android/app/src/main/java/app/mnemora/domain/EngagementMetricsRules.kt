@@ -61,11 +61,20 @@ data class EngagementMetrics(
         )
     }
 
+    fun isLikesApproximate(): Boolean = EngagementMetricsRules.isAbbreviatedRaw(likesRaw)
+    fun isCommentsApproximate(): Boolean = EngagementMetricsRules.isAbbreviatedRaw(commentsRaw)
+    fun isSharesApproximate(): Boolean = EngagementMetricsRules.isAbbreviatedRaw(sharesRaw)
+    fun isRepostsApproximate(): Boolean = EngagementMetricsRules.isAbbreviatedRaw(repostsRaw)
+
+    fun hasAnyApproximate(): Boolean =
+        isLikesApproximate() || isCommentsApproximate() || isSharesApproximate() || isRepostsApproximate()
+
     private fun formatOne(count: Long?, raw: String?, singular: String, plural: String): String? {
         if (count == null && raw.isNullOrBlank()) return null
         val display = raw?.trim()?.takeIf { it.isNotBlank() } ?: formatComma(count ?: 0L)
         val unit = if (count == 1L) singular else plural
-        return "$display $unit"
+        val prefix = if (EngagementMetricsRules.isAbbreviatedRaw(raw)) "≈" else ""
+        return "$prefix$display $unit"
     }
 
     private fun formatComma(value: Long): String =
@@ -73,14 +82,20 @@ data class EngagementMetrics(
 }
 
 /**
- * Structured exact engagement filters parsed from a user search query
- * (e.g. "@kotlin 1245 likes 89 comments 18 shares 9 reposts").
+ * Structured engagement filters parsed from a user search query
+ * (e.g. "@kotlin 1245 likes 89 comments 18 shares 9 reposts" or "12.5K likes").
+ * Abbreviated queries (with K/M/B) match rounded display counts; exact integer queries
+ * require an exact (non-abbreviated) captured count so "12.5K" is never misreported as exact 12,500.
  */
 data class EngagementSearchFilter(
     val likes: Long? = null,
+    val likesRaw: String? = null,
     val comments: Long? = null,
+    val commentsRaw: String? = null,
     val shares: Long? = null,
+    val sharesRaw: String? = null,
     val reposts: Long? = null,
+    val repostsRaw: String? = null,
     val rawTokens: List<String> = emptyList(),
 ) {
     fun isEmpty(): Boolean =
@@ -89,16 +104,26 @@ data class EngagementSearchFilter(
     fun matches(metrics: EngagementMetrics?): Boolean {
         if (isEmpty()) return true
         if (metrics == null || metrics.isEmpty()) return false
-        if (likes != null && !countMatches(metrics.likes, likes)) return false
-        if (comments != null && !countMatches(metrics.comments, comments)) return false
-        if (shares != null && !countMatches(metrics.shares, shares)) return false
-        if (reposts != null && !countMatches(metrics.reposts, reposts)) return false
+        if (likes != null && !countMatches(metrics.likes, metrics.likesRaw, likes, likesRaw)) return false
+        if (comments != null && !countMatches(metrics.comments, metrics.commentsRaw, comments, commentsRaw)) return false
+        if (shares != null && !countMatches(metrics.shares, metrics.sharesRaw, shares, sharesRaw)) return false
+        if (reposts != null && !countMatches(metrics.reposts, metrics.repostsRaw, reposts, repostsRaw)) return false
         return true
     }
 
-    private fun countMatches(actual: Long?, target: Long): Boolean {
+    private fun countMatches(
+        actual: Long?,
+        actualRaw: String?,
+        target: Long,
+        targetRaw: String?,
+    ): Boolean {
         if (actual == null) return false
-        return actual == target
+        if (actual != target) return false
+        val actualApprox = EngagementMetricsRules.isAbbreviatedRaw(actualRaw)
+        val targetApprox = EngagementMetricsRules.isAbbreviatedRaw(targetRaw)
+        // Reject exact integer query when the captured value is only an abbreviated rounded count.
+        if (actualApprox && !targetApprox) return false
+        return true
     }
 }
 
@@ -186,19 +211,29 @@ object EngagementMetricsRules {
         )
     }
 
+    /** True when a display string uses an abbreviated multiplier (K, M, or B) and is therefore rounded/approximate. */
+    fun isAbbreviatedRaw(raw: String?): Boolean {
+        val trimmed = raw?.trim() ?: return false
+        return trimmed.isNotEmpty() && trimmed.last().uppercaseChar() in setOf('K', 'M', 'B')
+    }
+
     /** Parses explicit engagement constraints from a user's question/search string. */
     fun parseSearchFilter(rawQuery: String): EngagementSearchFilter {
         val text = rawQuery.trim()
         if (text.isBlank()) return EngagementSearchFilter()
-        val likes = matchFirst(text, likesPatterns)?.first
-        val comments = matchFirst(text, commentsPatterns)?.first
-        val shares = matchFirst(text, sharesPatterns)?.first
-        val reposts = matchFirst(text, repostsPatterns)?.first
+        val likes = matchFirst(text, likesPatterns)
+        val comments = matchFirst(text, commentsPatterns)
+        val shares = matchFirst(text, sharesPatterns)
+        val reposts = matchFirst(text, repostsPatterns)
         return EngagementSearchFilter(
-            likes = likes,
-            comments = comments,
-            shares = shares,
-            reposts = reposts,
+            likes = likes?.first,
+            likesRaw = likes?.second,
+            comments = comments?.first,
+            commentsRaw = comments?.second,
+            shares = shares?.first,
+            sharesRaw = shares?.second,
+            reposts = reposts?.first,
+            repostsRaw = reposts?.second,
         )
     }
 

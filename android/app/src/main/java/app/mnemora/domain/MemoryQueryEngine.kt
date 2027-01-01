@@ -285,7 +285,7 @@ object MemoryQueryEngine {
             parsed.keywords
         }
 
-        val itemMatches = items.mapNotNull { item ->
+        val scoredItems = items.mapNotNull { item ->
             if (parsed.startEpochMs != null && item.startTimeMs < parsed.startEpochMs) return@mapNotNull null
             if (parsed.endEpochMs != null && item.startTimeMs > parsed.endEpochMs) return@mapNotNull null
             if (parsed.apps.isNotEmpty() && parsed.apps.none { it.equals(item.appLabel, ignoreCase = true) }) {
@@ -301,6 +301,7 @@ object MemoryQueryEngine {
             val analysis = item.uniqueImageId?.let { analysesByImageId[it] }
             val searchable = buildString {
                 append(item.appLabel).append(' ')
+                append(item.contentType).append(' ')
                 append(item.title.orEmpty()).append(' ')
                 append(item.caption.orEmpty()).append(' ')
                 append(item.accountOrChannel.orEmpty()).append(' ')
@@ -318,8 +319,13 @@ object MemoryQueryEngine {
             val missingColour = parsed.colourWords.any { c -> !searchable.contains(c) }
             if (missingColour) return@mapNotNull null
 
-            val matchedKeywords = effectiveKeywords.filter { kw -> searchable.contains(kw) }
-            if (effectiveKeywords.isNotEmpty() && matchedKeywords.isEmpty()) return@mapNotNull null
+            val semantic = if (effectiveKeywords.isNotEmpty()) {
+                val sc = LocalSemanticEngine.scoreDocument(effectiveKeywords, searchable)
+                if (!sc.isMatch) return@mapNotNull null
+                sc
+            } else {
+                null
+            }
 
             val reasonParts = mutableListOf<String>()
             parsed.timeLabel?.let { reasonParts.add(it) }
@@ -328,10 +334,19 @@ object MemoryQueryEngine {
                 reasonParts.add(item.engagement.formatSummary())
             }
             if (parsed.colourWords.isNotEmpty()) reasonParts.add("colours: ${parsed.colourWords.joinToString(", ")}")
-            if (matchedKeywords.isNotEmpty()) reasonParts.add("matched: ${matchedKeywords.joinToString(", ")}")
+            if (semantic != null) {
+                if (semantic.directMatches.isNotEmpty()) {
+                    reasonParts.add("matched: ${semantic.directMatches.joinToString(", ")}")
+                }
+                if (semantic.conceptMatches.isNotEmpty()) {
+                    reasonParts.add("related: ${semantic.conceptMatches.joinToString(", ")}")
+                } else if (semantic.directMatches.isEmpty() && semantic.vectorSimilarity > 0.0) {
+                    reasonParts.add("similar (${(semantic.vectorSimilarity * 100).toInt()}%)")
+                }
+            }
             if (reasonParts.isEmpty()) reasonParts.add("recorded ${item.contentType}")
 
-            QueryMatchItem(
+            val match = QueryMatchItem(
                 id = item.id,
                 appLabel = item.appLabel,
                 contentType = item.contentType,
@@ -346,7 +361,11 @@ object MemoryQueryEngine {
                 matchReason = reasonParts.joinToString(" · "),
                 packageName = item.packageName,
             )
-        }.sortedByDescending { it.startTimeMs }
+            (semantic?.score ?: 0.5) to match
+        }
+        val itemMatches = scoredItems
+            .sortedWith(compareByDescending<Pair<Double, QueryMatchItem>> { if (effectiveKeywords.isNotEmpty()) (it.first * 10).toInt() else 0 }.thenByDescending { it.second.startTimeMs })
+            .map { it.second }
 
         val lowerQ = trimmed.lowercase()
         val asksNotification = lowerQ.contains("notification") || lowerQ.contains("alert") || lowerQ.contains("notified")

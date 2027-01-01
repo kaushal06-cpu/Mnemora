@@ -53,8 +53,13 @@ import app.mnemora.capture.IntentLaunchers
 import app.mnemora.capture.PermissionHelpers
 import app.mnemora.data.AppSwitchStore
 import app.mnemora.domain.AppSwitchFormatter
+import app.mnemora.domain.AppSwitchRecord
 import app.mnemora.domain.BrowserAndLinkRules
+import app.mnemora.domain.CaptureCompleteness
+import app.mnemora.domain.CaptureCompletenessRules
 import app.mnemora.domain.CapturedNotificationRecord
+import app.mnemora.domain.ContextReconstructor
+import app.mnemora.domain.NavigationTier
 import app.mnemora.domain.NotificationCaptureRules
 import app.mnemora.domain.ScreenItemRecord
 import kotlinx.coroutines.Dispatchers
@@ -82,6 +87,7 @@ fun SeenScreen(
     items: List<ScreenItemRecord>,
     notifications: List<CapturedNotificationRecord> = emptyList(),
     notificationListenerEnabled: Boolean = true,
+    switches: List<AppSwitchRecord> = emptyList(),
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -97,6 +103,7 @@ fun SeenScreen(
             store = store,
             item = item,
             allItems = items,
+            switches = switches,
             onDismiss = { selectedItem = null },
         )
     }
@@ -701,17 +708,37 @@ fun ScreenItemCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        val completeness = remember(item) { CaptureCompletenessRules.assess(item) }
+        val navTier = remember(item) {
+            BrowserAndLinkRules.navigationTier(
+                url = item.urlOrDeepLink,
+                linkOrigin = item.linkOrigin,
+                hasSearchableContent = !item.title.isNullOrBlank() ||
+                    !item.accountOrChannel.isNullOrBlank() ||
+                    !item.caption.isNullOrBlank() ||
+                    !item.searchWords.isNullOrBlank(),
+            )
+        }
         Text(
-            text = linkStatus,
+            text = "${BrowserAndLinkRules.navigationTierLabel(navTier)} · $linkStatus",
             style = MaterialTheme.typography.labelSmall,
-            color = if (item.linkOrigin == "not_captured" || item.urlOrDeepLink.isNullOrBlank()) {
-                Weld
-            } else {
-                Verdigris
+            color = when (navTier) {
+                NavigationTier.EXACT_DESTINATION -> Verdigris
+                NavigationTier.TARGETED_SEARCH -> Woad
+                NavigationTier.NOT_CAPTURED -> Weld
             },
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        if (completeness.level != CaptureCompleteness.COMPLETE) {
+            Text(
+                text = completeness.shortNote(),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -755,6 +782,7 @@ fun ScreenItemDetailDialog(
     store: AppSwitchStore,
     item: ScreenItemRecord,
     allItems: List<ScreenItemRecord> = emptyList(),
+    switches: List<AppSwitchRecord> = emptyList(),
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -763,8 +791,33 @@ fun ScreenItemDetailDialog(
     val activeItem = localOverride ?: allItems.firstOrNull { it.id == item.id } ?: item
     val dur = activeItem.durationMs()
     var showSeenBefore by remember(activeItem.id) { mutableStateOf(false) }
+    var showContextTimeline by remember(activeItem.id) { mutableStateOf(false) }
     val seenBeforeMatches = remember(activeItem.id, allItems) {
         app.mnemora.domain.Phase6Insights.seenBefore(activeItem, allItems)
+    }
+    val completeness = remember(activeItem) { CaptureCompletenessRules.assess(activeItem) }
+    val navTier = remember(activeItem) {
+        BrowserAndLinkRules.navigationTier(
+            url = activeItem.urlOrDeepLink,
+            linkOrigin = activeItem.linkOrigin,
+            hasSearchableContent = !activeItem.title.isNullOrBlank() ||
+                !activeItem.accountOrChannel.isNullOrBlank() ||
+                !activeItem.caption.isNullOrBlank() ||
+                !activeItem.searchWords.isNullOrBlank(),
+        )
+    }
+    val reconstructed = remember(activeItem.id, allItems, switches) {
+        ContextReconstructor.reconstructAround(
+            targetId = activeItem.id,
+            targetAppLabel = activeItem.appLabel,
+            targetContentType = activeItem.contentType,
+            targetSummary = activeItem.title ?: activeItem.caption ?: activeItem.accountOrChannel ?: activeItem.contentType,
+            targetStartMs = activeItem.startTimeMs,
+            targetEndMs = activeItem.endTimeMs,
+            targetTimezoneId = activeItem.timezoneId,
+            switches = switches,
+            items = allItems,
+        )
     }
 
     val openAccountUrl = remember(activeItem.appLabel, activeItem.accountOrChannel, activeItem.contentType) {
@@ -863,6 +916,8 @@ fun ScreenItemDetailDialog(
                     ItemDetailField("Caption / snippet", activeItem.caption.orEmpty())
                     ItemDetailField("Search words", activeItem.searchWords.orEmpty())
                     ItemDetailField("Likes / comments / shares / reposts", activeItem.engagement?.formatSummary().orEmpty())
+                    ItemDetailField("Capture status", completeness.shortNote())
+                    ItemDetailField("Navigation tier", BrowserAndLinkRules.navigationTierLabel(navTier))
                     ItemDetailField("Folder", activeItem.folder.orEmpty())
                     ItemDetailField("File name", activeItem.fileName.orEmpty())
                     ItemDetailField("Link", activeItem.urlOrDeepLink.orEmpty())
@@ -1020,6 +1075,38 @@ fun ScreenItemDetailDialog(
                             ) {
                                 Text("Open ${activeItem.appLabel}")
                             }
+                            if (!reconstructed.isEmpty()) {
+                                OutlinedButton(
+                                    onClick = { showContextTimeline = !showContextTimeline },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(if (showContextTimeline) "Hide before & after context" else "Show before & after context")
+                                }
+                                if (showContextTimeline) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f), RoundedCornerShape(6.dp))
+                                            .padding(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        (reconstructed.before + reconstructed.target + reconstructed.after).forEach { step ->
+                                            val prefix = when (step.relation) {
+                                                "before" -> "Before"
+                                                "target" -> "This item"
+                                                else -> "After"
+                                            }
+                                            val t = AppSwitchFormatter.formatClockTime(step.timestampMs, step.timezoneId)
+                                            Text(
+                                                text = "$prefix · $t · ${step.appLabel}: ${step.summary}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = if (step.relation == "target") FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (step.relation == "target") Woad else MaterialTheme.colorScheme.onSurface,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -1083,5 +1170,6 @@ private fun formatLinkOriginLabel(origin: String?): String = when (origin) {
     "profile_handle" -> "profile link (exact post URL not shared by app)"
     "mediastore" -> "exact (MediaStore URI)"
     "not_captured" -> "not available (app did not share post ID)"
-    else -> origin.orEmpty()
+    null, "" -> "unverified"
+    else -> "unverified ($origin)"
 }

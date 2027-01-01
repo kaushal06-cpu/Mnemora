@@ -58,6 +58,23 @@ android {
                 keyPassword = keyPasswordEnv
             }
         }
+        create("release") {
+            val keystorePath = System.getenv("MNEMORA_KEYSTORE_PATH")
+            val keystorePassword = System.getenv("MNEMORA_KEYSTORE_PASSWORD")
+            val keyAliasEnv = System.getenv("MNEMORA_KEY_ALIAS")
+            val keyPasswordEnv = System.getenv("MNEMORA_KEY_PASSWORD")
+            if (!keystorePath.isNullOrBlank() &&
+                !keystorePassword.isNullOrBlank() &&
+                !keyAliasEnv.isNullOrBlank() &&
+                !keyPasswordEnv.isNullOrBlank() &&
+                file(keystorePath).exists()
+            ) {
+                storeFile = file(keystorePath)
+                storePassword = keystorePassword
+                keyAlias = keyAliasEnv
+                keyPassword = keyPasswordEnv
+            }
+        }
     }
 
     buildTypes {
@@ -68,6 +85,10 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+            val releaseKey = signingConfigs.findByName("release")
+            if (releaseKey?.storeFile != null) {
+                signingConfig = releaseKey
+            }
         }
     }
 

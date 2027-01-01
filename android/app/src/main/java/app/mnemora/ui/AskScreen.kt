@@ -48,9 +48,11 @@ import app.mnemora.domain.AppSwitchRecord
 import app.mnemora.domain.BrowserAndLinkRules
 import app.mnemora.domain.CaptureGapRecord
 import app.mnemora.domain.CapturedNotificationRecord
+import app.mnemora.domain.ContextReconstructor
 import app.mnemora.domain.ImageAnalysisResult
 import app.mnemora.domain.MemoryQueryAnswer
 import app.mnemora.domain.MemoryQueryEngine
+import app.mnemora.domain.NavigationTier
 import app.mnemora.domain.QueryMatchItem
 import app.mnemora.domain.ScreenItemRecord
 
@@ -223,6 +225,8 @@ fun AskScreen(
                 AnswerCard(
                     store = store,
                     answer = answer,
+                    switches = switches,
+                    items = items,
                     onOpenUrl = { match, url ->
                         IntentLaunchers.openLink(context, match.appLabel, url, match.packageName)
                     },
@@ -257,6 +261,8 @@ fun AskScreen(
 private fun AnswerCard(
     store: AppSwitchStore,
     answer: MemoryQueryAnswer,
+    switches: List<AppSwitchRecord>,
+    items: List<ScreenItemRecord>,
     onOpenUrl: (QueryMatchItem, String) -> Unit,
     onFindInApp: (QueryMatchItem) -> Unit,
 ) {
@@ -287,6 +293,8 @@ private fun AnswerCard(
             QueryMatchRow(
                 store = store,
                 match = match,
+                switches = switches,
+                items = items,
                 onOpenUrl = { url -> onOpenUrl(match, url) },
                 onFindInApp = { onFindInApp(match) },
             )
@@ -298,9 +306,26 @@ private fun AnswerCard(
 private fun QueryMatchRow(
     store: AppSwitchStore,
     match: QueryMatchItem,
+    switches: List<AppSwitchRecord>,
+    items: List<ScreenItemRecord>,
     onOpenUrl: (String) -> Unit,
     onFindInApp: () -> Unit,
 ) {
+    var showContext by remember(match.id) { mutableStateOf(false) }
+    val reconstructed = remember(match.id, switches, items) {
+        ContextReconstructor.reconstructAround(
+            targetId = match.id,
+            targetAppLabel = match.appLabel,
+            targetContentType = match.contentType,
+            targetSummary = match.title,
+            targetStartMs = match.startTimeMs,
+            targetEndMs = null,
+            targetTimezoneId = match.timezoneId,
+            switches = switches,
+            items = items,
+            maxStepsEachSide = 2,
+        )
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -365,6 +390,22 @@ private fun QueryMatchRow(
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f),
         )
         val badge = BrowserAndLinkRules.linkBadgeLabel(match.urlOrDeepLink, match.linkOrigin)
+        val navTier = remember(match) {
+            BrowserAndLinkRules.navigationTier(
+                url = match.urlOrDeepLink,
+                linkOrigin = match.linkOrigin,
+                hasSearchableContent = match.title.isNotBlank() || !match.accountOrChannel.isNullOrBlank(),
+            )
+        }
+        Text(
+            text = BrowserAndLinkRules.navigationTierLabel(navTier),
+            style = MaterialTheme.typography.labelSmall,
+            color = when (navTier) {
+                NavigationTier.EXACT_DESTINATION -> Verdigris
+                NavigationTier.TARGETED_SEARCH -> Woad
+                NavigationTier.NOT_CAPTURED -> Weld
+            },
+        )
         DisableSelection {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -382,6 +423,35 @@ private fun QueryMatchRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+            }
+            if (!reconstructed.isEmpty()) {
+                OutlinedButton(onClick = { showContext = !showContext }) {
+                    Text(if (showContext) "Hide sequence" else "Before & after")
+                }
+                if (showContext) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp))
+                            .padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        (reconstructed.before + reconstructed.target + reconstructed.after).forEach { step ->
+                            val prefix = when (step.relation) {
+                                "before" -> "Before"
+                                "target" -> "Match"
+                                else -> "After"
+                            }
+                            val t = AppSwitchFormatter.formatClockTime(step.timestampMs, step.timezoneId)
+                            Text(
+                                text = "$prefix · $t · ${step.appLabel}: ${step.summary}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (step.relation == "target") FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (step.relation == "target") Woad else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                            )
+                        }
+                    }
                 }
             }
         }

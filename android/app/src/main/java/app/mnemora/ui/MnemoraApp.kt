@@ -365,6 +365,10 @@ fun MnemoraApp(vm: MnemoraViewModel = viewModel()) {
                             store = store,
                             health = health,
                             permissions = permissions,
+                            switches = switches,
+                            items = screenItems,
+                            notifications = notifications,
+                            gaps = gaps,
                             onRefresh = { refreshState(forceSync = true) },
                             onTogglePause = {
                                 CaptureKeepAliveService.setPaused(context, !health.isPaused)
@@ -407,6 +411,7 @@ fun MnemoraApp(vm: MnemoraViewModel = viewModel()) {
                             items = screenItems,
                             notifications = notifications,
                             notificationListenerEnabled = permissions.notificationListenerEnabled,
+                            switches = switches,
                         )
 
                         LoomTab.LOOSE_ENDS -> LooseEndsAndInsightsScreen(
@@ -1273,6 +1278,10 @@ private fun Phase1SettingsScreen(
     store: AppSwitchStore,
     health: CaptureHealthState,
     permissions: PermissionSnapshot,
+    switches: List<AppSwitchRecord>,
+    items: List<ScreenItemRecord>,
+    notifications: List<CapturedNotificationRecord>,
+    gaps: List<CaptureGapRecord>,
     onRefresh: () -> Unit,
     onTogglePause: () -> Unit,
     onRequestNotifications: () -> Unit,
@@ -1322,6 +1331,16 @@ private fun Phase1SettingsScreen(
                 permissions = permissions,
                 onRefresh = onRefresh,
                 onTogglePause = onTogglePause,
+            )
+        }
+        item {
+            MemoryControlCenterCard(
+                context = context,
+                store = store,
+                switches = switches,
+                items = items,
+                notifications = notifications,
+                gaps = gaps,
             )
         }
         item {
@@ -1449,6 +1468,118 @@ private fun Phase1SettingsScreen(
                 text = "Excluded automatically: banking, payment, wallet, UPI, password managers, and authenticator packages. Add private chat or custom apps above if you do not want them recorded.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.75f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MemoryControlCenterCard(
+    context: Context,
+    store: AppSwitchStore,
+    switches: List<AppSwitchRecord>,
+    items: List<ScreenItemRecord>,
+    notifications: List<CapturedNotificationRecord>,
+    gaps: List<CaptureGapRecord>,
+) {
+    val tierCounts = remember(items) {
+        var exact = 0
+        var search = 0
+        var missing = 0
+        items.forEach { item ->
+            when (
+                app.mnemora.domain.BrowserAndLinkRules.navigationTier(
+                    url = item.urlOrDeepLink,
+                    linkOrigin = item.linkOrigin,
+                    hasSearchableContent = !item.title.isNullOrBlank() ||
+                        !item.accountOrChannel.isNullOrBlank() ||
+                        !item.caption.isNullOrBlank() ||
+                        !item.searchWords.isNullOrBlank(),
+                )
+            ) {
+                app.mnemora.domain.NavigationTier.EXACT_DESTINATION -> exact++
+                app.mnemora.domain.NavigationTier.TARGETED_SEARCH -> search++
+                app.mnemora.domain.NavigationTier.NOT_CAPTURED -> missing++
+            }
+        }
+        Triple(exact, search, missing)
+    }
+    val completenessCounts = remember(items) {
+        var complete = 0
+        var partial = 0
+        var limited = 0
+        items.forEach { item ->
+            when (app.mnemora.domain.CaptureCompletenessRules.assess(item).level) {
+                app.mnemora.domain.CaptureCompleteness.COMPLETE -> complete++
+                app.mnemora.domain.CaptureCompleteness.PARTIAL -> partial++
+                app.mnemora.domain.CaptureCompleteness.LIMITED -> limited++
+            }
+        }
+        Triple(complete, partial, limited)
+    }
+    val redactedCount = remember(notifications) { notifications.count { it.isRedacted } }
+    val excludedCount = remember(store) { store.getUserExcludedPackages().size }
+    var verifyNote by remember { mutableStateOf<String?>(null) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+            .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = "Memory Control Center",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = "${switches.size} switches · ${items.size} items · ${notifications.size} alerts · ${gaps.size} gap(s) · $excludedCount custom excluded",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f),
+        )
+        Text(
+            text = "Capture completeness: ${completenessCounts.first} complete · ${completenessCounts.second} partial · ${completenessCounts.third} limited",
+            style = MaterialTheme.typography.labelSmall,
+            color = Woad,
+        )
+        Text(
+            text = "Link accuracy: ${tierCounts.first} exact · ${tierCounts.second} targeted search · ${tierCounts.third} not captured",
+            style = MaterialTheme.typography.labelSmall,
+            color = Verdigris,
+        )
+        Text(
+            text = "Privacy protection: $redactedCount OTP/2FA alert(s) auto-redacted. Banking, UPI, wallet & password apps are always blocked.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.76f),
+        )
+        Text(
+            text = "On-device processing: OCR, image labels, semantic search & context run locally. Note: Google ML Kit libraries may send non-content diagnostics to Google.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f),
+        )
+        OutlinedButton(
+            onClick = {
+                Thread {
+                    val referencedPaths = items.mapNotNull { it.encryptedSnapshotPath }.toSet()
+                    val snapDir = java.io.File(context.noBackupFilesDir, "snapshots")
+                    val filesOnDisk = snapDir.listFiles()?.count { it.isFile } ?: 0
+                    val orphaned = snapDir.listFiles()?.count { it.isFile && it.absolutePath !in referencedPaths } ?: 0
+                    val usedMb = store.estimateSnapshotStorageMb()
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        verifyNote = "Verified: ${referencedPaths.size} referenced snapshot(s), $filesOnDisk file(s) on disk (%.2f MB), $orphaned unreferenced.".format(usedMb)
+                    }
+                }.start()
+            },
+        ) {
+            Text("Verify vault & deletion")
+        }
+        verifyNote?.let { note ->
+            Text(
+                text = note,
+                style = MaterialTheme.typography.labelSmall,
+                color = Verdigris,
             )
         }
     }

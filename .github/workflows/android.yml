@@ -48,35 +48,51 @@ jobs:
               echo "MNEMORA_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD"
               echo "MNEMORA_KEY_ALIAS=$ANDROID_KEY_ALIAS"
               echo "MNEMORA_KEY_PASSWORD=$ANDROID_KEY_PASSWORD"
+              echo "HAS_RELEASE_KEYSTORE=true"
             } >> "$GITHUB_ENV"
-            echo "Signing APK with repository keystore secret."
+            echo "Signing shrunk release APK with repository keystore secret."
           else
-            echo "Signing secrets not set; building with standard Android debug key."
+            echo "HAS_RELEASE_KEYSTORE=false" >> "$GITHUB_ENV"
+            echo "Signing secrets not set; building standard Android debug APK."
           fi
 
       - name: Run unit tests
         run: gradle testDebugUnitTest --no-daemon --stacktrace
 
       - name: Build installable APK
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: |
+          if [ "$HAS_RELEASE_KEYSTORE" = "true" ]; then
+            gradle assembleRelease --no-daemon --stacktrace
+            APK_PATH="app/build/outputs/apk/release/app-release.apk"
+            BUILD_KIND="Signed, shrunk release APK"
+          else
+            gradle assembleDebug --no-daemon --stacktrace
+            APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+            BUILD_KIND="Debug APK (add keystore secrets for shrunk release builds)"
+          fi
+          {
+            echo "APK_PATH=$APK_PATH"
+            echo "BUILD_KIND=$BUILD_KIND"
+          } >> "$GITHUB_ENV"
 
       - name: Generate SHA-256 checksum for verified updates
         run: |
-          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
           if [ ! -f "$APK_PATH" ]; then
             echo "::error::Expected APK not found at $APK_PATH"
             exit 1
           fi
-          sha256sum "$APK_PATH" | awk '{print $1}' > "app/build/outputs/apk/debug/app-debug.apk.sha256"
-          echo "Generated SHA-256: $(cat app/build/outputs/apk/debug/app-debug.apk.sha256)"
+          SHA_PATH="${APK_PATH}.sha256"
+          sha256sum "$APK_PATH" | awk '{print $1}' > "$SHA_PATH"
+          echo "SHA_PATH=$SHA_PATH" >> "$GITHUB_ENV"
+          echo "Generated SHA-256 for $APK_PATH: $(cat "$SHA_PATH")"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: mnemora-apk
           path: |
-            android/app/build/outputs/apk/debug/*.apk
-            android/app/build/outputs/apk/debug/*.sha256
+            android/app/build/outputs/apk/*/*.apk
+            android/app/build/outputs/apk/*/*.sha256
           if-no-files-found: error
 
       - name: Publish release
@@ -85,8 +101,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="build-${{ github.run_number }}"
-          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
-          SHA_PATH="app/build/outputs/apk/debug/app-debug.apk.sha256"
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists; replacing assets cleanly."
             gh release upload "$TAG" "$APK_PATH" "$SHA_PATH" --clobber
@@ -94,7 +108,7 @@ jobs:
             gh release create "$TAG" "$APK_PATH" "$SHA_PATH" \
               --target "${{ github.sha }}" \
               --title "Build ${{ github.run_number }}" \
-              --notes "Automated Android APK build from commit ${{ github.sha }} (with SHA-256 checksum sidecar for verified in-app updates)." \
+              --notes "$BUILD_KIND from commit ${{ github.sha }} (with SHA-256 checksum sidecar for verified in-app updates)." \
               --latest
           fi
 
