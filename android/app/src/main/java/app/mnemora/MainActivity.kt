@@ -431,9 +431,11 @@ class MainActivity : FragmentActivity() {
                 }
             }
             else -> {
-                // Never lock the user out permanently if the phone has no screen lock configured.
-                lockStatus = getBiometricReadinessLabel()
-                unlocked = true
+                // Fail closed when no supported biometric/device credential is available.
+                // Do not silently bypass an enabled app lock because hardware or enrollment is missing.
+                lockStatus = getBiometricReadinessLabel() +
+                    " Set up a device PIN, pattern, password or biometric in Android Settings, then retry."
+                unlocked = false
             }
         }
     }
