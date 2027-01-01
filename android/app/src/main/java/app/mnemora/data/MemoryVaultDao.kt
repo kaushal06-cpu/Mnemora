@@ -73,4 +73,19 @@ interface MemoryVaultDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun setMeta(entry: CaptureMetaEntity)
+
+    @Query("SELECT * FROM captured_notifications ORDER BY postedAtMs DESC LIMIT :limit")
+    fun getRecentNotifications(limit: Int = 500): List<CapturedNotificationEntity>
+
+    @Query("SELECT * FROM captured_notifications WHERE dedupKey = :dedupKey LIMIT 1")
+    fun findNotificationByDedupKey(dedupKey: String): CapturedNotificationEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun upsertNotification(notification: CapturedNotificationEntity)
+
+    @Query("DELETE FROM captured_notifications WHERE id = :id")
+    fun deleteNotificationById(id: String)
+
+    @Query("DELETE FROM captured_notifications WHERE postedAtMs >= :startMs AND postedAtMs <= :endMs")
+    fun deleteNotificationsInRange(startMs: Long, endMs: Long): Int
 }

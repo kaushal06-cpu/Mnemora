@@ -101,3 +101,28 @@ data class CaptureMetaEntity(
     @PrimaryKey val key: String,
     val value: String,
 )
+
+@Entity(
+    tableName = "captured_notifications",
+    indices = [
+        Index(value = ["postedAtMs"]),
+        Index(value = ["packageName", "postedAtMs"]),
+        Index(value = ["dedupKey"]),
+    ],
+)
+data class CapturedNotificationEntity(
+    @PrimaryKey val id: String,
+    val packageName: String,
+    val appLabel: String,
+    val title: String? = null,
+    val text: String? = null,
+    val subText: String? = null,
+    val conversationTitle: String? = null,
+    val messagesSummary: String? = null,
+    val channelId: String? = null,
+    val category: String? = null,
+    val postedAtMs: Long,
+    val timezoneId: String,
+    val dedupKey: String,
+    val isRedacted: Boolean = false,
+)

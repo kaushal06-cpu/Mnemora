@@ -1,16 +1,17 @@
 package app.mnemora.capture
 
+import app.mnemora.domain.BrowserAndLinkRules
 import app.mnemora.domain.ScreenItemRules
 
 data class AdapterExtraction(
     val appLabel: String,
-    val contentType: String, // "video" | "reel" | "pin" | "photo" | "page" | "search" | "chat" | "item"
+    val contentType: String, // "video" | "reel" | "story" | "post" | "ad" | "profile" | "pin" | "page" | "search" | "chat" | "photo" | "item"
     val title: String?,
     val caption: String?,
     val folder: String?,
     val accountOrChat: String?,
     val urlOrDeepLink: String?,
-    val linkOrigin: String?, // "chrome_bar" | "chrome_bar_partial" | "not_captured" | null
+    val linkOrigin: String?, // "chrome_bar" | "chrome_bar_partial" | "profile_handle" | "not_captured" | null
     val searchQuery: String?,
     val isIncognito: Boolean = false,
     val uncertain: Boolean = false,
@@ -48,6 +49,9 @@ object AppAdapterRegistry {
         "null", "undefined", "none", "true", "false", "n/a",
         "original audio", "audio", "send", "repost", "reply", "next", "prev",
         "go back", "navigate up", "more options", "double tap to like",
+        "type a message", "message", "voice message", "attach", "camera",
+        "call", "video call", "status", "updates", "communities", "chats",
+        "connect", "network", "jobs", "post", "my network",
     )
 
     private val noisyScreenItemSubstrings = listOf(
@@ -58,6 +62,7 @@ object AppAdapterRegistry {
 
     private val pointerNoiseRegex = Regex("""^pointer\s*,\s*page\s+\d+\s+of\s+\d+$""", RegexOption.IGNORE_CASE)
     private val pureCounterRegex = Regex("""^[\d.,kKmMbB+:\s/•·|-]+$""")
+    private val clockLineRegex = Regex("""^\d{1,2}:\d{2}\s*(am|pm)?$""", RegexOption.IGNORE_CASE)
 
     fun isHomeScreenPackage(packageName: String): Boolean {
         val lower = packageName.lowercase()
@@ -96,8 +101,9 @@ object AppAdapterRegistry {
         youtubeAdapter("YouTube", setOf("com.google.android.youtube")),
         instagramAdapter("Instagram", setOf("com.instagram.android")),
         pinterestAdapter("Pinterest", setOf("com.pinterest")),
+        linkedinAdapter("LinkedIn", setOf("com.linkedin.android")),
+        whatsappAdapter("WhatsApp", setOf("com.whatsapp", "com.whatsapp.w4b")),
         chatAdapter("Telegram", setOf("org.telegram.messenger", "org.telegram.messenger.web")),
-        chatAdapter("WhatsApp", setOf("com.whatsapp", "com.whatsapp.w4b")),
         redditAdapter("Reddit", setOf("com.reddit.frontpage")),
         xAdapter("X", setOf("com.twitter.android")),
     )
@@ -112,7 +118,8 @@ object AppAdapterRegistry {
             value.length >= 2 &&
                 value.lowercase() !in boilerplateLabels &&
                 !pointerNoiseRegex.matches(value) &&
-                !pureCounterRegex.matches(value)
+                !pureCounterRegex.matches(value) &&
+                !clockLineRegex.matches(value)
         }
         .distinct()
 
@@ -205,16 +212,48 @@ object AppAdapterRegistry {
         override fun extract(visibleTexts: List<String>, viewIds: Map<String, String>): AdapterExtraction {
             val search = findByIdContains(viewIds, "search_edit_text", "search_src_text")
             val clean = cleanTexts(visibleTexts).filter { it != search }
-            val isShort = clean.any { it.equals("Shorts", ignoreCase = true) } ||
-                viewIds.keys.any { it.contains("reel", ignoreCase = true) }
-            val account = findByIdContains(viewIds, "channel_name", "owner_text", "reel_player_channel")
-                ?: clean.firstOrNull { it.startsWith("@") }
-            val title = findByIdContains(viewIds, "title", "reel_player_title")
-                ?: clean.firstOrNull { it != account && it.length >= 6 }
+            val keySet = viewIds.keys.map { it.lowercase() }
+            val isAd = keySet.any { it.contains("ad_badge") || it.contains("sponsored") } ||
+                clean.any { it.equals("Sponsored", ignoreCase = true) || it.equals("Ad", ignoreCase = true) }
+            val isShort = !isAd && (
+                clean.any { it.equals("Shorts", ignoreCase = true) } ||
+                    keySet.any { it.contains("reel") }
+                )
+            val account = findByIdContains(
+                viewIds,
+                "reel_player_channel",
+                "channel_name",
+                "owner_text",
+                "channel_handle",
+                ignoreKeysContaining = listOf("timestamp", "views", "subscribe"),
+            ) ?: clean.firstOrNull { it.startsWith("@") && BrowserAndLinkRules.strictHandleOrNull(it) != null }
+            val title = findByIdContains(
+                viewIds,
+                "reel_player_title",
+                "video_title",
+                "player_title",
+                "title",
+                ignoreKeysContaining = listOf("channel", "toolbar", "tab", "timestamp"),
+            ) ?: clean.firstOrNull {
+                it != account &&
+                    it.length >= 6 &&
+                    !it.equals("Sponsored", ignoreCase = true) &&
+                    !it.endsWith("views", ignoreCase = true)
+            }
+            val channelUrl = BrowserAndLinkRules.buildOpenAccountUrl("YouTube", account)
+            val combinedSearch = search ?: BrowserAndLinkRules.buildExactContentQuery(
+                appLabel = label,
+                contentType = if (isShort) "reel" else "video",
+                title = title,
+                accountOrChannel = account,
+                caption = null,
+                searchWords = null,
+            )
             return AdapterExtraction(
                 appLabel = label,
                 contentType = when {
                     !search.isNullOrBlank() -> "search"
+                    isAd -> "ad"
                     isShort -> "reel"
                     else -> "video"
                 },
@@ -222,15 +261,14 @@ object AppAdapterRegistry {
                 caption = null,
                 folder = null,
                 accountOrChat = account,
-                urlOrDeepLink = null,
-                linkOrigin = "not_captured", // Phase 3 optional YouTube Data API search
-                searchQuery = search,
+                urlOrDeepLink = null, // Never guess a YouTube video ID; channel handle opens via Open account
+                linkOrigin = if (channelUrl != null) "not_captured" else "not_captured",
+                searchQuery = if (!search.isNullOrBlank()) search else combinedSearch,
                 uncertain = title == null && account == null,
             )
         }
     }
 
-    private val igHandleRegex = Regex("""^[A-Za-z0-9._]{2,30}$""")
     private val igByAuthorRegex = Regex(
         """(?:\d+\s+photos?|photo|video|reel|clip|story|post|carousel)\s+by\s+(@?[A-Za-z0-9._ ]+?)(?:\s+at\s+row\b|\s+on\s+\w+|\s*[,•·]|$)""",
         RegexOption.IGNORE_CASE,
@@ -244,7 +282,7 @@ object AppAdapterRegistry {
         val raw = candidate?.trim()?.removePrefix("@") ?: return false
         if (raw.lowercase() in boilerplateLabels) return false
         if (raw.contains(' ')) return false
-        return igHandleRegex.matches(raw) && raw.any { it.isLetter() }
+        return BrowserAndLinkRules.strictHandleOrNull(raw) != null
     }
 
     private fun instagramAdapter(label: String, pkgs: Set<String>): AppAdapter = object : AppAdapter {
@@ -255,18 +293,26 @@ object AppAdapterRegistry {
             val clean = cleanTexts(visibleTexts).filter { it != search }
 
             val keySet = viewIds.keys.map { it.lowercase() }
-            val isStory = keySet.any {
-                it.contains("reel_viewer") ||
-                    it.contains("story_") ||
-                    it.contains("story_viewer") ||
-                    it.contains("reply_composer") ||
-                    it.contains("direct_reply")
+            val isAd = keySet.any {
+                it.contains("sponsored") || it.contains("ad_tag") || it.contains("ad_label")
             } || clean.any {
-                igStoryRegex.containsMatchIn(it) ||
-                    it.contains("Send message", ignoreCase = true) ||
-                    it.startsWith("Reply to ", ignoreCase = true) ||
-                    it.equals("Your story", ignoreCase = true)
+                it.equals("Sponsored", ignoreCase = true) ||
+                    it.startsWith("Paid partnership", ignoreCase = true)
             }
+            val isStory = !isAd && (
+                keySet.any {
+                    it.contains("reel_viewer") ||
+                        it.contains("story_") ||
+                        it.contains("story_viewer") ||
+                        it.contains("reply_composer") ||
+                        it.contains("direct_reply")
+                } || clean.any {
+                    igStoryRegex.containsMatchIn(it) ||
+                        it.contains("Send message", ignoreCase = true) ||
+                        it.startsWith("Reply to ", ignoreCase = true) ||
+                        it.equals("Your story", ignoreCase = true)
+                }
+                )
             val isReel = !isStory && (
                 keySet.any { it.contains("clips") || it.contains("reel_player") || it.contains("clips_author") } ||
                     visibleTexts.any { it.contains("Original audio", ignoreCase = true) || it.startsWith("Reel by ", ignoreCase = true) }
@@ -274,10 +320,10 @@ object AppAdapterRegistry {
             val isVideo = !isStory && !isReel && visibleTexts.any {
                 it.startsWith("Video by ", ignoreCase = true)
             }
-            val isProfile = !isStory && !isReel && keySet.any {
+            val isProfile = !isStory && !isReel && !isAd && keySet.any {
                 it.contains("profile_header") || it.contains("action_bar_title")
             } && clean.any { it.equals("Posts", ignoreCase = true) || it.equals("Followers", ignoreCase = true) }
-            val isPost = !isStory && !isReel && !isVideo && !isProfile && visibleTexts.any {
+            val isPost = !isStory && !isReel && !isVideo && !isProfile && !isAd && visibleTexts.any {
                 igByAuthorRegex.containsMatchIn(it)
             }
 
@@ -292,7 +338,7 @@ object AppAdapterRegistry {
                 ignoreKeysContaining = listOf("location", "secondary", "subtitle", "timestamp", "music"),
             )
 
-            // 2. Also parse author name/handle from accessibility labels ("10 photos by Pravin Mali at row 1, column 1").
+            // 2. Parse author name/handle from accessibility labels ("10 photos by Pravin Mali at row 1, column 1").
             val byAuthor = clean.firstNotNullOfOrNull { line ->
                 igByAuthorRegex.find(line)?.groupValues?.getOrNull(1)?.trim()
             }
@@ -303,7 +349,6 @@ object AppAdapterRegistry {
             // 3. Explicit @handle anywhere in visible text.
             val atHandle = clean.firstOrNull { it.startsWith("@") && isLikelyInstagramHandle(it) }
 
-            // Choose the most trustworthy creator identifier: exact handle beats plain display name.
             val account = when {
                 isLikelyInstagramHandle(idUsername) -> idUsername!!.trim()
                 atHandle != null -> atHandle.trim()
@@ -312,7 +357,9 @@ object AppAdapterRegistry {
                 !byAuthor.isNullOrBlank() -> byAuthor
                 !storyAuthor.isNullOrBlank() -> storyAuthor
                 !idUsername.isNullOrBlank() -> idUsername
-                else -> clean.firstOrNull { isLikelyInstagramHandle(it) && (it.contains('_') || it.contains('.') || it.all { ch -> ch.isLowerCase() || ch.isDigit() }) }
+                else -> clean.firstOrNull {
+                    isLikelyInstagramHandle(it) && (it.contains('_') || it.contains('.') || it.all { ch -> ch.isLowerCase() || ch.isDigit() })
+                }
             }?.removePrefix("@")?.takeIf { it.isNotBlank() }
 
             val handleForUrl = account?.takeIf { isLikelyInstagramHandle(it) }
@@ -326,6 +373,8 @@ object AppAdapterRegistry {
             ) ?: clean.firstOrNull {
                 it != account &&
                     it != "@$account" &&
+                    !it.equals("Sponsored", ignoreCase = true) &&
+                    !it.startsWith("Paid partnership", ignoreCase = true) &&
                     it.length >= 8 &&
                     !it.endsWith("ago", ignoreCase = true) &&
                     !it.contains("at row ", ignoreCase = true)
@@ -333,6 +382,7 @@ object AppAdapterRegistry {
 
             val contentType = when {
                 !search.isNullOrBlank() -> "search"
+                isAd -> "ad"
                 isStory -> "story"
                 isReel -> "reel"
                 isVideo -> "video"
@@ -343,8 +393,7 @@ object AppAdapterRegistry {
 
             // Build an exact profile/story URL ONLY when we have a real, space-free Instagram handle.
             val profileUrl = handleForUrl?.let { handle ->
-                if (contentType == "story") "https://www.instagram.com/stories/$handle/"
-                else "https://www.instagram.com/$handle/"
+                BrowserAndLinkRules.buildOpenAccountUrl("Instagram", handle, contentType)
             }
 
             val displayAccount = account?.let { if (isLikelyInstagramHandle(it)) "@$it" else it }
@@ -352,6 +401,7 @@ object AppAdapterRegistry {
             val titleText = when {
                 !search.isNullOrBlank() -> search
                 isStory && displayAccount != null -> "Story by $displayAccount"
+                isAd && displayAccount != null -> "Ad by $displayAccount"
                 isProfile && displayAccount != null -> "$displayAccount profile"
                 !caption.isNullOrBlank() -> caption.take(90)
                 displayAccount != null -> "${contentType.replaceFirstChar { it.uppercase() }} by $displayAccount"
@@ -421,6 +471,114 @@ object AppAdapterRegistry {
         }
     }
 
+    private fun linkedinAdapter(label: String, pkgs: Set<String>): AppAdapter = object : AppAdapter {
+        override val packageNames = pkgs
+        override val appLabel = label
+        override fun extract(visibleTexts: List<String>, viewIds: Map<String, String>): AdapterExtraction {
+            val search = findByIdContains(viewIds, "search_bar_text", "search_src_text", "search_box")
+            val clean = cleanTexts(visibleTexts).filter { it != search }
+            val keySet = viewIds.keys.map { it.lowercase() }
+            val isAd = clean.any { it.equals("Promoted", ignoreCase = true) }
+            val isProfile = keySet.any {
+                it.contains("profile_top_card") || it.contains("member_name")
+            } && !isAd
+            val author = findByIdContains(
+                viewIds,
+                "feed_render_item_actor_name",
+                "actor_name",
+                "profile_name",
+                "entity_title",
+                ignoreKeysContaining = listOf("timestamp", "subtitle", "headline"),
+            ) ?: clean.firstOrNull {
+                !it.equals("Promoted", ignoreCase = true) &&
+                    !it.equals("Follow", ignoreCase = true) &&
+                    !it.endsWith("ago", ignoreCase = true) &&
+                    it.length in 2..60
+            }
+            val postText = findByIdContains(
+                viewIds,
+                "feed_render_item_text",
+                "commentary",
+                "post_text",
+                "description",
+                ignoreKeysContaining = listOf("timestamp", "subtitle"),
+            ) ?: clean.firstOrNull {
+                it != author &&
+                    !it.equals("Promoted", ignoreCase = true) &&
+                    !it.endsWith("connections", ignoreCase = true) &&
+                    !it.endsWith("followers", ignoreCase = true) &&
+                    it.length >= 12
+            }
+            val visibleUrl = clean.firstOrNull {
+                it.contains("linkedin.com/", ignoreCase = true) && BrowserAndLinkRules.isSafeWebUrl(it)
+            }
+            val contentType = when {
+                !search.isNullOrBlank() -> "search"
+                isAd -> "ad"
+                isProfile -> "profile"
+                else -> "post"
+            }
+            return AdapterExtraction(
+                appLabel = label,
+                contentType = contentType,
+                title = postText?.take(90) ?: author,
+                caption = postText,
+                folder = null,
+                accountOrChat = author,
+                urlOrDeepLink = visibleUrl, // Never guess LinkedIn post IDs
+                linkOrigin = if (visibleUrl != null) "chrome_bar" else "not_captured",
+                searchQuery = search,
+                uncertain = author == null && postText == null,
+            )
+        }
+    }
+
+    private fun whatsappAdapter(label: String, pkgs: Set<String>): AppAdapter = object : AppAdapter {
+        override val packageNames = pkgs
+        override val appLabel = label
+        override fun extract(visibleTexts: List<String>, viewIds: Map<String, String>): AdapterExtraction {
+            val search = findByIdContains(viewIds, "search_src_text", "search_input", "search_field")
+            val clean = cleanTexts(visibleTexts).filter { it != search }
+            val contact = findByIdContains(
+                viewIds,
+                "conversation_contact_name",
+                "conversations_row_contact_name",
+                "toolbar_title",
+                "chat_title",
+                ignoreKeysContaining = listOf("status", "subtitle", "date", "time"),
+            ) ?: clean.firstOrNull { it.length in 2..60 }
+
+            val messageSnippet = findByIdContains(
+                viewIds,
+                "message_text",
+                "single_msg_tv",
+                "conversations_row_message",
+                ignoreKeysContaining = listOf("date", "time", "status", "count"),
+            ) ?: clean.lastOrNull {
+                it != contact &&
+                    it.length >= 3 &&
+                    !it.equals("last seen", ignoreCase = true) &&
+                    !it.startsWith("last seen ", ignoreCase = true) &&
+                    !it.equals("online", ignoreCase = true) &&
+                    !it.equals("typing…", ignoreCase = true) &&
+                    !it.equals("typing...", ignoreCase = true)
+            }
+
+            return AdapterExtraction(
+                appLabel = label,
+                contentType = if (!search.isNullOrBlank()) "search" else "chat",
+                title = contact,
+                caption = messageSnippet?.take(200),
+                folder = null,
+                accountOrChat = contact,
+                urlOrDeepLink = null, // Never guess a phone number or wa.me link
+                linkOrigin = "not_captured",
+                searchQuery = search,
+                uncertain = contact == null,
+            )
+        }
+    }
+
     private fun chatAdapter(label: String, pkgs: Set<String>): AppAdapter = object : AppAdapter {
         override val packageNames = pkgs
         override val appLabel = label
@@ -429,11 +587,12 @@ object AppAdapterRegistry {
             val clean = cleanTexts(visibleTexts).filter { it != search }
             val chatName = findByIdContains(viewIds, "conversation_contact_name", "toolbar_title", "chat_title")
                 ?: clean.firstOrNull()
+            val snippet = clean.lastOrNull { it != chatName && it.length >= 4 }
             return AdapterExtraction(
                 appLabel = label,
                 contentType = if (!search.isNullOrBlank()) "search" else "chat",
                 title = chatName,
-                caption = null,
+                caption = snippet?.take(200),
                 folder = null,
                 accountOrChat = chatName,
                 urlOrDeepLink = null,

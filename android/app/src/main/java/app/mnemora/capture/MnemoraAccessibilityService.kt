@@ -65,8 +65,12 @@ class MnemoraAccessibilityService : AccessibilityService() {
         store.setAccessibilityConnected(true)
         registerScreenReceiver()
         if (store.isFirstRunExclusionsCompleted()) {
-            mediaImporter.syncRecentUsageSwitches(store, hoursBack = 24)
-            mediaImporter.syncRecentCreatedMediaFiles(store, lookbackHours = 24)
+            Thread {
+                runCatching {
+                    mediaImporter.syncRecentUsageSwitches(store, hoursBack = 24)
+                    mediaImporter.syncRecentCreatedMediaFiles(store, lookbackHours = 24)
+                }
+            }.apply { isDaemon = true; name = "mnemora-acc-sync" }.start()
         }
         CaptureKeepAliveService.ensureRunning(this)
     }
@@ -336,29 +340,6 @@ class MnemoraAccessibilityService : AccessibilityService() {
             activeItem = newItem
             activeSignature = signature
             store.upsertScreenItem(newItem)
-
-            // Automatically match YouTube videos using the user's own API key (cached in SQLCipher).
-            if (windowPkg == "com.google.android.youtube" &&
-                (newItem.contentType == "video" || newItem.contentType == "reel") &&
-                !newItem.title.isNullOrBlank() &&
-                !store.getYouTubeApiKey().isNullOrBlank()
-            ) {
-                val itemIdForLookup = newItem.id
-                val titleForLookup = newItem.title
-                val channelForLookup = newItem.accountOrChannel
-                val durationForLookup = newItem.mediaDurationMs
-                Thread {
-                    runCatching {
-                        app.mnemora.browser.YouTubeLookupClient.lookupAndSave(
-                            store = store,
-                            itemId = itemIdForLookup,
-                            title = titleForLookup,
-                            channel = channelForLookup,
-                            targetDurationMs = durationForLookup,
-                        )
-                    }
-                }.apply { isDaemon = true; name = "mnemora-yt-auto" }.start()
-            }
 
             // Capture a settled, window-verified screenshot for the new item.
             // Delay briefly so transition animations finish and verify both itemId and window package

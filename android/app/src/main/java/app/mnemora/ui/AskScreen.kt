@@ -38,12 +38,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import app.mnemora.browser.MnemoraBrowserActivity
+import app.mnemora.capture.IntentLaunchers
 import app.mnemora.data.AppSwitchStore
 import app.mnemora.domain.AppSwitchFormatter
 import app.mnemora.domain.AppSwitchRecord
 import app.mnemora.domain.BrowserAndLinkRules
 import app.mnemora.domain.CaptureGapRecord
+import app.mnemora.domain.CapturedNotificationRecord
 import app.mnemora.domain.ImageAnalysisResult
 import app.mnemora.domain.MemoryQueryAnswer
 import app.mnemora.domain.MemoryQueryEngine
@@ -60,6 +61,7 @@ fun AskScreen(
     gaps: List<CaptureGapRecord>,
     analyses: Map<String, ImageAnalysisResult>,
     history: List<MemoryQueryAnswer>,
+    notifications: List<CapturedNotificationRecord> = emptyList(),
 ) {
     val context = LocalContext.current
     var voiceNote by remember { mutableStateOf<String?>(null) }
@@ -82,6 +84,7 @@ fun AskScreen(
                     gaps = gaps,
                     analysesByImageId = analyses,
                     previousAnswer = history.firstOrNull(),
+                    notifications = notifications,
                 )
                 store.saveAskAnswer(ans)
             }
@@ -98,6 +101,7 @@ fun AskScreen(
             gaps = gaps,
             analysesByImageId = analyses,
             previousAnswer = history.firstOrNull(),
+            notifications = notifications,
         )
         store.saveAskAnswer(ans)
         onDraftChange("")
@@ -108,24 +112,24 @@ fun AskScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item {
+        item(key = "ask-header") {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(text = "Ask", style = MaterialTheme.typography.headlineMedium)
                 Text(
-                    text = "Ask in plain words about apps, reels, photos, or times. Everything stays on your phone.",
+                    text = "Ask in plain words about apps, reels, posts, chats, notifications, or times. Everything stays on your phone.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
                 )
             }
         }
 
-        item {
+        item(key = "ask-input") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = draft,
                     onValueChange = onDraftChange,
                     label = { Text("Ask a question (typed or spoken)") },
-                    placeholder = { Text("e.g. What did I open after Telegram?") },
+                    placeholder = { Text("e.g. What notification did I get from WhatsApp?") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -173,7 +177,7 @@ fun AskScreen(
         }
 
         if (history.isEmpty()) {
-            item {
+            item(key = "ask-examples") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -188,11 +192,11 @@ fun AskScreen(
                     Text("Examples you can try", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     listOf(
                         "What am I doing now?",
+                        "What notification did I get from WhatsApp?",
                         "Which YouTube Short was I watching at 9 pm?",
                         "What was I doing in Pinterest yesterday?",
                         "Show the image I saw on Instagram this morning",
                         "What did I open after Telegram?",
-                        "And after that?",
                     ).forEach { example ->
                         OutlinedButton(
                             onClick = { submitQuestion(example) },
@@ -204,12 +208,33 @@ fun AskScreen(
                 }
             }
         } else {
-            items(history, key = { it.id }) { answer ->
+            items(history, key = { it.id }, contentType = { "answer" }) { answer ->
                 AnswerCard(
                     store = store,
                     answer = answer,
-                    onOpenUrl = { appLabel, url ->
-                        app.mnemora.capture.IntentLaunchers.openLink(context, appLabel, url)
+                    onOpenUrl = { match, url ->
+                        IntentLaunchers.openLink(context, match.appLabel, url, match.packageName)
+                    },
+                    onFindInApp = { match ->
+                        val q = BrowserAndLinkRules.buildExactContentQuery(
+                            appLabel = match.appLabel,
+                            contentType = match.contentType,
+                            title = match.title,
+                            accountOrChannel = match.accountOrChannel,
+                            caption = match.description,
+                            searchWords = null,
+                        )
+                        if (!q.isNullOrBlank()) {
+                            IntentLaunchers.searchInApp(
+                                context = context,
+                                appLabel = match.appLabel,
+                                query = q,
+                                fallbackUrl = BrowserAndLinkRules.buildSearchUrl(match.appLabel, q),
+                                packageName = match.packageName,
+                            )
+                        } else {
+                            IntentLaunchers.openApp(context, match.packageName, match.appLabel)
+                        }
                     },
                 )
             }
@@ -221,7 +246,8 @@ fun AskScreen(
 private fun AnswerCard(
     store: AppSwitchStore,
     answer: MemoryQueryAnswer,
-    onOpenUrl: (String?, String) -> Unit,
+    onOpenUrl: (QueryMatchItem, String) -> Unit,
+    onFindInApp: (QueryMatchItem) -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -247,7 +273,12 @@ private fun AnswerCard(
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),
         )
         answer.matches.forEach { match ->
-            QueryMatchRow(store = store, match = match, onOpenUrl = { url -> onOpenUrl(match.appLabel, url) })
+            QueryMatchRow(
+                store = store,
+                match = match,
+                onOpenUrl = { url -> onOpenUrl(match, url) },
+                onFindInApp = { onFindInApp(match) },
+            )
         }
     }
 }
@@ -257,6 +288,7 @@ private fun QueryMatchRow(
     store: AppSwitchStore,
     match: QueryMatchItem,
     onOpenUrl: (String) -> Unit,
+    onFindInApp: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -271,6 +303,7 @@ private fun QueryMatchRow(
             EncryptedSnapshotImage(
                 store = store,
                 encryptedPath = snapPath,
+                maxDimPx = 480,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(140.dp)
@@ -311,6 +344,8 @@ private fun QueryMatchRow(
                 text = match.description,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         Text(
@@ -319,21 +354,23 @@ private fun QueryMatchRow(
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f),
         )
         val badge = BrowserAndLinkRules.linkBadgeLabel(match.urlOrDeepLink, match.linkOrigin)
-        if (!match.urlOrDeepLink.isNullOrBlank() && BrowserAndLinkRules.isSafeWebUrl(match.urlOrDeepLink)) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (!match.urlOrDeepLink.isNullOrBlank() && BrowserAndLinkRules.isSafeWebUrl(match.urlOrDeepLink)) {
                 OutlinedButton(onClick = { onOpenUrl(match.urlOrDeepLink) }) {
                     Text("Open ($badge)")
                 }
             }
-        } else {
-            Text(
-                text = "link: not available",
-                style = MaterialTheme.typography.labelSmall,
-                color = Weld,
-            )
+            OutlinedButton(onClick = onFindInApp) {
+                Text(
+                    if (match.contentType == "notification") "Open ${match.appLabel}"
+                    else BrowserAndLinkRules.findActionLabel(match.appLabel, match.contentType),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

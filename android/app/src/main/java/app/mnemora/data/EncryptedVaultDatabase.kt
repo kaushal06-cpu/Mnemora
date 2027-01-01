@@ -20,8 +20,9 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         AskHistoryEntity::class,
         CorrectionRuleEntity::class,
         CaptureMetaEntity::class,
+        CapturedNotificationEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class EncryptedVaultDatabase : RoomDatabase() {
@@ -40,6 +41,34 @@ abstract class EncryptedVaultDatabase : RoomDatabase() {
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_memory_events_uniqueImageId ON memory_events(uniqueImageId)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_unique_images_sha256 ON unique_images(sha256)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_unique_images_firstSeenMs ON unique_images(firstSeenMs)")
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS captured_notifications (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        packageName TEXT NOT NULL,
+                        appLabel TEXT NOT NULL,
+                        title TEXT,
+                        text TEXT,
+                        subText TEXT,
+                        conversationTitle TEXT,
+                        messagesSummary TEXT,
+                        channelId TEXT,
+                        category TEXT,
+                        postedAtMs INTEGER NOT NULL,
+                        timezoneId TEXT NOT NULL,
+                        dedupKey TEXT NOT NULL,
+                        isRedacted INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_captured_notifications_postedAtMs ON captured_notifications(postedAtMs)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_captured_notifications_packageName_postedAtMs ON captured_notifications(packageName, postedAtMs)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_captured_notifications_dedupKey ON captured_notifications(dedupKey)")
             }
         }
 
@@ -62,7 +91,7 @@ abstract class EncryptedVaultDatabase : RoomDatabase() {
                 DB_NAME,
             )
                 .openHelperFactory(factory)
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
         }
     }

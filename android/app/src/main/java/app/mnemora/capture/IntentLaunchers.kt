@@ -10,8 +10,8 @@ import android.widget.Toast
 
 /**
  * Targets the exact installed app (by recorded packageName first, then app label fallback)
- * for opening profiles/stories/reels/videos, searching inside the app, and jumping back
- * into any previously used application.
+ * for opening exact saved links, profiles/stories/channels, searching inside the app with the
+ * exact captured text, copying text cleanly, and jumping back into any previously used app.
  */
 object IntentLaunchers {
 
@@ -19,6 +19,7 @@ object IntentLaunchers {
         "YouTube" to "com.google.android.youtube",
         "Instagram" to "com.instagram.android",
         "Pinterest" to "com.pinterest",
+        "LinkedIn" to "com.linkedin.android",
         "X" to "com.twitter.android",
         "Reddit" to "com.reddit.frontpage",
         "Chrome" to "com.android.chrome",
@@ -38,6 +39,17 @@ object IntentLaunchers {
     private fun isInstalled(context: Context, pkg: String): Boolean =
         runCatching { context.packageManager.getPackageInfo(pkg, 0) }.isSuccess
 
+    fun copyToClipboard(context: Context, label: String, text: String, toastMessage: String? = null) {
+        if (text.isBlank()) return
+        runCatching {
+            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cb?.setPrimaryClip(ClipData.newPlainText(label, text))
+            if (!toastMessage.isNullOrBlank()) {
+                Toast.makeText(context, toastMessage, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     /** Launches the exact app you were using, returning true if opened. */
     fun openApp(context: Context, packageName: String?, appLabel: String? = null): Boolean {
         val pkg = resolvePackage(appLabel, packageName) ?: return false
@@ -51,7 +63,7 @@ object IntentLaunchers {
     }
 
     /**
-     * Opens a profile, story, reel, pin, or video URL inside its real app when installed,
+     * Opens an exact URL, profile, story, channel, or post link inside its real app when installed,
      * falling back to the system browser only if the app isn't available.
      */
     fun openLink(
@@ -89,9 +101,10 @@ object IntentLaunchers {
 
     /**
      * Searches inside the exact app you were using:
-     * - YouTube / Google / Chrome support direct search intents.
-     * - Instagram / Pinterest / Reddit / X don't expose a reliable public search-text intent across
-     *   all versions, so we copy the search text to clipboard, show a clear hint, and open the exact app!
+     * - YouTube supports direct ACTION_SEARCH with exact "<title> <channel>" (no API key needed!).
+     * - LinkedIn / Pinterest / Reddit / X accept direct in-app search URLs.
+     * - WhatsApp / Instagram / apps without public search intents copy the exact captured text
+     *   to the clipboard, show a clear hint, and open the exact app package immediately.
      */
     fun searchInApp(
         context: Context,
@@ -113,8 +126,8 @@ object IntentLaunchers {
         }
 
         if (pkg != null && isInstalled(context, pkg)) {
-            // Try direct in-app search URL first for apps that handle their own search routes.
-            val supportsDirectSearchUrl = appLabel in setOf("YouTube", "Pinterest", "Reddit", "X")
+            // Try direct in-app search URL for apps that expose reliable search routes.
+            val supportsDirectSearchUrl = appLabel in setOf("YouTube", "Pinterest", "LinkedIn", "Reddit", "X")
             if (supportsDirectSearchUrl && !fallbackUrl.isNullOrBlank()) {
                 val urlSearch = Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl)).apply {
                     setPackage(pkg)
@@ -123,17 +136,14 @@ object IntentLaunchers {
                 if (runCatching { context.startActivity(urlSearch) }.isSuccess) return
             }
 
-            // Copy query to clipboard so user can paste immediately in apps without public search intents.
+            // Copy exact captured query to clipboard so the user can paste immediately in apps like WhatsApp / Instagram.
             if (cleanQuery.isNotBlank()) {
-                runCatching {
-                    val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    cb?.setPrimaryClip(ClipData.newPlainText("Mnemora search", cleanQuery))
-                    Toast.makeText(
-                        context,
-                        "Copied \"${cleanQuery.take(36)}\" — paste in ${appLabel ?: "app"} search",
-                        Toast.LENGTH_LONG,
-                    ).show()
-                }
+                copyToClipboard(
+                    context = context,
+                    label = "Mnemora exact search",
+                    text = cleanQuery,
+                    toastMessage = "Copied \"${cleanQuery.take(40)}\" — paste in ${appLabel ?: "app"} search",
+                )
             }
             val open = runCatching { context.packageManager.getLaunchIntentForPackage(pkg) }.getOrNull()
             if (open != null) {

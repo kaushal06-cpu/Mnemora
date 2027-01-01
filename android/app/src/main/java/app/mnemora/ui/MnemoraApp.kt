@@ -37,6 +37,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -67,11 +68,15 @@ import app.mnemora.domain.AppSwitchFormatter
 import app.mnemora.domain.AppSwitchRecord
 import app.mnemora.domain.CaptureGapRecord
 import app.mnemora.domain.CaptureHealthState
+import app.mnemora.domain.CapturedNotificationRecord
 import app.mnemora.domain.DayBookBuilder
 import app.mnemora.domain.DayBookPage
+import app.mnemora.domain.NotificationCaptureRules
 import app.mnemora.domain.Phase5Insights
 import app.mnemora.domain.ScreenItemRecord
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
@@ -120,6 +125,7 @@ fun MnemoraApp(vm: MnemoraViewModel = viewModel()) {
 
     val switches by store.switches.collectAsState()
     val screenItems by store.screenItems.collectAsState()
+    val notifications by store.notifications.collectAsState()
     val gaps by store.gaps.collectAsState()
     val askHistory by store.askHistory.collectAsState()
     val imageAnalyses by store.imageAnalyses.collectAsState()
@@ -153,8 +159,12 @@ fun MnemoraApp(vm: MnemoraViewModel = viewModel()) {
         FirstRunExclusionsScreen(
             store = store,
             onDone = {
-                UsageAndMediaImporter(context).syncRecentUsageSwitches(store, hoursBack = 24)
-                UsageAndMediaImporter(context).syncRecentCreatedMediaFiles(store, lookbackHours = 24)
+                val appCtx = context.applicationContext
+                Thread {
+                    val importer = UsageAndMediaImporter(appCtx)
+                    importer.syncRecentUsageSwitches(store, hoursBack = 24)
+                    importer.syncRecentCreatedMediaFiles(store, lookbackHours = 24)
+                }.apply { isDaemon = true; name = "mnemora-initial-sync" }.start()
                 CaptureKeepAliveService.ensureRunning(context)
             },
         )
@@ -196,9 +206,12 @@ fun MnemoraApp(vm: MnemoraViewModel = viewModel()) {
 
     fun refreshState() {
         permissions = PermissionHelpers.checkAll(context)
-        val importer = UsageAndMediaImporter(context)
-        importer.syncRecentUsageSwitches(store, hoursBack = 24)
-        importer.syncRecentCreatedMediaFiles(store, lookbackHours = 24)
+        val appCtx = context.applicationContext
+        Thread {
+            val importer = UsageAndMediaImporter(appCtx)
+            importer.syncRecentUsageSwitches(store, hoursBack = 24)
+            importer.syncRecentCreatedMediaFiles(store, lookbackHours = 24)
+        }.apply { isDaemon = true; name = "mnemora-resume-sync" }.start()
         CaptureKeepAliveService.ensureRunning(context)
     }
 
@@ -213,11 +226,15 @@ fun MnemoraApp(vm: MnemoraViewModel = viewModel()) {
     }
 
     selectedSession?.let { record ->
-        val endBound = record.endTimeMs ?: Long.MAX_VALUE
-        val matchedItems = screenItems
-            .filter { it.packageName == record.packageName && it.startTimeMs in record.startTimeMs..endBound }
-            .sortedBy { it.startTimeMs }
-        val ledHere = Phase5Insights.whatLedMeHere(record.startTimeMs, switches)
+        val matchedItems = remember(record.id, record.packageName, record.startTimeMs, record.endTimeMs, screenItems) {
+            val endBound = record.endTimeMs ?: Long.MAX_VALUE
+            screenItems
+                .filter { it.packageName == record.packageName && it.startTimeMs in record.startTimeMs..endBound }
+                .sortedBy { it.startTimeMs }
+        }
+        val ledHere = remember(record.id, record.startTimeMs, switches) {
+            Phase5Insights.whatLedMeHere(record.startTimeMs, switches)
+        }
         SessionDetailDialog(
             record = record,
             sessionItems = matchedItems,
@@ -270,6 +287,7 @@ fun MnemoraApp(vm: MnemoraViewModel = viewModel()) {
                     weeklyTotals = weeklyTotals,
                     allSwitches = switches,
                     allScreenItems = screenItems,
+                    notifications = notifications,
                     health = health,
                     permissions = permissions,
                     onSelectDate = vm::selectDate,
@@ -345,11 +363,14 @@ fun MnemoraApp(vm: MnemoraViewModel = viewModel()) {
                     gaps = gaps,
                     analyses = imageAnalyses,
                     history = askHistory,
+                    notifications = notifications,
                 )
 
                 LoomTab.SEEN -> SeenScreen(
                     store = store,
                     items = screenItems,
+                    notifications = notifications,
+                    notificationListenerEnabled = permissions.notificationListenerEnabled,
                 )
 
                 LoomTab.LOOSE_ENDS -> LooseEndsAndInsightsScreen(
@@ -374,6 +395,7 @@ private fun Phase1DayBookScreen(
     weeklyTotals: List<app.mnemora.domain.AppUsageTotal>,
     allSwitches: List<AppSwitchRecord>,
     allScreenItems: List<ScreenItemRecord>,
+    notifications: List<CapturedNotificationRecord>,
     health: CaptureHealthState,
     permissions: PermissionSnapshot,
     onSelectDate: (LocalDate) -> Unit,
@@ -414,6 +436,12 @@ private fun Phase1DayBookScreen(
         val startMs = selectedDate.atStartOfDay(zoneId).toInstant().toEpochMilli()
         val endMs = selectedDate.atTime(LocalTime.MAX).atZone(zoneId).toInstant().toEpochMilli()
         allScreenItems.filter { it.startTimeMs in startMs..endMs }
+    }
+    val itemsByPackage = remember(dayItems) {
+        dayItems.groupBy { it.packageName }.mapValues { (_, list) -> list.sortedBy { it.startTimeMs } }
+    }
+    val dayNotificationsCount = remember(selectedDate, notifications) {
+        NotificationCaptureRules.countForDate(notifications, selectedDate, ZoneId.systemDefault())
     }
 
     LazyColumn(
@@ -481,6 +509,14 @@ private fun Phase1DayBookScreen(
                 openSwitch = openSwitch,
                 openItem = openItem,
                 isPaused = health.isPaused,
+            )
+        }
+
+        item {
+            TodayStatsStrip(
+                visitCount = orderedSessions.size,
+                itemCount = dayItems.size,
+                notificationCount = dayNotificationsCount,
             )
         }
 
@@ -614,9 +650,11 @@ private fun Phase1DayBookScreen(
             items(displayedSessions.indices.toList(), key = { idx -> "${displayedSessions[idx].id}-${displayedSessions[idx].stepNumber}" }) { idx ->
                 val record = displayedSessions[idx]
                 val endBound = record.endTimeMs ?: Long.MAX_VALUE
-                val sessionItems = dayItems
-                    .filter { it.packageName == record.packageName && it.startTimeMs in record.startTimeMs..endBound }
-                    .sortedBy { it.startTimeMs }
+                val sessionItems = remember(record.id, record.packageName, record.startTimeMs, endBound, itemsByPackage) {
+                    itemsByPackage[record.packageName]
+                        ?.filter { it.startTimeMs in record.startTimeMs..endBound }
+                        .orEmpty()
+                }
                 Column(modifier = Modifier.fillMaxWidth()) {
                     AppSwitchRow(
                         record = record,
@@ -929,9 +967,9 @@ private fun PermissionGuideCard(
         HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
 
         PermissionStepRow(
-            title = "6. Notification access (video metadata)",
+            title = "6. Notification access (media & alerts)",
             granted = permissions.notificationListenerEnabled,
-            detail = "Reads active MediaSession title, channel, length, and position for YouTube and media apps.",
+            detail = "Reads active MediaSession info (title, channel, length) and saves non-excluded incoming notifications locally with exact details. One-time verification/OTP codes are automatically hidden.",
             actionLabel = "Open Notification access",
             onClick = { PermissionHelpers.openNotificationListenerSettings(context) },
         )
@@ -1022,6 +1060,8 @@ private fun AppSwitchRow(
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = Woad,
+                maxLines = 1,
+                softWrap = false,
             )
         }
         Text(
@@ -1059,6 +1099,7 @@ private fun AppSwitchRow(
                                 modifier = Modifier
                                     .size(44.dp)
                                     .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), RoundedCornerShape(4.dp)),
+                                maxDimPx = 220,
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {
@@ -1134,8 +1175,6 @@ private fun Phase1SettingsScreen(
         app.mnemora.browser.LinkInterceptorActivity.listExternalBrowsers(context)
     }
     var selectedBrowserPkg by remember { mutableStateOf(store.getPreferredBrowserPackage().orEmpty()) }
-    var apiKeyDraft by remember { mutableStateOf(store.getYouTubeApiKey().orEmpty()) }
-    var keySavedNote by remember { mutableStateOf<String?>(null) }
     var showGuide by remember { mutableStateOf(false) }
 
     if (showGuide) {
@@ -1193,7 +1232,7 @@ private fun Phase1SettingsScreen(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = "Internet is used only by the built-in browser and the optional YouTube link lookup below. Google blocks sign-in inside embedded browsers.",
+                    text = "Internet is used only by the built-in browser. Google blocks sign-in inside embedded browsers.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
                 )
@@ -1243,37 +1282,6 @@ private fun Phase1SettingsScreen(
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
-                    }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
-                Text(
-                    text = "Optional YouTube Data API v3 key",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = "Stored encrypted inside SQLCipher. Automatically searches YouTube videos with title, channel & length; shows top 3 when unsure.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
-                )
-                androidx.compose.material3.OutlinedTextField(
-                    value = apiKeyDraft,
-                    onValueChange = { apiKeyDraft = it },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("YouTube API key (optional)") },
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(
-                        onClick = {
-                            store.setYouTubeApiKey(apiKeyDraft)
-                            keySavedNote = if (apiKeyDraft.isBlank()) "Cleared." else "Saved in encrypted vault."
-                        }
-                    ) {
-                        Text("Save key")
-                    }
-                    keySavedNote?.let {
-                        Text(it, style = MaterialTheme.typography.labelSmall, color = Verdigris)
                     }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
@@ -1346,7 +1354,12 @@ private fun Phase5PrivacyControlsCard(
     var storageLimitDraft by remember { mutableStateOf(store.getStorageLimitMb().toString()) }
     var autoDeleteDraft by remember { mutableStateOf(store.getAutoDeleteDays().toString()) }
     val biometricEnabled by store.biometricLockEnabledState.collectAsState()
-    var usedMb by remember { mutableStateOf(store.estimateSnapshotStorageMb()) }
+    var storageRefreshKey by remember { mutableStateOf(0) }
+    val usedMb by produceState(initialValue = 0f, key1 = storageRefreshKey) {
+        value = withContext(Dispatchers.IO) {
+            store.estimateSnapshotStorageMb()
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -1378,9 +1391,8 @@ private fun Phase5PrivacyControlsCard(
                 onClick = {
                     statusNote = "Deleting last hour…"
                     store.forgetLastHour {
-                        val updatedUsed = store.estimateSnapshotStorageMb()
                         android.os.Handler(android.os.Looper.getMainLooper()).post {
-                            usedMb = updatedUsed
+                            storageRefreshKey += 1
                             statusNote = "Deleted last hour of events & snapshots (gap logged)."
                             onChanged()
                         }
@@ -1395,9 +1407,8 @@ private fun Phase5PrivacyControlsCard(
             onClick = {
                 statusNote = "Deleting last 24 hours…"
                 store.forgetLastDay {
-                    val updatedUsed = store.estimateSnapshotStorageMb()
                     android.os.Handler(android.os.Looper.getMainLooper()).post {
-                        usedMb = updatedUsed
+                        storageRefreshKey += 1
                         statusNote = "Deleted last 24 hours of events & snapshots (gap logged)."
                         onChanged()
                     }
@@ -1529,9 +1540,8 @@ private fun Phase5PrivacyControlsCard(
                 onClick = {
                     Thread {
                         store.enforceRetentionPolicySync()
-                        val updatedUsed = store.estimateSnapshotStorageMb()
                         android.os.Handler(android.os.Looper.getMainLooper()).post {
-                            usedMb = updatedUsed
+                            storageRefreshKey += 1
                             statusNote = "Retention applied."
                         }
                     }.start()
@@ -1872,5 +1882,53 @@ private fun LoomTabIcon(tab: LoomTab, tint: Color) {
                 drawCircle(tint, radius = w * 0.11f, center = Offset(w * 0.66f, h * 0.7f), style = stroke)
             }
         }
+    }
+}
+
+@Composable
+private fun TodayStatsStrip(
+    visitCount: Int,
+    itemCount: Int,
+    notificationCount: Int,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        TodayStatTile(label = "Visits", value = visitCount.toString(), modifier = Modifier.weight(1f))
+        TodayStatTile(label = "Items", value = itemCount.toString(), modifier = Modifier.weight(1f))
+        TodayStatTile(label = "Alerts", value = notificationCount.toString(), modifier = Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun TodayStatTile(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+            .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            softWrap = false,
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f),
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }

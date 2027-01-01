@@ -12,13 +12,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -99,6 +99,9 @@ fun FlowGraphScreen(
     }
     val displayedEntries = remember(flowEntries, showLimit) {
         flowEntries.take(showLimit)
+    }
+    val dayStartMs = remember(selectedDate) {
+        selectedDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
     }
 
     LaunchedEffect(isReplaying, displayedEntries.size) {
@@ -238,8 +241,6 @@ fun FlowGraphScreen(
                 }
 
                 if (mode == FlowMode.TIMELINE && flowEntries.size >= 2) {
-                    val zoneId = ZoneId.systemDefault()
-                    val dayStartMs = selectedDate.atStartOfDay(zoneId).toInstant().toEpochMilli()
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -310,6 +311,9 @@ fun FlowGraphScreen(
             itemsIndexed(
                 items = displayedEntries,
                 key = { _, entry -> entry.key },
+                contentType = { _, entry ->
+                    if (entry is app.mnemora.domain.FlowEntry.ShortGroup) "short_group" else "single_step"
+                },
             ) { index, entry ->
                 val active = replayIndex == index
                 val visited = replayIndex > index
@@ -451,8 +455,10 @@ private fun FlowShortGroupNode(
         if (unique.size <= 3) unique.joinToString(", ")
         else "${unique.take(3).joinToString(", ")} +${unique.size - 3}"
     }
-    val firstTs = group.sessions.minOf { it.startTimeMs }
-    val lastTs = group.sessions.maxOf { it.startTimeMs }
+    val firstTs = remember(group.sessions) { group.sessions.minOf { it.startTimeMs } }
+    val lastTs = remember(group.sessions) { group.sessions.maxOf { it.startTimeMs } }
+    val minStep = remember(group.sessions) { group.sessions.minOf { it.stepNumber } }
+    val maxStep = remember(group.sessions) { group.sessions.maxOf { it.stepNumber } }
 
     Column(
         modifier = Modifier
@@ -470,7 +476,7 @@ private fun FlowShortGroupNode(
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
-                    text = "${group.sessions.size} quick switches · $appSummary",
+                    text = "#$minStep–#$maxStep · ${group.sessions.size} quick · $appSummary",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -489,6 +495,9 @@ private fun FlowShortGroupNode(
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = Woad,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(start = 8.dp),
             )
         }
         if (expanded) {
@@ -544,8 +553,10 @@ private fun FlowStepNode(
     ) {
         Box(
             modifier = Modifier
-                .size(22.dp)
-                .background(badgeBg, CircleShape),
+                .widthIn(min = 34.dp)
+                .heightIn(min = 26.dp)
+                .background(badgeBg, RoundedCornerShape(13.dp))
+                .padding(horizontal = 7.dp, vertical = 2.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -553,6 +564,8 @@ private fun FlowStepNode(
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
                 color = badgeFg,
+                maxLines = 1,
+                softWrap = false,
             )
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -568,6 +581,8 @@ private fun FlowStepNode(
                 text = AppSwitchFormatter.formatFullTimestamp(session.startTimeMs, session.timezoneId),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         Text(
@@ -575,6 +590,8 @@ private fun FlowStepNode(
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
             color = Woad,
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }

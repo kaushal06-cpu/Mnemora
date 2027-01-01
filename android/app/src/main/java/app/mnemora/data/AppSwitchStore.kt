@@ -76,6 +76,9 @@ class AppSwitchStore private constructor(private val appContext: Context) {
     private val _captureMisses = MutableStateFlow<List<app.mnemora.domain.CaptureMissRecord>>(emptyList())
     val captureMisses: StateFlow<List<app.mnemora.domain.CaptureMissRecord>> = _captureMisses.asStateFlow()
 
+    private val _notifications = MutableStateFlow<List<app.mnemora.domain.CapturedNotificationRecord>>(emptyList())
+    val notifications: StateFlow<List<app.mnemora.domain.CapturedNotificationRecord>> = _notifications.asStateFlow()
+
     private val _health = MutableStateFlow(CaptureHealthState())
     val health: StateFlow<CaptureHealthState> = _health.asStateFlow()
 
@@ -93,8 +96,6 @@ class AppSwitchStore private constructor(private val appContext: Context) {
     private var lastError: String? = null
     @Volatile
     private var preferredBrowserPkg: String? = null
-    @Volatile
-    private var youtubeApiKey: String? = null
     @Volatile
     private var faceGroupingEnabled: Boolean = false
     @Volatile
@@ -340,19 +341,26 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                     sourceOrigin = sourceOrigin,
                     openedViaLink = openedViaLink,
                 )
-                val current = _switches.value.toMutableList()
-                val prevCount = current.size
+                val current = _switches.value
                 val lastBefore = current.lastOrNull()
-                current.add(incoming)
-                val normalized = AppSwitchSequence.normalizeAndNumber(current)
-
-                val lastAfter = normalized.lastOrNull()
-                if (normalized.size == prevCount &&
-                    lastBefore?.packageName == lastAfter?.packageName &&
-                    lastBefore?.endTimeMs == lastAfter?.endTimeMs &&
-                    lastBefore?.startTimeMs == lastAfter?.startTimeMs
-                ) {
-                    return@execute
+                val normalized: List<AppSwitchRecord>
+                if (lastBefore != null && startTimeMs > lastBefore.startTimeMs + 2_000L && lastBefore.packageName != packageName) {
+                    // O(1) fast path for strictly forward app switches to eliminate UI/DB stalls on busy days.
+                    val closedPrev = if (lastBefore.endTimeMs == null || lastBefore.endTimeMs > startTimeMs) {
+                        lastBefore.copy(endTimeMs = startTimeMs)
+                    } else lastBefore
+                    val appended = incoming.copy(stepNumber = lastBefore.stepNumber + 1)
+                    normalized = current.dropLast(1) + closedPrev + appended
+                } else {
+                    normalized = AppSwitchSequence.normalizeAndNumber(current + incoming)
+                    val lastAfter = normalized.lastOrNull()
+                    if (normalized.size == current.size &&
+                        lastBefore?.packageName == lastAfter?.packageName &&
+                        lastBefore?.endTimeMs == lastAfter?.endTimeMs &&
+                        lastBefore?.startTimeMs == lastAfter?.startTimeMs
+                    ) {
+                        return@execute
+                    }
                 }
 
                 persistSwitchesLocked(normalized, lastBefore)
@@ -441,8 +449,34 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         }
     }
 
-    fun decodeSnapshot(encryptedFilePath: String): Bitmap? =
-        EncryptedImageStore.decodeEncryptedBitmap(encryptedFilePath)
+    fun decodeSnapshot(encryptedFilePath: String, maxDimPx: Int = 0): Bitmap? =
+        EncryptedImageStore.decodeEncryptedBitmap(encryptedFilePath, maxDimPx)
+
+    fun recordNotification(record: app.mnemora.domain.CapturedNotificationRecord) {
+        if (paused) return
+        dbExecutor.execute {
+            synchronized(lock) {
+                val activeDao = dao ?: return@execute
+                if (_notifications.value.any { it.dedupKey == record.dedupKey }) return@execute
+                val existingInDb = runCatching { activeDao.findNotificationByDedupKey(record.dedupKey) }.getOrNull()
+                if (existingInDb != null) return@execute
+                runCatching { activeDao.upsertNotification(record.toEntity()) }
+                    .onFailure { lastError = "Failed to save notification: ${it.message}" }
+                _notifications.value = (listOf(record) + _notifications.value)
+                    .sortedByDescending { it.postedAtMs }
+                    .take(MAX_NOTIFICATIONS)
+            }
+        }
+    }
+
+    fun deleteNotification(id: String) {
+        dbExecutor.execute {
+            synchronized(lock) {
+                runCatching { dao?.deleteNotificationById(id) }
+                _notifications.value = _notifications.value.filterNot { it.id == id }
+            }
+        }
+    }
 
     fun getPreferredBrowserPackage(): String? = preferredBrowserPkg
 
@@ -451,18 +485,6 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         dbExecutor.execute {
             synchronized(lock) {
                 runCatching { dao?.setMeta(CaptureMetaEntity(META_PREFERRED_BROWSER, preferredBrowserPkg.orEmpty())) }
-            }
-        }
-    }
-
-    fun getYouTubeApiKey(): String? = youtubeApiKey
-
-    fun setYouTubeApiKey(key: String) {
-        val cleaned = key.trim().ifBlank { null }
-        youtubeApiKey = cleaned
-        dbExecutor.execute {
-            synchronized(lock) {
-                runCatching { dao?.setMeta(CaptureMetaEntity(META_YOUTUBE_API_KEY, cleaned.orEmpty())) }
             }
         }
     }
@@ -549,6 +571,7 @@ class AppSwitchStore private constructor(private val appContext: Context) {
             synchronized(lock) {
                 val activeDao = dao ?: return@execute
                 runCatching { activeDao.deleteEventsInRange(startMs, endMs) }
+                runCatching { activeDao.deleteNotificationsInRange(startMs, endMs) }
                 val doomedImages = runCatching { activeDao.getImagesInRange(startMs, endMs) }.getOrDefault(emptyList())
                 for (img in doomedImages) {
                     EncryptedImageStore.deleteEncryptedFile(img.encryptedFilePath)
@@ -566,6 +589,8 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                     runCatching { activeDao.getAllAppSwitches().map { it.toSwitchDomain() } }.getOrDefault(emptyList())
                 )
                 _screenItems.value = runCatching { activeDao.getRecentScreenItems().map { it.toScreenItemDomain() } }
+                    .getOrDefault(emptyList())
+                _notifications.value = runCatching { activeDao.getRecentNotifications(MAX_NOTIFICATIONS).map { it.toDomain() } }
                     .getOrDefault(emptyList())
                 emitHealthLocked()
             }
@@ -651,6 +676,7 @@ class AppSwitchStore private constructor(private val appContext: Context) {
             val activeDao = dao ?: return
             val cutoffMs = System.currentTimeMillis() - autoDeleteDays * 86_400_000L
             runCatching { activeDao.deleteEventsInRange(0L, cutoffMs) }
+            runCatching { activeDao.deleteNotificationsInRange(0L, cutoffMs) }
             val expiredImages = runCatching { activeDao.getImagesBefore(cutoffMs) }.getOrDefault(emptyList())
             for (img in expiredImages) {
                 EncryptedImageStore.deleteEncryptedFile(img.encryptedFilePath)
@@ -811,7 +837,6 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                 pausedAtMs = activeDao.getMeta(META_PAUSED_AT_MS)?.toLongOrNull()
                 lastSyncMs = activeDao.getMeta(META_LAST_SYNC_MS)?.toLongOrNull()
                 preferredBrowserPkg = activeDao.getMeta(META_PREFERRED_BROWSER)?.takeIf { it.isNotBlank() }
-                youtubeApiKey = activeDao.getMeta(META_YOUTUBE_API_KEY)?.takeIf { it.isNotBlank() }
                 faceGroupingEnabled = activeDao.getMeta(META_FACE_GROUPING) == "1"
                 pauseUntilMs = activeDao.getMeta(META_PAUSE_UNTIL_MS)?.toLongOrNull()
                 userExcludedPackages = activeDao.getMeta(META_EXCLUDED_PKGS)
@@ -888,6 +913,10 @@ class AppSwitchStore private constructor(private val appContext: Context) {
 
                 val gapEntities = activeDao.getAllGaps()
                 _gaps.value = gapEntities.map { it.toDomain() }.sortedByDescending { it.startTimeMs }
+
+                _notifications.value = runCatching {
+                    activeDao.getRecentNotifications(MAX_NOTIFICATIONS).map { it.toDomain() }
+                }.getOrDefault(emptyList())
 
                 val askRows = activeDao.getRecentAskHistory()
                 _askHistory.value = askRows.map { row ->
@@ -1169,12 +1198,47 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         reason = reason,
     )
 
+    private fun CapturedNotificationEntity.toDomain(): app.mnemora.domain.CapturedNotificationRecord =
+        app.mnemora.domain.CapturedNotificationRecord(
+            id = id,
+            packageName = packageName,
+            appLabel = appLabel,
+            title = title,
+            text = text,
+            subText = subText,
+            conversationTitle = conversationTitle,
+            messagesSummary = messagesSummary,
+            channelId = channelId,
+            category = category,
+            postedAtMs = postedAtMs,
+            timezoneId = timezoneId,
+            dedupKey = dedupKey,
+            isRedacted = isRedacted,
+        )
+
+    private fun app.mnemora.domain.CapturedNotificationRecord.toEntity(): CapturedNotificationEntity =
+        CapturedNotificationEntity(
+            id = id,
+            packageName = packageName,
+            appLabel = appLabel,
+            title = title,
+            text = text,
+            subText = subText,
+            conversationTitle = conversationTitle,
+            messagesSummary = messagesSummary,
+            channelId = channelId,
+            category = category,
+            postedAtMs = postedAtMs,
+            timezoneId = timezoneId,
+            dedupKey = dedupKey,
+            isRedacted = isRedacted,
+        )
+
     companion object {
         private const val META_PAUSED = "paused"
         private const val META_PAUSED_AT_MS = "paused_at_ms"
         private const val META_LAST_SYNC_MS = "last_sync_ms"
         private const val META_PREFERRED_BROWSER = "preferred_browser_pkg"
-        private const val META_YOUTUBE_API_KEY = "youtube_api_key"
         private const val META_FACE_GROUPING = "face_grouping_enabled"
         private const val META_PAUSE_UNTIL_MS = "pause_until_ms"
         private const val META_EXCLUDED_PKGS = "user_excluded_pkgs"
@@ -1187,6 +1251,7 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         private const val META_CAPTURE_CHECK = "capture_check_last"
         private const val META_CAPTURE_MISSES = "capture_misses_log"
         private const val MAX_CAPTURE_MISSES = 200
+        private const val MAX_NOTIFICATIONS = 500
 
         @Volatile
         private var instance: AppSwitchStore? = null

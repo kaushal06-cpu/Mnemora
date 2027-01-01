@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.util.LruCache
 import app.mnemora.domain.HashingAndSafety
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -31,6 +32,7 @@ data class SavedEncryptedImage(
 /**
  * Encrypts captured cropped screenshots with an Android Keystore AES-256-GCM key.
  * Plaintext images are NEVER written to internal storage, cache, or external storage.
+ * Uses a bounded in-memory LruCache and inSampleSize downsampling so scrolling stays smooth.
  */
 object EncryptedImageStore {
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
@@ -40,6 +42,16 @@ object EncryptedImageStore {
     private const val MAX_DIM_PX = 960
     private const val JPEG_QUALITY = 76
     private const val SNAPSHOTS_DIR = "snapshots"
+
+    // In-memory decoded bitmap cache (max 16 MB or 1/8 heap, whichever is smaller).
+    private val cacheBytes: Int = run {
+        val maxMemBytes = (Runtime.getRuntime().maxMemory().coerceAtMost(Int.MAX_VALUE.toLong())).toInt()
+        (maxMemBytes / 8).coerceIn(2 * 1024 * 1024, 16 * 1024 * 1024)
+    }
+
+    private val bitmapCache = object : LruCache<String, Bitmap>(cacheBytes) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount.coerceAtLeast(1)
+    }
 
     fun cropCompressAndSave(
         context: Context,
@@ -134,17 +146,48 @@ object EncryptedImageStore {
 
     /**
      * Decrypts an encrypted screenshot directly into an in-memory Bitmap for display.
+     * Uses bounded LruCache + optional downsampling via [maxDimPx] so scrolling stays fast.
      * Never writes plaintext bytes to disk.
      */
-    fun decodeEncryptedBitmap(encryptedFilePath: String): Bitmap? = runCatching {
-        val file = File(encryptedFilePath)
-        if (!file.exists()) return null
-        val payload = file.readBytes()
-        val plaintext = decryptBytes(payload)
-        BitmapFactory.decodeByteArray(plaintext, 0, plaintext.size)
-    }.getOrNull()
+    fun decodeEncryptedBitmap(encryptedFilePath: String, maxDimPx: Int = 0): Bitmap? {
+        val cacheKey = if (maxDimPx > 0) "$encryptedFilePath@$maxDimPx" else encryptedFilePath
+        bitmapCache.get(cacheKey)?.let { cached ->
+            if (!cached.isRecycled) return cached
+            bitmapCache.remove(cacheKey)
+        }
+        return runCatching {
+            val file = File(encryptedFilePath)
+            if (!file.exists()) return null
+            val payload = file.readBytes()
+            val plaintext = decryptBytes(payload)
+            val decoded = if (maxDimPx > 0) {
+                val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(plaintext, 0, plaintext.size, boundsOpts)
+                var sampleSize = 1
+                val largest = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
+                while (largest / sampleSize > maxDimPx) {
+                    sampleSize *= 2
+                }
+                val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                BitmapFactory.decodeByteArray(plaintext, 0, plaintext.size, decodeOpts)
+            } else {
+                BitmapFactory.decodeByteArray(plaintext, 0, plaintext.size)
+            }
+            if (decoded != null) {
+                bitmapCache.put(cacheKey, decoded)
+            }
+            decoded
+        }.getOrNull()
+    }
+
+    fun evictCacheForFile(encryptedFilePath: String) {
+        val snapshot = bitmapCache.snapshot()
+        snapshot.keys.filter { it == encryptedFilePath || it.startsWith("$encryptedFilePath@") }
+            .forEach { bitmapCache.remove(it) }
+    }
 
     fun deleteEncryptedFile(encryptedFilePath: String) {
+        evictCacheForFile(encryptedFilePath)
         runCatching {
             val file = File(encryptedFilePath)
             if (file.exists()) file.delete()

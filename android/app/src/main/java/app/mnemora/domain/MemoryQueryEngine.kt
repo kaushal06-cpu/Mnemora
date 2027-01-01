@@ -26,6 +26,7 @@ data class QueryMatchItem(
     val encryptedSnapshotPath: String?,
     val description: String?,
     val matchReason: String,
+    val packageName: String? = null,
 )
 
 data class MemoryQueryAnswer(
@@ -52,6 +53,7 @@ object MemoryQueryEngine {
         now: ZonedDateTime = ZonedDateTime.now(ZoneId.systemDefault()),
         idPrefix: String = "ans",
         previousAnswer: MemoryQueryAnswer? = null,
+        notifications: List<CapturedNotificationRecord> = emptyList(),
     ): MemoryQueryAnswer {
         val trimmed = question.trim()
         val parsed = QuestionParser.parse(trimmed, now)
@@ -83,6 +85,7 @@ object MemoryQueryEngine {
                         encryptedSnapshotPath = latestItem.encryptedSnapshotPath,
                         description = latestItem.uniqueImageId?.let { analysesByImageId[it]?.description },
                         matchReason = "Most recent item",
+                        packageName = latestItem.packageName,
                     )
                 )
             }
@@ -106,6 +109,7 @@ object MemoryQueryEngine {
                         encryptedSnapshotPath = null,
                         description = null,
                         matchReason = if (activeSwitch.endTimeMs == null) "Active now" else "Most recent app",
+                        packageName = activeSwitch.packageName,
                     )
                 )
             }
@@ -315,11 +319,56 @@ object MemoryQueryEngine {
                 encryptedSnapshotPath = item.encryptedSnapshotPath,
                 description = analysis?.description,
                 matchReason = reasonParts.joinToString(" · "),
+                packageName = item.packageName,
             )
         }.sortedByDescending { it.startTimeMs }
 
-        // If no screen items matched and query has no colour/keyword/content-type restriction, fall back to app switches.
-        val combinedMatches = if (itemMatches.isEmpty() &&
+        val lowerQ = trimmed.lowercase()
+        val asksNotification = lowerQ.contains("notification") || lowerQ.contains("alert") || lowerQ.contains("notified")
+        val notifMatches = if (notifications.isNotEmpty() && parsed.contentTypes.isEmpty() && parsed.colourWords.isEmpty()) {
+            val notifKeywords = parsed.keywords.filterNot { it in setOf("notification", "notifications", "alert", "alerts", "notified") }
+            notifications.mapNotNull { n ->
+                if (parsed.startEpochMs != null && n.postedAtMs < parsed.startEpochMs) return@mapNotNull null
+                if (parsed.endEpochMs != null && n.postedAtMs > parsed.endEpochMs) return@mapNotNull null
+                if (parsed.apps.isNotEmpty() && parsed.apps.none { it.equals(n.appLabel, ignoreCase = true) }) {
+                    return@mapNotNull null
+                }
+                val hay = buildString {
+                    append(n.appLabel).append(' ')
+                    append(n.title.orEmpty()).append(' ')
+                    append(n.text.orEmpty()).append(' ')
+                    append(n.conversationTitle.orEmpty()).append(' ')
+                    append(n.messagesSummary.orEmpty())
+                }.lowercase()
+                val matchedKw = notifKeywords.filter { hay.contains(it) }
+                if (notifKeywords.isNotEmpty() && matchedKw.isEmpty()) return@mapNotNull null
+                if (!asksNotification && notifKeywords.isEmpty() && parsed.apps.isEmpty()) return@mapNotNull null
+                QueryMatchItem(
+                    id = n.id,
+                    appLabel = n.appLabel,
+                    contentType = "notification",
+                    title = n.title ?: n.conversationTitle ?: "${n.appLabel} notification",
+                    accountOrChannel = n.conversationTitle ?: n.channelId,
+                    startTimeMs = n.postedAtMs,
+                    timezoneId = n.timezoneId,
+                    urlOrDeepLink = null,
+                    linkOrigin = "not_captured",
+                    encryptedSnapshotPath = null,
+                    description = n.messagesSummary ?: n.text,
+                    matchReason = buildList {
+                        add("notification")
+                        parsed.timeLabel?.let { add(it) }
+                        if (matchedKw.isNotEmpty()) add("matched: ${matchedKw.joinToString(", ")}")
+                    }.joinToString(" · "),
+                    packageName = n.packageName,
+                )
+            }
+        } else emptyList()
+
+        val mergedMatches = (itemMatches + notifMatches).sortedByDescending { it.startTimeMs }
+
+        // If no screen items or notifications matched and query has no colour/keyword/content-type restriction, fall back to app switches.
+        val combinedMatches = if (mergedMatches.isEmpty() &&
             parsed.colourWords.isEmpty() &&
             parsed.keywords.isEmpty() &&
             parsed.contentTypes.isEmpty()
@@ -342,10 +391,11 @@ object MemoryQueryEngine {
                     encryptedSnapshotPath = null,
                     description = null,
                     matchReason = "app session${parsed.timeLabel?.let { " · $it" }.orEmpty()}",
+                    packageName = sw.packageName,
                 )
             }
         } else {
-            itemMatches
+            mergedMatches
         }
 
         val finalMatches = if (parsed.returnAll) combinedMatches else combinedMatches.take(15)

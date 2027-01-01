@@ -363,6 +363,7 @@ fun RewindSliderCard(
                     .fillMaxWidth()
                     .height(170.dp)
                     .clip(RoundedCornerShape(6.dp)),
+                maxDimPx = 640,
             )
         }
         Text(

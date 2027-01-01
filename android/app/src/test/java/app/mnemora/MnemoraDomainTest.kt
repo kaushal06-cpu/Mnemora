@@ -15,12 +15,14 @@ import app.mnemora.domain.Phase5Insights
 import app.mnemora.domain.Phase6Insights
 import app.mnemora.domain.QueryIntent
 import app.mnemora.domain.QuestionParser
+import app.mnemora.domain.CapturedNotificationRecord
+import app.mnemora.domain.NotificationCaptureRules
 import app.mnemora.domain.ScreenItemRecord
 import app.mnemora.domain.ScreenItemRules
-import app.mnemora.domain.YouTubeCandidate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
@@ -148,26 +150,37 @@ class MnemoraDomainTest {
     }
 
     @Test
-    fun browserAndYouTubeRulesWorkCorrectly() {
+    fun browserAndLinkRulesWorkWithoutYouTubeV3() {
         assertEquals("reel", BrowserAndLinkRules.classifyVisitedUrlContentType("https://www.youtube.com/shorts/abc123"))
         assertEquals("reel", BrowserAndLinkRules.classifyVisitedUrlContentType("https://www.instagram.com/reel/xyz/"))
         assertEquals("video", BrowserAndLinkRules.classifyVisitedUrlContentType("https://www.youtube.com/watch?v=123"))
         assertEquals("pin", BrowserAndLinkRules.classifyVisitedUrlContentType("https://www.pinterest.com/pin/987/"))
+        assertEquals("post", BrowserAndLinkRules.classifyVisitedUrlContentType("https://www.linkedin.com/posts/alice_kotlin-123"))
 
-        assertEquals(3_750_000L, BrowserAndLinkRules.parseIso8601DurationMs("PT1H2M30S"))
-        assertEquals(45_000L, BrowserAndLinkRules.parseIso8601DurationMs("PT45S"))
-
-        val candidates = listOf(
-            YouTubeCandidate("id1", "Learn Kotlin Fast", "Channel A", 120_000L),
-            YouTubeCandidate("id2", "Learn Kotlin Fast", "Channel A", 301_000L),
-        )
-        val best = BrowserAndLinkRules.selectBestYouTubeCandidate(candidates, "Learn Kotlin Fast", "Channel A", 300_000L)
-        assertNotNull(best)
-        assertEquals("id2", best?.first?.videoId)
-        assertTrue(best?.second?.startsWith("matched by search") == true)
+        assertEquals("alice_dev", BrowserAndLinkRules.strictHandleOrNull("@alice_dev"))
+        assertNull(BrowserAndLinkRules.strictHandleOrNull("Alice Dev"))
+        assertNull(BrowserAndLinkRules.strictHandleOrNull("123456"))
 
         assertEquals("https://www.instagram.com/alice/", BrowserAndLinkRules.buildOpenAccountUrl("Instagram", "@alice"))
+        assertEquals("https://www.youtube.com/@kotlin", BrowserAndLinkRules.buildOpenAccountUrl("YouTube", "@kotlin"))
         assertTrue(BrowserAndLinkRules.buildSearchUrl("Pinterest", "red chair")?.contains("pinterest.com/search") == true)
+        assertTrue(BrowserAndLinkRules.buildSearchUrl("YouTube", "Kotlin talk Dev")?.contains("youtube.com/results?search_query=") == true)
+        assertTrue(BrowserAndLinkRules.buildSearchUrl("LinkedIn", "Alice Kotlin")?.contains("linkedin.com/search/results/all/?keywords=") == true)
+        assertNull(BrowserAndLinkRules.buildSearchUrl("WhatsApp", "Mom"))
+
+        val ytQuery = BrowserAndLinkRules.buildExactContentQuery(
+            appLabel = "YouTube",
+            contentType = "video",
+            title = "Build fast Compose UI",
+            accountOrChannel = "@AndroidDevelopers",
+            caption = null,
+            searchWords = null,
+        )
+        assertEquals("Build fast Compose UI AndroidDevelopers", ytQuery)
+        assertEquals("Find exact Short in YouTube", BrowserAndLinkRules.findActionLabel("YouTube", "reel"))
+        assertEquals("Find exact chat in WhatsApp", BrowserAndLinkRules.findActionLabel("WhatsApp", "chat"))
+        assertEquals("Find exact post on LinkedIn", BrowserAndLinkRules.findActionLabel("LinkedIn", "post"))
+        assertEquals("Find ad in Instagram", BrowserAndLinkRules.findActionLabel("Instagram", "ad"))
     }
 
     @Test
@@ -424,40 +437,25 @@ class MnemoraDomainTest {
     }
 
     @Test
-    fun v5YouTubeTopThreeLinkBadgesShareParserAndWeeklyTotalsWork() {
-        // Confident YouTube winner vs unsure top-3 tie
-        val clearCandidates = listOf(
-            YouTubeCandidate("win1", "Deep Dive Into Loom Weaving", "Craft Studio", 600_000L),
-            YouTubeCandidate("alt1", "Quick Sketching", "Other Channel", 90_000L),
-        )
-        val clearRanked = BrowserAndLinkRules.rankYouTubeCandidates(clearCandidates, "Deep Dive Into Loom Weaving", "Craft Studio", 601_000L)
-        assertTrue(clearRanked.first().isConfident)
-        assertEquals("win1", clearRanked.first().candidate.videoId)
-
-        val ambiguousCandidates = listOf(
-            YouTubeCandidate("a1", "Kotlin Tips", "Dev A", 300_000L),
-            YouTubeCandidate("a2", "Kotlin Tips", "Dev B", 300_000L),
-            YouTubeCandidate("a3", "Kotlin Tips", "Dev C", 300_000L),
-            YouTubeCandidate("a4", "Unrelated", "Other", 60_000L),
-        )
-        val ambRanked = BrowserAndLinkRules.rankYouTubeCandidates(ambiguousCandidates, "Kotlin Tips", null, null)
-        assertEquals(3, ambRanked.size)
-        assertFalse(ambRanked.first().isConfident)
-
-        // Standardized v5 link labels
+    fun linkBadgesShareParserAndWeeklyTotalsWork() {
+        // Standardized link labels
         assertEquals("exact", BrowserAndLinkRules.linkBadgeLabel("https://example.com", "browser"))
         assertEquals("exact", BrowserAndLinkRules.linkBadgeLabel("https://instagram.com/reel/abc/", "exact_share"))
         assertEquals("matched", BrowserAndLinkRules.linkBadgeLabel("https://www.youtube.com/watch?v=1", "youtube_search"))
         assertEquals("partial", BrowserAndLinkRules.linkBadgeLabel("example.com/art…", "chrome_bar_partial"))
         assertEquals("not available", BrowserAndLinkRules.linkBadgeLabel(null, "not_captured"))
 
-        // Share > Mnemora accepts Instagram/Pinterest only
+        // Share > Mnemora supports Instagram, Pinterest, YouTube, and LinkedIn
         val ig = BrowserAndLinkRules.extractShareableSocialUrl("Check this reel https://www.instagram.com/reel/XYZ123/!")
         assertEquals("Instagram", ig?.second)
         assertEquals("https://www.instagram.com/reel/XYZ123/", ig?.first)
         val pin = BrowserAndLinkRules.extractShareableSocialUrl("https://pin.it/abc123")
         assertEquals("Pinterest", pin?.second)
-        assertEquals(null, BrowserAndLinkRules.extractShareableSocialUrl("https://example.com/article"))
+        val yt = BrowserAndLinkRules.extractShareableSocialUrl("Watch https://youtu.be/dQw4w9WgXcQ")
+        assertEquals("YouTube", yt?.second)
+        val li = BrowserAndLinkRules.extractShareableSocialUrl("Post https://www.linkedin.com/posts/alice_dev-123")
+        assertEquals("LinkedIn", li?.second)
+        assertNull(BrowserAndLinkRules.extractShareableSocialUrl("https://example.com/article"))
 
         // Weekly totals span trailing 7 days and exclude older days
         val utc = ZoneId.of("UTC")
@@ -580,6 +578,174 @@ class MnemoraDomainTest {
         assertEquals(2, g.sessions.size)
         assertEquals(9_000L, g.totalDurationMs)
         assertTrue(grouped[2] is app.mnemora.domain.FlowEntry.Single)
+    }
+
+    @Test
+    fun appAdaptersCaptureExactFieldsWithoutFakeUrls() {
+        // YouTube video & Short + ad detection (never fabricates /watch?v= link)
+        val yt = AppAdapterRegistry.forPackage("com.google.android.youtube")
+        val ytVideo = yt.extract(
+            visibleTexts = listOf("Mastering Coroutines", "@kotlin_official", "Subscribe"),
+            viewIds = mapOf(
+                "com.google.android.youtube:id/video_title" to "Mastering Coroutines",
+                "com.google.android.youtube:id/channel_name" to "@kotlin_official",
+            ),
+        )
+        assertEquals("video", ytVideo.contentType)
+        assertEquals("Mastering Coroutines", ytVideo.title)
+        assertEquals("@kotlin_official", ytVideo.accountOrChat)
+        assertNull(ytVideo.urlOrDeepLink)
+        assertEquals("Mastering Coroutines kotlin_official", ytVideo.searchQuery)
+
+        val ytShort = yt.extract(
+            visibleTexts = listOf("Shorts", "One-minute Compose tip", "@dev_tips"),
+            viewIds = mapOf(
+                "com.google.android.youtube:id/reel_player_title" to "One-minute Compose tip",
+                "com.google.android.youtube:id/reel_player_channel" to "@dev_tips",
+            ),
+        )
+        assertEquals("reel", ytShort.contentType)
+        assertNull(ytShort.urlOrDeepLink)
+
+        val ytAd = yt.extract(
+            visibleTexts = listOf("Sponsored", "Try Cloud Backup", "@backup_co"),
+            viewIds = mapOf("com.google.android.youtube:id/ad_badge" to "Sponsored"),
+        )
+        assertEquals("ad", ytAd.contentType)
+
+        // Instagram ad detection + display name safety
+        val ig = AppAdapterRegistry.forPackage("com.instagram.android")
+        val igAd = ig.extract(
+            visibleTexts = listOf("Paid partnership", "New running shoes drop", "@stride_lab"),
+            viewIds = mapOf("com.instagram.android:id/row_feed_photo_profile_name" to "stride_lab"),
+        )
+        assertEquals("ad", igAd.contentType)
+        assertEquals("@stride_lab", igAd.accountOrChat)
+        assertEquals("https://www.instagram.com/stride_lab/", igAd.urlOrDeepLink)
+
+        // WhatsApp contact + message snippet (never guesses wa.me phone URL)
+        val wa = AppAdapterRegistry.forPackage("com.whatsapp")
+        val waChat = wa.extract(
+            visibleTexts = listOf("Family Group", "online", "Meet at 7pm near station"),
+            viewIds = mapOf(
+                "com.whatsapp:id/conversation_contact_name" to "Family Group",
+                "com.whatsapp:id/message_text" to "Meet at 7pm near station",
+            ),
+        )
+        assertEquals("chat", waChat.contentType)
+        assertEquals("Family Group", waChat.accountOrChat)
+        assertEquals("Meet at 7pm near station", waChat.caption)
+        assertNull(waChat.urlOrDeepLink)
+        assertEquals("not_captured", waChat.linkOrigin)
+
+        // LinkedIn post & promoted ad (never fabricates post ID URL)
+        val li = AppAdapterRegistry.forPackage("com.linkedin.android")
+        val liPost = li.extract(
+            visibleTexts = listOf("Priya Nair", "Excited to share our Android 15 migration notes"),
+            viewIds = mapOf(
+                "com.linkedin.android:id/feed_render_item_actor_name" to "Priya Nair",
+                "com.linkedin.android:id/feed_render_item_text" to "Excited to share our Android 15 migration notes",
+            ),
+        )
+        assertEquals("post", liPost.contentType)
+        assertEquals("Priya Nair", liPost.accountOrChat)
+        assertEquals("Excited to share our Android 15 migration notes", liPost.caption)
+        assertNull(liPost.urlOrDeepLink)
+
+        val liAd = li.extract(
+            visibleTexts = listOf("Promoted", "Acme Tools", "Cut build times in half"),
+            viewIds = emptyMap(),
+        )
+        assertEquals("ad", liAd.contentType)
+    }
+
+    @Test
+    fun notificationCaptureRulesRedactOtpsFilterDeduplicateAndSearchInAsk() {
+        val utc = ZoneId.of("UTC")
+        val today = LocalDate.of(2026, 12, 31)
+        val now = ZonedDateTime.of(2026, 12, 31, 14, 0, 0, 0, utc)
+        val t0 = now.minusMinutes(10).toInstant().toEpochMilli()
+        val yesterdayMs = now.minusDays(1).toInstant().toEpochMilli()
+
+        // Skip rules
+        assertTrue(NotificationCaptureRules.shouldSkipNotification("app.mnemora", "app.mnemora", false, false, null, { false }, "Hi", "Body", null))
+        assertTrue(NotificationCaptureRules.shouldSkipNotification("com.android.systemui", "app.mnemora", false, false, null, { false }, "Hi", "Body", null))
+        assertTrue(NotificationCaptureRules.shouldSkipNotification("com.whatsapp", "app.mnemora", true, false, null, { false }, "Call", "Ongoing", null))
+        assertTrue(NotificationCaptureRules.shouldSkipNotification("com.whatsapp", "app.mnemora", false, true, null, { false }, "2 messages", null, null))
+        assertTrue(NotificationCaptureRules.shouldSkipNotification("com.phonepe.app", "app.mnemora", false, false, null, { AppAdapterRegistry.isAlwaysExcludedPackage(it) }, "Paid", "100", null))
+        assertTrue(NotificationCaptureRules.shouldSkipNotification("com.whatsapp", "app.mnemora", false, false, null, { false }, null, null, null))
+        assertFalse(NotificationCaptureRules.shouldSkipNotification("com.whatsapp", "app.mnemora", false, false, "msg", { false }, "Mom", "Reach home safely", null))
+
+        // OTP / 2FA redaction
+        assertTrue(NotificationCaptureRules.containsSensitiveAuthCode("Your OTP is 482913"))
+        assertTrue(NotificationCaptureRules.containsSensitiveAuthCode("Security verification code: 774122"))
+        assertFalse(NotificationCaptureRules.containsSensitiveAuthCode("Mom", "Dinner at 7:30 pm"))
+
+        val redacted = NotificationCaptureRules.sanitizeForStorage(
+            title = "Login code 918273",
+            text = "Do not share this OTP 918273 with anyone",
+            subText = "auth@example.com",
+            conversationTitle = null,
+            messagesSummary = "OTP 918273",
+        )
+        assertTrue(redacted.isRedacted)
+        assertFalse(redacted.text.orEmpty().contains("918273"))
+        assertNull(redacted.messagesSummary)
+
+        val cleanLines = NotificationCaptureRules.buildMessageLines(listOf("Alice" to "See you soon", "Bob" to "On my way"))
+        assertEquals("Alice: See you soon\nBob: On my way", cleanLines)
+
+        val key1 = NotificationCaptureRules.buildDedupKey("com.whatsapp", "k1", "Alice", "See you soon", cleanLines)
+        val key2 = NotificationCaptureRules.buildDedupKey("com.whatsapp", "k1", "Alice", "See you soon", cleanLines)
+        assertEquals(key1, key2)
+
+        val n1 = CapturedNotificationRecord(
+            id = "n1", packageName = "com.whatsapp", appLabel = "WhatsApp",
+            title = "Alice", text = "Flight landed at gate 14", subText = null,
+            conversationTitle = "Travel Group", messagesSummary = "Alice: Flight landed at gate 14",
+            channelId = "messages", category = "msg", postedAtMs = t0,
+            timezoneId = "UTC", dedupKey = key1, isRedacted = false,
+        )
+        val n2 = CapturedNotificationRecord(
+            id = "n2", packageName = "org.telegram.messenger", appLabel = "Telegram",
+            title = "Design Team", text = "Updated Figma link", subText = null,
+            conversationTitle = null, messagesSummary = null,
+            channelId = "groups", category = "msg", postedAtMs = yesterdayMs,
+            timezoneId = "UTC", dedupKey = "other", isRedacted = false,
+        )
+        assertEquals(1, NotificationCaptureRules.countForDate(listOf(n1, n2), today, utc))
+        assertEquals(1, NotificationCaptureRules.filterNotifications(listOf(n1, n2), "gate 14").size)
+        assertEquals(1, NotificationCaptureRules.filterNotifications(listOf(n1, n2), "", "Telegram").size)
+        assertTrue(NotificationCaptureRules.formatNotificationDetails(n1).contains("Conversation: Travel Group"))
+
+        // Ask searches captured notifications and carries packageName
+        val askAns = MemoryQueryEngine.answer(
+            question = "gate 14",
+            switches = emptyList(),
+            items = emptyList(),
+            gaps = emptyList(),
+            now = now,
+            notifications = listOf(n1, n2),
+        )
+        assertEquals(1, askAns.matches.size)
+        assertEquals("notification", askAns.matches.first().contentType)
+        assertEquals("com.whatsapp", askAns.matches.first().packageName)
+    }
+
+    @Test
+    fun fourDigitFlowStepNumbersStayIntact() {
+        val base = 1_798_732_752_000L
+        val raw = (0 until 1005).map { idx ->
+            val pkg = if (idx % 2 == 0) "com.android.chrome" else "com.whatsapp"
+            val label = if (idx % 2 == 0) "Chrome" else "WhatsApp"
+            AppSwitchRecord("s-$idx", 0, pkg, label, base + idx * 15_000L, base + (idx + 1) * 15_000L, "UTC", "accessibility")
+        }
+        val normalized = AppSwitchSequence.normalizeAndNumber(raw)
+        assertEquals(1005, normalized.size)
+        assertEquals(1000, normalized[999].stepNumber)
+        assertEquals(1005, normalized.last().stepNumber)
+        val grouped = DayBookBuilder.groupConsecutiveShortSwitches(normalized, shortThresholdMs = 10_000L)
+        assertEquals(1005, grouped.size)
     }
 }
 

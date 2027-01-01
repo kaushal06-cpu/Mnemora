@@ -2,7 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- INTERNET is used strictly by the built-in browser and optional YouTube Data API lookup. -->
+    <!-- INTERNET is used strictly by the built-in browser. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <uses-permission
@@ -37,6 +37,7 @@
         <package android:name="com.google.android.youtube" />
         <package android:name="com.instagram.android" />
         <package android:name="com.pinterest" />
+        <package android:name="com.linkedin.android" />
         <package android:name="com.reddit.frontpage" />
         <package android:name="com.twitter.android" />
         <package android:name="com.whatsapp" />
