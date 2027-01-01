@@ -3,6 +3,12 @@ package app.mnemora.domain
 import java.text.NumberFormat
 import java.util.Locale
 
+private fun isCompactCountLabel(raw: String?): Boolean =
+    !raw.isNullOrBlank() && Regex("""\d(?:[.,]\d+)?\s*[kmb]""", RegexOption.IGNORE_CASE).containsMatchIn(raw)
+
+private fun normalizeCountLabel(raw: String?): String? =
+    raw?.trim()?.replace(",", ".")?.replace(Regex("""\s+"""), "")?.uppercase(Locale.US)
+
 /**
  * Exact engagement counts captured from visible screen text / accessibility labels
  * (YouTube, Instagram, Facebook, LinkedIn, X, Reddit, Threads, TikTok, Pinterest, etc.).
@@ -274,12 +280,6 @@ object EngagementMetricsRules {
             haystack.contains(tok) || (tok.startsWith("@") && haystack.contains(tok.removePrefix("@")))
         }
     }
-
-    private fun isCompactCountLabel(raw: String?): Boolean =
-        !raw.isNullOrBlank() && Regex("""\d(?:[.,]\d+)?\s*[kmb]""", RegexOption.IGNORE_CASE).containsMatchIn(raw)
-
-    private fun normalizeCountLabel(raw: String?): String? =
-        raw?.trim()?.replace(",", ".")?.replace(Regex("""\s+"""), "")?.uppercase(Locale.US)
 
     private fun matchFirst(text: String, patterns: List<Regex>): Pair<Long, String>? {
         for (regex in patterns) {
