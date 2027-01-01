@@ -5,6 +5,8 @@ import app.mnemora.domain.AppSwitchFormatter
 import app.mnemora.domain.AppSwitchRecord
 import app.mnemora.domain.AppSwitchSequence
 import app.mnemora.domain.AppUpdateRules
+import app.mnemora.domain.AutoFindMatcher
+import app.mnemora.domain.AutoFindTarget
 import app.mnemora.domain.BrowserAndLinkRules
 import app.mnemora.domain.CaptureCompleteness
 import app.mnemora.domain.CaptureCompletenessRules
@@ -1426,6 +1428,94 @@ class MnemoraDomainTest {
         assertEquals("Chrome", ctx.after.first().appLabel)
         assertTrue(ctx.after.first().summary.contains("stride lab shoes"))
         assertTrue(ctx.formatCompactChain().contains("→ [Instagram]"))
+    }
+
+    @Test
+    fun autoFindMatcherScoresAccountAndEngagementMetricsWork() {
+        val target = AutoFindTarget(
+            packageName = "com.instagram.android",
+            appLabel = "Instagram",
+            contentType = "reel",
+            accountOrChannel = "@chef_maya",
+            title = "Crispy garlic ramen noodles",
+            caption = "Five minute late night dinner",
+            targetEngagement = EngagementMetrics(
+                likes = 12_500L,
+                likesRaw = "12.5K",
+                comments = 342L,
+                commentsRaw = "342",
+                shares = 89L,
+                sharesRaw = "89",
+                reposts = 14L,
+                repostsRaw = "14",
+            ),
+            searchQuery = null,
+        )
+
+        val exactLines = listOf(
+            "@chef_maya",
+            "Crispy garlic ramen noodles",
+            "Five minute late night dinner",
+            "12.5K likes",
+            "342 comments",
+            "89 shares",
+            "14 reposts",
+        )
+        val exactScore = AutoFindMatcher.scoreCandidate(
+            target = target,
+            visibleTexts = exactLines,
+            liveEngagement = EngagementMetricsRules.extractFromLines(exactLines),
+        )
+        assertTrue(exactScore.isExactMatch)
+        assertTrue(exactScore.matchedFields.contains("account"))
+        assertTrue(exactScore.matchedFields.contains("likes"))
+        assertTrue(exactScore.matchedFields.contains("comments"))
+        assertTrue(exactScore.matchedFields.contains("shares"))
+        assertTrue(exactScore.matchedFields.contains("reposts"))
+
+        // Same account but different reel / engagement metrics must NOT match.
+        val otherReelLines = listOf(
+            "@chef_maya",
+            "Homemade sourdough loaf",
+            "1.2K likes",
+            "19 comments",
+            "3 shares",
+        )
+        val otherReelScore = AutoFindMatcher.scoreCandidate(
+            target = target,
+            visibleTexts = otherReelLines,
+            liveEngagement = EngagementMetricsRules.extractFromLines(otherReelLines),
+        )
+        assertFalse(otherReelScore.isExactMatch)
+        assertTrue(exactScore.score > otherReelScore.score)
+
+        // Wrong account must be rejected even with matching caption and numbers.
+        val wrongAccountLines = listOf(
+            "@other_creator",
+            "Crispy garlic ramen noodles",
+            "12.5K likes",
+            "342 comments",
+            "89 shares",
+            "14 reposts",
+        )
+        val wrongAccountScore = AutoFindMatcher.scoreCandidate(
+            target = target,
+            visibleTexts = wrongAccountLines,
+            liveEngagement = EngagementMetricsRules.extractFromLines(wrongAccountLines),
+        )
+        assertFalse(wrongAccountScore.isExactMatch)
+
+        // Abbreviated vs exact comparison tolerance.
+        assertTrue(AutoFindMatcher.engagementValueMatches(12_500L, "12.5K", 12_489L, "12,489"))
+        assertFalse(AutoFindMatcher.engagementValueMatches(12_500L, "12.5K", 12_900L, "12,900"))
+        assertTrue(AutoFindMatcher.engagementValueMatches(342L, "342", 342L, "342"))
+        assertFalse(AutoFindMatcher.engagementValueMatches(342L, "342", 343L, "343"))
+
+        // Preferred tab labels per platform/content type.
+        assertEquals(listOf("Reels"), AutoFindMatcher.preferredTabLabels("Instagram", "reel"))
+        assertEquals(listOf("Shorts"), AutoFindMatcher.preferredTabLabels("YouTube", "reel"))
+        assertEquals(listOf("Videos"), AutoFindMatcher.preferredTabLabels("YouTube", "video"))
+        assertEquals(listOf("Posts", "Activity"), AutoFindMatcher.preferredTabLabels("LinkedIn", "post"))
     }
 }
 

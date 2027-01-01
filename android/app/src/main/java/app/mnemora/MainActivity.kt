@@ -185,8 +185,22 @@ class MainActivity : FragmentActivity() {
                                             color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
                                         )
                                         DisableSelection {
-                                            Button(onClick = { promptBiometricUnlock() }) {
-                                                Text("Unlock")
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Button(onClick = { promptBiometricUnlock() }) {
+                                                    Text("Unlock with face / fingerprint")
+                                                }
+                                                androidx.compose.material3.OutlinedButton(
+                                                    onClick = {
+                                                        if (!launchDeviceCredentialFallback("Unlock Mnemora", "Confirm your device PIN, pattern, or password", null)) {
+                                                            lockStatus = getBiometricReadinessLabel()
+                                                        }
+                                                    },
+                                                ) {
+                                                    Text("Use device PIN / pattern")
+                                                }
                                             }
                                         }
                                     }
@@ -228,14 +242,16 @@ class MainActivity : FragmentActivity() {
 
     private fun resolveBestAuthenticators(): Pair<Int, Int> {
         val manager = BiometricManager.from(this)
+        // Check BIOMETRIC_WEAK first so Class 2 Face Unlock (common on Vivo/Xiaomi/OnePlus/Samsung)
+        // is actually offered instead of being bypassed when only fingerprint is Class 3.
         val candidates = listOf(
-            BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                BiometricManager.Authenticators.DEVICE_CREDENTIAL,
             BiometricManager.Authenticators.BIOMETRIC_WEAK or
                 BiometricManager.Authenticators.DEVICE_CREDENTIAL,
-            BiometricManager.Authenticators.DEVICE_CREDENTIAL,
+            BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                BiometricManager.Authenticators.DEVICE_CREDENTIAL,
             BiometricManager.Authenticators.BIOMETRIC_WEAK,
             BiometricManager.Authenticators.BIOMETRIC_STRONG,
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL,
         )
         for (mask in candidates) {
             if (manager.canAuthenticate(mask) == BiometricManager.BIOMETRIC_SUCCESS) {
@@ -358,25 +374,30 @@ class MainActivity : FragmentActivity() {
     private fun maybeCaptureIntruderAlert(reason: String) {
         val store = AppSwitchStore.get(this)
         val nowMs = System.currentTimeMillis()
-        val effectiveThreshold = if (reason == "lockout") 1 else IntruderAlertRules.DEFAULT_FAILURE_THRESHOLD
+        // Capture immediately on every failed unlock attempt when intruder selfie is explicitly enabled.
         val shouldCapture = IntruderAlertRules.shouldCaptureAlert(
             featureEnabled = store.isIntruderSelfieEnabled(),
             hasCameraPermission = IntruderCameraCapture.hasCameraPermission(this),
-            consecutiveFailures = consecutiveAuthFailures.coerceAtLeast(if (reason == "lockout") 1 else 0),
+            consecutiveFailures = consecutiveAuthFailures.coerceAtLeast(1),
             lastCaptureMs = lastIntruderCaptureMs,
             nowMs = nowMs,
-            threshold = effectiveThreshold,
+            threshold = 1,
         )
         if (!shouldCapture) return
         lastIntruderCaptureMs = nowMs
         val attempts = consecutiveAuthFailures.coerceAtLeast(1)
-        IntruderCameraCapture.captureEncryptedSelfieAsync(this) { encryptedPath, _ ->
+        IntruderCameraCapture.captureEncryptedSelfieAsync(this) { encryptedPath, error ->
             store.recordIntruderAlert(
                 reason = reason,
                 failedAttempts = attempts,
                 encryptedPhotoPath = encryptedPath,
                 nowMs = nowMs,
             )
+            if (!error.isNullOrBlank()) {
+                runOnUiThread {
+                    lockStatus = "Not recognised · selfie alert failed: $error"
+                }
+            }
         }
     }
 
@@ -400,15 +421,17 @@ class MainActivity : FragmentActivity() {
 
                         override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                             promptActive = false
-                            lockStatus = errString.toString()
+                            unlocked = false
+                            lockStatus = "Locked — $errString"
                             if (errorCode == BiometricPrompt.ERROR_LOCKOUT || errorCode == BiometricPrompt.ERROR_LOCKOUT_PERMANENT) {
                                 maybeCaptureIntruderAlert(reason = "lockout")
                             }
                         }
 
                         override fun onAuthenticationFailed() {
+                            unlocked = false
                             consecutiveAuthFailures += 1
-                            lockStatus = "Not recognised — try again."
+                            lockStatus = "Face / fingerprint not recognised — try again."
                             maybeCaptureIntruderAlert(reason = "failed_auth")
                         }
                     },
@@ -416,22 +439,26 @@ class MainActivity : FragmentActivity() {
                 try {
                     val info = buildPromptInfo(
                         title = "Unlock Mnemora",
-                        subtitle = "Verify your identity to view your local memory vault",
+                        subtitle = "Verify your face, fingerprint, or device PIN to open your vault",
                         mask = mask,
                     )
                     prompt.authenticate(info)
                 } catch (err: Throwable) {
                     promptActive = false
+                    unlocked = false
                     if (!launchDeviceCredentialFallback("Unlock Mnemora", "Confirm your device PIN, pattern, or password", null)) {
-                        lockStatus = "Could not open lock prompt: ${err.message ?: "unsupported sensor"}"
-                        unlocked = true
+                        lockStatus = "Locked — could not open prompt: ${err.message ?: "unsupported sensor"}. Tap Use device PIN."
                     }
                 }
             }
             else -> {
-                // Never lock the user out permanently if the phone has no screen lock configured.
-                lockStatus = getBiometricReadinessLabel()
-                unlocked = true
+                // Keep locked if biometric/device lock is turned on; never silently open without verification.
+                val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                if (keyguard?.isDeviceSecure == true && launchDeviceCredentialFallback("Unlock Mnemora", "Confirm your device PIN, pattern, or password", null)) {
+                    return
+                }
+                unlocked = false
+                lockStatus = getBiometricReadinessLabel() + " Set a screen lock in Android Settings or turn off lock in Mnemora Settings."
             }
         }
     }

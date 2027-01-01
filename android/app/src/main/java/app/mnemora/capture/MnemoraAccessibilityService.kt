@@ -230,6 +230,17 @@ class MnemoraAccessibilityService : AccessibilityService() {
                 )
             }
 
+            if (AutoFindController.isActive()) {
+                val acted = AutoFindController.onAccessibilityPass(
+                    service = this,
+                    root = root,
+                    windowPkg = windowPkg,
+                    texts = texts,
+                    viewIds = viewIds,
+                )
+                if (acted) return
+            }
+
             val adapter = AppAdapterRegistry.forPackage(windowPkg)
             if (store.isCaptureCheckArmed()) {
                 val report = org.json.JSONObject().apply {

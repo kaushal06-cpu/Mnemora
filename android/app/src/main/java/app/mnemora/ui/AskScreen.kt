@@ -27,6 +27,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,10 +42,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.mnemora.capture.AutoFindController
 import app.mnemora.capture.IntentLaunchers
 import app.mnemora.data.AppSwitchStore
 import app.mnemora.domain.AppSwitchFormatter
 import app.mnemora.domain.AppSwitchRecord
+import app.mnemora.domain.AutoFindTarget
 import app.mnemora.domain.BrowserAndLinkRules
 import app.mnemora.domain.CaptureGapRecord
 import app.mnemora.domain.CapturedNotificationRecord
@@ -71,6 +74,8 @@ fun AskScreen(
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     var voiceNote by remember { mutableStateOf<String?>(null) }
+    var isAnalyzing by remember { mutableStateOf(false) }
+    val autoFindRunning by AutoFindController.isRunning.collectAsState()
 
     val speechLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
@@ -166,12 +171,28 @@ fun AskScreen(
                             Text("Speak")
                         }
                         OutlinedButton(
+                            enabled = !isAnalyzing,
                             onClick = {
-                                store.runPendingImageAnalysisAsync()
+                                isAnalyzing = true
                                 voiceNote = "Scanning captured pictures on-device (OCR, labels & colours)…"
+                                store.runPendingImageAnalysisAsync { result ->
+                                    isAnalyzing = false
+                                    voiceNote = when {
+                                        result.busy -> "Analysis is already running — wait a moment."
+                                        result.totalWithSnapshots == 0 -> "No captured screenshots yet — turn on Accessibility and open a video, reel, or post first."
+                                        result.newlyAnalyzed > 0 && result.failed > 0 ->
+                                            "Analyzed ${result.newlyAnalyzed} new image(s) (${result.alreadyAnalyzed + result.newlyAnalyzed} ready), ${result.failed} skipped: ${result.lastError ?: "unreadable snapshot"}."
+                                        result.newlyAnalyzed > 0 ->
+                                            "Analyzed ${result.newlyAnalyzed} new image(s) (${result.alreadyAnalyzed + result.newlyAnalyzed} total ready for search)."
+                                        result.failed > 0 ->
+                                            "Could not analyze ${result.failed} screenshot(s): ${result.lastError ?: "unreadable snapshot"}."
+                                        else ->
+                                            "All ${result.totalWithSnapshots} captured screenshot(s) are already analyzed."
+                                    }
+                                }
                             },
                         ) {
-                            Text("Analyze")
+                            Text(if (isAnalyzing) "Analyzing…" else "Analyze")
                         }
                     }
                 }
@@ -251,6 +272,35 @@ fun AskScreen(
                             IntentLaunchers.openApp(context, match.packageName, match.appLabel)
                         }
                     },
+                    autoFindRunning = autoFindRunning,
+                    onAutoFind = { match ->
+                        if (autoFindRunning) {
+                            AutoFindController.cancel(context, "Auto-find stopped.")
+                        } else {
+                            val sourceItem = items.firstOrNull { it.id == match.id }
+                            AutoFindController.start(
+                                context = context,
+                                target = AutoFindTarget(
+                                    packageName = match.packageName ?: sourceItem?.packageName,
+                                    appLabel = match.appLabel,
+                                    contentType = match.contentType,
+                                    accountOrChannel = match.accountOrChannel ?: sourceItem?.accountOrChannel,
+                                    title = match.title.takeIf { it.isNotBlank() } ?: sourceItem?.title,
+                                    caption = sourceItem?.caption ?: match.description,
+                                    targetEngagement = sourceItem?.engagement,
+                                    searchQuery = BrowserAndLinkRules.buildExactContentQuery(
+                                        appLabel = match.appLabel,
+                                        contentType = match.contentType,
+                                        title = match.title,
+                                        accountOrChannel = match.accountOrChannel,
+                                        caption = sourceItem?.caption ?: match.description,
+                                        searchWords = sourceItem?.searchWords,
+                                    ),
+                                    profileUrl = if (match.linkOrigin == "profile_handle") match.urlOrDeepLink else null,
+                                ),
+                            )
+                        }
+                    },
                 )
             }
         }
@@ -265,6 +315,8 @@ private fun AnswerCard(
     items: List<ScreenItemRecord>,
     onOpenUrl: (QueryMatchItem, String) -> Unit,
     onFindInApp: (QueryMatchItem) -> Unit,
+    autoFindRunning: Boolean,
+    onAutoFind: (QueryMatchItem) -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -297,6 +349,8 @@ private fun AnswerCard(
                 items = items,
                 onOpenUrl = { url -> onOpenUrl(match, url) },
                 onFindInApp = { onFindInApp(match) },
+                autoFindRunning = autoFindRunning,
+                onAutoFind = { onAutoFind(match) },
             )
         }
     }
@@ -310,6 +364,8 @@ private fun QueryMatchRow(
     items: List<ScreenItemRecord>,
     onOpenUrl: (String) -> Unit,
     onFindInApp: () -> Unit,
+    autoFindRunning: Boolean,
+    onAutoFind: () -> Unit,
 ) {
     var showContext by remember(match.id) { mutableStateOf(false) }
     val reconstructed = remember(match.id, switches, items) {
@@ -420,6 +476,19 @@ private fun QueryMatchRow(
                     Text(
                         if (match.contentType == "notification") "Open ${match.appLabel}"
                         else BrowserAndLinkRules.findActionLabel(match.appLabel, match.contentType),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (match.contentType != "notification" &&
+                match.packageName != "app.mnemora" &&
+                (!match.accountOrChannel.isNullOrBlank() || match.title.isNotBlank())
+            ) {
+                OutlinedButton(onClick = onAutoFind) {
+                    Text(
+                        if (autoFindRunning) "Stop auto-find"
+                        else "Auto-find exact ${match.contentType} (beta)",
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
 import app.mnemora.domain.AppSwitchRecord
 import app.mnemora.domain.AppSwitchSequence
 import app.mnemora.domain.CaptureGapRecord
@@ -18,6 +20,16 @@ import java.io.File
 import java.time.ZoneId
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+data class ImageAnalysisRunResult(
+    val newlyAnalyzed: Int,
+    val alreadyAnalyzed: Int,
+    val totalWithSnapshots: Int,
+    val failed: Int,
+    val lastError: String? = null,
+    val busy: Boolean = false,
+)
 
 /**
  * Persistent store backed by Room + SQLCipher (Android Keystore AES-256-GCM wrapped key).
@@ -28,6 +40,11 @@ class AppSwitchStore private constructor(private val appContext: Context) {
     private val dbExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "mnemora-vault-io").apply { isDaemon = true }
     }
+    private val imageAnalysisExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "mnemora-image-analyzer").apply { isDaemon = true }
+    }
+    private val imageAnalysisRunning = AtomicBoolean(false)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val lock = Any()
 
     private val _switches = MutableStateFlow<List<AppSwitchRecord>>(emptyList())
@@ -910,47 +927,99 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         }
     }
 
-    fun runPendingImageAnalysisAsync() {
-        dbExecutor.execute { runPendingImageAnalysisSync() }
-    }
-
-    fun runPendingImageAnalysisSync(): Int {
-        val snapshotItems = _screenItems.value
-        val existingMap = _imageAnalyses.value.toMutableMap()
-        var analyzed = 0
-        for (item in snapshotItems) {
-            val imgId = item.uniqueImageId ?: continue
-            val encPath = item.encryptedSnapshotPath ?: continue
-            if (existingMap.containsKey(imgId)) continue
-            val bmp = EncryptedImageStore.decodeEncryptedBitmap(encPath) ?: continue
-            try {
-                val res = app.mnemora.capture.OnDeviceImageAnalyzer.analyze(
-                    uniqueImageId = imgId,
-                    bitmap = bmp,
-                    appLabel = item.appLabel,
-                    contentType = item.contentType,
-                )
-                existingMap[imgId] = res
-                val payload = JSONObject().apply {
-                    put("colours", JSONArray(res.dominantColours))
-                    put("desc", res.description)
-                    put("uncertain", res.uncertain)
-                    put("at", res.analyzedAtMs)
-                    put("ocr", res.ocrText)
-                    put("labels", JSONArray(res.labels))
-                }.toString()
-                synchronized(lock) {
-                    runCatching { dao?.setMeta(CaptureMetaEntity("img_an_$imgId", payload)) }
-                }
-                analyzed++
-            } finally {
-                if (!bmp.isRecycled) bmp.recycle()
+    fun runPendingImageAnalysisAsync(
+        onComplete: ((ImageAnalysisRunResult) -> Unit)? = null,
+    ) {
+        imageAnalysisExecutor.execute {
+            val result = runPendingImageAnalysisDetailed()
+            if (onComplete != null) {
+                mainHandler.post { onComplete(result) }
             }
         }
-        if (analyzed > 0) {
-            _imageAnalyses.value = existingMap
+    }
+
+    fun runPendingImageAnalysisSync(): Int = runPendingImageAnalysisDetailed().newlyAnalyzed
+
+    fun runPendingImageAnalysisDetailed(): ImageAnalysisRunResult {
+        val snapshotItems = _screenItems.value.filter { !it.encryptedSnapshotPath.isNullOrBlank() }
+        val existingSnapshot = _imageAnalyses.value
+        val alreadyCount = snapshotItems.count { item ->
+            val key = item.uniqueImageId ?: item.id
+            existingSnapshot.containsKey(key)
         }
-        return analyzed
+        if (!imageAnalysisRunning.compareAndSet(false, true)) {
+            return ImageAnalysisRunResult(
+                newlyAnalyzed = 0,
+                alreadyAnalyzed = alreadyCount,
+                totalWithSnapshots = snapshotItems.size,
+                failed = 0,
+                busy = true,
+            )
+        }
+        try {
+            val existingMap = _imageAnalyses.value.toMutableMap()
+            var analyzed = 0
+            var already = 0
+            var failed = 0
+            var lastError: String? = null
+            for (item in snapshotItems) {
+                val imgId = item.uniqueImageId ?: item.id
+                val encPath = item.encryptedSnapshotPath ?: continue
+                if (existingMap.containsKey(imgId)) {
+                    already++
+                    continue
+                }
+                var decodeFailedMsg: String? = null
+                val bmp = runCatching { EncryptedImageStore.decodeEncryptedBitmap(encPath) }
+                    .onFailure { err ->
+                        decodeFailedMsg = err.message ?: "Could not decrypt snapshot."
+                    }
+                    .getOrNull()
+                if (bmp == null) {
+                    failed++
+                    lastError = decodeFailedMsg ?: "Snapshot file missing or unreadable."
+                    continue
+                }
+                try {
+                    val res = app.mnemora.capture.OnDeviceImageAnalyzer.analyze(
+                        uniqueImageId = imgId,
+                        bitmap = bmp,
+                        appLabel = item.appLabel,
+                        contentType = item.contentType,
+                    )
+                    existingMap[imgId] = res
+                    _imageAnalyses.value = existingMap.toMap()
+                    val payload = JSONObject().apply {
+                        put("colours", JSONArray(res.dominantColours))
+                        put("desc", res.description)
+                        put("uncertain", res.uncertain)
+                        put("at", res.analyzedAtMs)
+                        put("ocr", res.ocrText)
+                        put("labels", JSONArray(res.labels))
+                    }.toString()
+                    dbExecutor.execute {
+                        synchronized(lock) {
+                            runCatching { dao?.setMeta(CaptureMetaEntity("img_an_$imgId", payload)) }
+                        }
+                    }
+                    analyzed++
+                } catch (e: Throwable) {
+                    failed++
+                    lastError = e.message ?: "On-device image analysis failed."
+                } finally {
+                    if (!bmp.isRecycled) bmp.recycle()
+                }
+            }
+            return ImageAnalysisRunResult(
+                newlyAnalyzed = analyzed,
+                alreadyAnalyzed = already,
+                totalWithSnapshots = snapshotItems.size,
+                failed = failed,
+                lastError = lastError,
+            )
+        } finally {
+            imageAnalysisRunning.set(false)
+        }
     }
 
     fun mergeImportedSwitches(

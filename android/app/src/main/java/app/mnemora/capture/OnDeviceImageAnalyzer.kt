@@ -30,30 +30,33 @@ object OnDeviceImageAnalyzer {
         contentType: String,
         nowMs: Long = System.currentTimeMillis(),
     ): ImageAnalysisResult {
-        val sample = Bitmap.createScaledBitmap(bitmap, 24, 24, true)
+        val sample = runCatching { Bitmap.createScaledBitmap(bitmap, 24, 24, true) }.getOrNull()
         val buckets = mutableMapOf<String, Int>()
         var luminanceSum = 0.0
         var totalPixels = 0
 
-        for (y in 0 until sample.height) {
-            for (x in 0 until sample.width) {
-                val pixel = sample.getPixel(x, y)
-                val r = Color.red(pixel)
-                val g = Color.green(pixel)
-                val b = Color.blue(pixel)
-                val lum = 0.299 * r + 0.587 * g + 0.114 * b
-                luminanceSum += lum
-                totalPixels++
-                val colourName = classifyColourName(r, g, b)
-                buckets[colourName] = (buckets[colourName] ?: 0) + 1
+        if (sample != null) {
+            for (y in 0 until sample.height) {
+                for (x in 0 until sample.width) {
+                    val pixel = sample.getPixel(x, y)
+                    val r = Color.red(pixel)
+                    val g = Color.green(pixel)
+                    val b = Color.blue(pixel)
+                    val lum = 0.299 * r + 0.587 * g + 0.114 * b
+                    luminanceSum += lum
+                    totalPixels++
+                    val colourName = classifyColourName(r, g, b)
+                    buckets[colourName] = (buckets[colourName] ?: 0) + 1
+                }
             }
+            if (sample !== bitmap && !sample.isRecycled) sample.recycle()
         }
-        if (sample !== bitmap && !sample.isRecycled) sample.recycle()
 
         val dominant = buckets.entries
             .sortedByDescending { it.value }
             .take(3)
             .map { it.key }
+            .ifEmpty { listOf("neutral") }
 
         val avgLum = if (totalPixels > 0) luminanceSum / totalPixels else 128.0
         val brightness = when {

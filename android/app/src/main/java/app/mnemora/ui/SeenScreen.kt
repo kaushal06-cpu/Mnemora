@@ -33,6 +33,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -49,11 +50,13 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.mnemora.capture.AutoFindController
 import app.mnemora.capture.IntentLaunchers
 import app.mnemora.capture.PermissionHelpers
 import app.mnemora.data.AppSwitchStore
 import app.mnemora.domain.AppSwitchFormatter
 import app.mnemora.domain.AppSwitchRecord
+import app.mnemora.domain.AutoFindTarget
 import app.mnemora.domain.BrowserAndLinkRules
 import app.mnemora.domain.CaptureCompleteness
 import app.mnemora.domain.CaptureCompletenessRules
@@ -787,6 +790,7 @@ fun ScreenItemDetailDialog(
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
+    val autoFindRunning by AutoFindController.isRunning.collectAsState()
     var localOverride by remember(item.id) { mutableStateOf<ScreenItemRecord?>(null) }
     val activeItem = localOverride ?: allItems.firstOrNull { it.id == item.id } ?: item
     val dur = activeItem.durationMs()
@@ -1040,6 +1044,41 @@ fun ScreenItemDetailDialog(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
                                 )
+                            }
+
+                            if (!activeItem.accountOrChannel.isNullOrBlank() ||
+                                !activeItem.title.isNullOrBlank() ||
+                                !activeItem.caption.isNullOrBlank()
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        if (autoFindRunning) {
+                                            AutoFindController.cancel(context, "Auto-find stopped.")
+                                        } else {
+                                            AutoFindController.start(
+                                                context = context,
+                                                target = AutoFindTarget(
+                                                    packageName = activeItem.packageName,
+                                                    appLabel = activeItem.appLabel,
+                                                    contentType = activeItem.contentType,
+                                                    accountOrChannel = activeItem.accountOrChannel,
+                                                    title = activeItem.title,
+                                                    caption = activeItem.caption,
+                                                    targetEngagement = activeItem.engagement,
+                                                    searchQuery = exactQueryText,
+                                                    profileUrl = openAccountUrl,
+                                                ),
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        if (autoFindRunning) "Stop auto-find"
+                                        else "Auto-find exact ${activeItem.contentType} (beta)",
+                                    )
+                                }
                             }
 
                             OutlinedButton(

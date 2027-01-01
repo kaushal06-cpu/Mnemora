@@ -136,32 +136,54 @@ object IntruderCameraCapture {
                                 object : CameraCaptureSession.StateCallback() {
                                     override fun onConfigured(captureSession: CameraCaptureSession) {
                                         session = captureSession
-                                        runCatching {
-                                            val previewReq = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-                                                addTarget(surface)
-                                                set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
-                                                set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
-                                            }.build()
-                                            captureSession.setRepeatingRequest(previewReq, null, handler)
-                                            handler.postDelayed({
-                                                if (finished.get()) return@postDelayed
-                                                runCatching {
-                                                    saveFinalFrame.set(true)
-                                                    captureSession.stopRepeating()
-                                                    val stillReq = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
-                                                        addTarget(surface)
-                                                        set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
-                                                        set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
-                                                        set(CaptureRequest.JPEG_QUALITY, 74.toByte())
-                                                    }.build()
-                                                    captureSession.capture(stillReq, null, handler)
-                                                }.onFailure { err ->
-                                                    finish(null, err.message ?: "Capture request failed.")
-                                                }
-                                            }, 450L)
-                                        }.onFailure { err ->
-                                            finish(null, err.message ?: "Capture warm-up failed.")
+                                        val warmupAttempts = java.util.concurrent.atomic.AtomicInteger(0)
+                                        fun fireNextFrame() {
+                                            if (finished.get()) return
+                                            val attempt = warmupAttempts.incrementAndGet()
+                                            val isFinal = attempt >= 4
+                                            saveFinalFrame.set(isFinal)
+                                            runCatching {
+                                                val req = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                                                    addTarget(surface)
+                                                    set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                                                    set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                                                    set(CaptureRequest.JPEG_QUALITY, 78.toByte())
+                                                    // Omit JPEG_ORIENTATION so rotateMirrorFrontBitmap applies rotation deterministically once.
+                                                }.build()
+                                                captureSession.capture(
+                                                    req,
+                                                    object : CameraCaptureSession.CaptureCallback() {
+                                                        override fun onCaptureCompleted(
+                                                            s: CameraCaptureSession,
+                                                            r: CaptureRequest,
+                                                            result: android.hardware.camera2.TotalCaptureResult,
+                                                        ) {
+                                                            if (!isFinal && !finished.get()) {
+                                                                handler.postDelayed({ fireNextFrame() }, 160L)
+                                                            }
+                                                        }
+
+                                                        override fun onCaptureFailed(
+                                                            s: CameraCaptureSession,
+                                                            r: CaptureRequest,
+                                                            failure: android.hardware.camera2.CaptureFailure,
+                                                        ) {
+                                                            if (!finished.get()) {
+                                                                if (!isFinal) {
+                                                                    handler.postDelayed({ fireNextFrame() }, 160L)
+                                                                } else {
+                                                                    finish(null, "Front camera frame capture failed (reason ${failure.reason}).")
+                                                                }
+                                                            }
+                                                        }
+                                                    },
+                                                    handler,
+                                                )
+                                            }.onFailure { err ->
+                                                finish(null, err.message ?: "Capture request failed.")
+                                            }
                                         }
+                                        fireNextFrame()
                                     }
 
                                     override fun onConfigureFailed(captureSession: CameraCaptureSession) {
