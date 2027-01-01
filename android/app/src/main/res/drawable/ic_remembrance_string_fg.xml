@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Exact Study 1 · Finger knot geometry from RemembranceStringLogo.tsx (viewBox 0 0 64 64) -->
+<!-- Exact Study 1 · Finger knot geometry from RemembranceStringLogo.tsx (viewBox 0 0 64 64).
+     Strokes widened and the red brightened from #A3342B to #C5372B so the mark reads clearly
+     in the app drawer without zooming in; the shape itself is unchanged. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
@@ -12,28 +14,28 @@
         android:scaleY="1.125">
         <path
             android:pathData="M11,45 C11,30 15,19 22,20 C28,21 29,36 30,43"
-            android:strokeColor="#A3342B"
-            android:strokeWidth="4.4"
+            android:strokeColor="#C5372B"
+            android:strokeWidth="5.6"
             android:strokeLineCap="round"
             android:strokeLineJoin="round"
             android:fillColor="#00000000" />
         <path
             android:pathData="M25,32 C30,28 37,28 42,32"
             android:strokeColor="#E4E7E4"
-            android:strokeWidth="8.2"
+            android:strokeWidth="9.6"
             android:strokeLineCap="round"
             android:fillColor="#00000000" />
         <path
             android:pathData="M30,43 C31,31 36,18 43,19 C50,20 51,32 49,41 C48,48 54,51 58,46"
-            android:strokeColor="#A3342B"
-            android:strokeWidth="4.4"
+            android:strokeColor="#C5372B"
+            android:strokeWidth="5.6"
             android:strokeLineCap="round"
             android:strokeLineJoin="round"
             android:fillColor="#00000000" />
         <path
             android:pathData="M12,38 C20,28 44,26 52,35"
-            android:strokeColor="#A3342B"
-            android:strokeWidth="3.8"
+            android:strokeColor="#C5372B"
+            android:strokeWidth="4.9"
             android:strokeLineCap="round"
             android:fillColor="#00000000" />
     </group>
