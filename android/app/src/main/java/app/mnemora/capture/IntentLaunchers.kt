@@ -93,7 +93,17 @@ object IntentLaunchers {
     ) {
         val cleanUrl = BrowserAndLinkRules.cleanCanonicalUrl(url) ?: url.trim()
         val parsedUri = runCatching { Uri.parse(cleanUrl) }.getOrNull() ?: return
-        val pkg = inferPackageFromUrl(cleanUrl) ?: resolvePackage(appLabel, packageName)
+        val requestedPackage = resolvePackage(appLabel, packageName)
+        // Social apps are selected from the verified URL hostname, not merely from the
+        // app where the URL happened to be captured. Unknown URLs may use a recorded
+        // browser package, but must not be forced into an unrelated social app.
+        val browserPackages = setOf(
+            "com.android.chrome", "com.brave.browser", "org.mozilla.firefox",
+            "com.microsoft.emmx", "com.sec.android.app.sbrowser", "com.opera.browser",
+            "com.duckduckgo.mobile.android",
+        )
+        val pkg = inferPackageFromUrl(cleanUrl)
+            ?: requestedPackage?.takeIf { it in browserPackages }
 
         if (pkg != null && isInstalled(context, pkg)) {
             // YouTube exact video deep-link directly bypasses home/feed redirect on some OEM launchers.
