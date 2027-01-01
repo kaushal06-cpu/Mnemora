@@ -55,6 +55,12 @@ class AppSwitchStore private constructor(private val appContext: Context) {
     private val _themeMode = MutableStateFlow("system")
     val themeMode: StateFlow<String> = _themeMode.asStateFlow()
 
+    // Whether the first-use walkthrough (what Mnemora records / never records / what each tab
+    // does) has been shown. Separate from firstRunExclusionsDone so redoing the excluded-apps
+    // list later never brings the walkthrough back.
+    private val _onboardingSeen = MutableStateFlow(false)
+    val onboardingSeen: StateFlow<Boolean> = _onboardingSeen.asStateFlow()
+
     private val _vaultReady = MutableStateFlow(false)
     val vaultReady: StateFlow<Boolean> = _vaultReady.asStateFlow()
 
@@ -553,6 +559,15 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         }
     }
 
+    fun setOnboardingSeen() {
+        _onboardingSeen.value = true
+        dbExecutor.execute {
+            synchronized(lock) {
+                runCatching { dao?.setMeta(CaptureMetaEntity(META_ONBOARDING_SEEN, "1")) }
+            }
+        }
+    }
+
     fun setThemeMode(mode: String) {
         val safe = if (mode in setOf("system", "light", "dark")) mode else "system"
         _themeMode.value = safe
@@ -758,6 +773,7 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                 autoDeleteDays = activeDao.getMeta(META_AUTO_DELETE_DAYS)?.toIntOrNull()?.coerceIn(7, 3_650) ?: 90
                 biometricLockEnabled = activeDao.getMeta(META_BIOMETRIC_LOCK) == "1"
                 _themeMode.value = activeDao.getMeta(META_THEME_MODE)?.takeIf { it in setOf("system", "light", "dark") } ?: "system"
+                _onboardingSeen.value = activeDao.getMeta(META_ONBOARDING_SEEN) == "1"
                 firstRunExclusionsCompleted = activeDao.getMeta(META_FIRST_RUN_DONE) == "1"
                 _firstRunExclusionsDone.value = firstRunExclusionsCompleted
                 _captureCheckReport.value = activeDao.getMeta(META_CAPTURE_CHECK)?.takeIf { it.isNotBlank() }
@@ -1094,6 +1110,7 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         private const val META_AUTO_DELETE_DAYS = "auto_delete_days"
         private const val META_BIOMETRIC_LOCK = "biometric_lock_enabled"
         private const val META_THEME_MODE = "theme_mode"
+        private const val META_ONBOARDING_SEEN = "onboarding_seen"
         private const val META_FIRST_RUN_DONE = "first_run_exclusions_done"
         private const val META_CAPTURE_CHECK = "capture_check_last"
 
