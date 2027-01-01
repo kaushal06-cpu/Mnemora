@@ -235,20 +235,18 @@ object IntentLaunchers {
         }
     }
 
-    private fun inferPackageFromUrl(url: String): String? {
-        val lower = url.lowercase()
-        return when {
-            lower.contains("youtube.com/") || lower.contains("youtu.be/") -> "com.google.android.youtube"
-            lower.contains("instagram.com/") -> "com.instagram.android"
-            lower.contains("threads.net/") -> "com.instagram.barcelona"
-            lower.contains("facebook.com/") || lower.contains("fb.watch/") || lower.contains("fb.com/") -> "com.facebook.katana"
-            lower.contains("pinterest.") || lower.contains("pin.it/") -> "com.pinterest"
-            lower.contains("linkedin.com/") || lower.contains("lnkd.in/") -> "com.linkedin.android"
-            lower.contains("reddit.com/") || lower.contains("redd.it/") -> "com.reddit.frontpage"
-            lower.contains("x.com/") || lower.contains("twitter.com/") -> "com.twitter.android"
-            lower.contains("tiktok.com/") -> "com.zhiliaoapp.musically"
-            lower.contains("open.spotify.com/") -> "com.spotify.music"
+    private fun inferPackageFromUrl(url: String): String? =
+        when (BrowserAndLinkRules.appLabelForUrl(url)) {
+            "YouTube" -> "com.google.android.youtube"
+            "Instagram" -> "com.instagram.android"
+            "Threads" -> "com.instagram.barcelona"
+            "Facebook" -> "com.facebook.katana"
+            "Pinterest" -> "com.pinterest"
+            "LinkedIn" -> "com.linkedin.android"
+            "Reddit" -> "com.reddit.frontpage"
+            "X" -> "com.twitter.android"
+            "TikTok" -> "com.zhiliaoapp.musically"
+            "Spotify" -> "com.spotify.music"
             else -> null
         }
-    }
 }
