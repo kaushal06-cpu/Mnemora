@@ -953,11 +953,13 @@ class MnemoraDomainTest {
             GitHubReleaseAsset("insecure.apk", "http://github.com/kaushal06-cpu/Mnemora/releases/download/build-27/insecure.apk", 100L),
             GitHubReleaseAsset("app-debug.apk", "https://github.com/kaushal06-cpu/Mnemora/releases/download/build-27/app-debug.apk", 12_345_678L),
             GitHubReleaseAsset("app-debug.apk.sha256", "https://github.com/kaushal06-cpu/Mnemora/releases/download/build-27/app-debug.apk.sha256", 65L),
+            GitHubReleaseAsset("app-release.apk", "https://github.com/kaushal06-cpu/Mnemora/releases/download/build-27/app-release.apk", 8_765_432L),
+            GitHubReleaseAsset("app-release.apk.sha256", "https://github.com/kaushal06-cpu/Mnemora/releases/download/build-27/app-release.apk.sha256", 65L),
         )
         val pickedApk = AppUpdateRules.selectApkAsset(assets)
-        assertEquals("app-debug.apk", pickedApk?.name)
+        assertEquals("app-release.apk", pickedApk?.name)
         val pickedSha = AppUpdateRules.selectSha256Asset(assets, pickedApk!!.name)
-        assertEquals("app-debug.apk.sha256", pickedSha?.name)
+        assertEquals("app-release.apk.sha256", pickedSha?.name)
 
         val validHash = "a3f5c01234567890abcdef1234567890abcdef1234567890abcdef1234567890"
         assertEquals(validHash, AppUpdateRules.parseSha256FromAsset(validHash))
