@@ -47,13 +47,26 @@ private val LoomDarkColors = darkColorScheme(
     onSurface = SilkText,
 )
 
+/**
+ * [mode] is the user's explicit choice from Settings ("system", "light", "dark"). "system" keeps
+ * the original behaviour of following the phone's own setting; "light" and "dark" override it, so
+ * the light theme that already existed here is reachable even when the phone stays in system dark
+ * mode. [darkTheme] is kept only so any existing direct boolean caller still compiles unchanged;
+ * passing [mode] is preferred everywhere else.
+ */
 @Composable
 fun LoomTheme(
+    mode: String = "system",
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit,
 ) {
+    val resolvedDark = when (mode) {
+        "light" -> false
+        "dark" -> true
+        else -> darkTheme
+    }
     MaterialTheme(
-        colorScheme = if (darkTheme) LoomDarkColors else LoomLightColors,
+        colorScheme = if (resolvedDark) LoomDarkColors else LoomLightColors,
         content = content,
     )
 }
