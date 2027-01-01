@@ -101,7 +101,7 @@ object BrowserAndLinkRules {
         }
         if (host in setOf("youtube.com", "m.youtube.com", "music.youtube.com")) {
             val canonicalHost = if (host == "music.youtube.com") "music.youtube.com" else "www.youtube.com"
-            val cleanedQuery = stripTrackingQuery(uri.rawQuery)
+            val cleanedQuery = stripTrackingQuery(uri.rawQuery, host)
             return "https://$canonicalHost$path$cleanedQuery$fragment"
         }
 
@@ -114,7 +114,7 @@ object BrowserAndLinkRules {
             "pinterest.com" -> "www.pinterest.com"
             else -> uri.host ?: host
         }
-        val cleanedQuery = stripTrackingQuery(uri.rawQuery)
+        val cleanedQuery = stripTrackingQuery(uri.rawQuery, host)
         val scheme = if (canonicalHost == uri.host && uri.scheme.equals("http", true)) "http" else "https"
         return "$scheme://$canonicalHost$path$cleanedQuery$fragment"
     }
@@ -336,13 +336,18 @@ object BrowserAndLinkRules {
         else -> "Find in $appLabel"
     }
 
-    private fun stripTrackingQuery(rawQuery: String?): String {
+    private fun stripTrackingQuery(rawQuery: String?, host: String): String {
         if (rawQuery.isNullOrBlank()) return ""
+        val hostExtraTracking = if (host in setOf("x.com", "twitter.com", "mobile.twitter.com")) {
+            setOf("t")
+        } else {
+            emptySet()
+        }
         val kept = rawQuery.split('&')
             .filter { it.isNotBlank() }
             .filter { pair ->
                 val key = pair.substringBefore('=').lowercase()
-                key !in trackingParams && !key.startsWith("utm_")
+                key !in trackingParams && key !in hostExtraTracking && !key.startsWith("utm_")
             }
         return if (kept.isEmpty()) "" else "?" + kept.joinToString("&")
     }
