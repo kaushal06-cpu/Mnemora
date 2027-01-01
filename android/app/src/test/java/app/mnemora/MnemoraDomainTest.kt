@@ -162,6 +162,13 @@ class MnemoraDomainTest {
         assertEquals("video", BrowserAndLinkRules.classifyVisitedUrlContentType("https://www.youtube.com/watch?v=123"))
         assertEquals("pin", BrowserAndLinkRules.classifyVisitedUrlContentType("https://www.pinterest.com/pin/987/"))
         assertEquals("post", BrowserAndLinkRules.classifyVisitedUrlContentType("https://www.linkedin.com/posts/alice_kotlin-123"))
+        // A brand name inside an unrelated hostname must never be classified as that platform.
+        assertEquals("page", BrowserAndLinkRules.classifyVisitedUrlContentType("https://instagram.com.evil.example/reel/xyz"))
+        assertEquals("page", BrowserAndLinkRules.classifyVisitedUrlContentType("https://notyoutube.com/shorts/abc123"))
+        assertEquals("Instagram", BrowserAndLinkRules.appLabelForUrl("https://www.instagram.com/reel/xyz/"))
+        assertNull(BrowserAndLinkRules.appLabelForUrl("https://instagram.com.evil.example/reel/xyz"))
+        assertNull(BrowserAndLinkRules.extractShareableSocialUrl("https://instagram.com.evil.example/reel/xyz"))
+        assertFalse(BrowserAndLinkRules.isSafeWebUrl("javascript:alert(1)"))
 
         assertEquals("alice_dev", BrowserAndLinkRules.strictHandleOrNull("@alice_dev"))
         assertNull(BrowserAndLinkRules.strictHandleOrNull("Alice Dev"))
@@ -183,6 +190,15 @@ class MnemoraDomainTest {
             searchWords = null,
         )
         assertEquals("Build fast Compose UI AndroidDevelopers", ytQuery)
+        val queryWithSearchWords = BrowserAndLinkRules.buildExactContentQuery(
+            appLabel = "Instagram",
+            contentType = "reel",
+            title = "Pottery wheel demo",
+            accountOrChannel = "@clay_lab",
+            caption = "A simple pottery wheel tutorial",
+            searchWords = "beginner pottery tutorial",
+        )
+        assertEquals("clay_lab A simple pottery wheel tutorial beginner pottery tutorial", queryWithSearchWords)
         assertEquals("Find exact Short in YouTube", BrowserAndLinkRules.findActionLabel("YouTube", "reel"))
         assertEquals("Find exact chat in WhatsApp", BrowserAndLinkRules.findActionLabel("WhatsApp", "chat"))
         assertEquals("Find exact post on LinkedIn", BrowserAndLinkRules.findActionLabel("LinkedIn", "post"))
@@ -1236,6 +1252,10 @@ class MnemoraDomainTest {
         assertFalse(EngagementMetricsRules.matchesItemSearch(igItem, "@coffee_roast 1235 likes"))
         assertFalse(EngagementMetricsRules.matchesItemSearch(igItem, "88 comments"))
         assertTrue(EngagementMetricsRules.matchesItemSearch(xItem, "@kotlin_dev 12.5K likes 4.1K reposts"))
+        // Rounded display labels must not be searchable as false exact totals.
+        assertFalse(EngagementMetricsRules.matchesItemSearch(xItem, "@kotlin_dev 12500 likes"))
+        assertFalse(EngagementMetricsRules.matchesItemSearch(xItem, "@kotlin_dev 12,500 likes"))
+        assertFalse(xItem.engagement!!.toSearchableText().contains("12500 likes"))
 
         // Ask (MemoryQueryEngine) honors exact engagement counts and skips unrelated notifications/switches.
         val now = ZonedDateTime.of(2026, 12, 31, 16, 0, 0, 0, ZoneId.of("UTC"))
