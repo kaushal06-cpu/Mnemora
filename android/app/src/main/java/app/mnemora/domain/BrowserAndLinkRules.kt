@@ -48,32 +48,65 @@ object BrowserAndLinkRules {
     }
 
     fun classifyVisitedUrlContentType(url: String): String {
-        val lower = url.lowercase()
+        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return "page"
+        val host = urlHost(url) ?: return "page"
+        val path = uri.rawPath.orEmpty().lowercase()
+        val query = uri.rawQuery.orEmpty().lowercase()
         return when {
-            lower.contains("youtube.com/shorts/") -> "reel"
-            lower.contains("instagram.com/reel/") || lower.contains("instagram.com/reels/") -> "reel"
-            lower.contains("facebook.com/reel/") || lower.contains("fb.watch/") -> "reel"
-            lower.contains("tiktok.com/") && lower.contains("/video/") -> "reel"
-            lower.contains("youtube.com/watch") || lower.contains("youtube.com/live/") || lower.contains("youtu.be/") -> "video"
-            lower.contains("facebook.com/watch") || lower.contains("facebook.com/") && lower.contains("/videos/") -> "video"
-            lower.contains("pinterest.") && lower.contains("/pin/") || lower.contains("pin.it/") -> "pin"
-            lower.contains("instagram.com/stories/") -> "story"
-            lower.contains("instagram.com/p/") -> "post"
-            lower.contains("linkedin.com/posts/") || lower.contains("linkedin.com/feed/update/") -> "post"
-            lower.contains("reddit.com/r/") && lower.contains("/comments/") || lower.contains("redd.it/") -> "post"
-            (lower.contains("x.com/") || lower.contains("twitter.com/")) && lower.contains("/status/") -> "post"
-            lower.contains("threads.net/") && lower.contains("/post/") -> "post"
-            lower.contains("facebook.com/") && (lower.contains("/posts/") || lower.contains("story_fbid=") || lower.contains("/permalink/")) -> "post"
-            lower.contains("open.spotify.com/") -> "video"
-            lower.contains("/search") && (lower.contains("q=") || lower.contains("search_query=") || lower.contains("keywords=")) -> "search"
+            isHostOrSubdomain(host, "youtube.com") && Regex("""^/(?:shorts|live)/""").containsMatchIn(path) -> "reel"
+            isHostOrSubdomain(host, "instagram.com") && Regex("""^/reels?/""").containsMatchIn(path) -> "reel"
+            (isHostOrSubdomain(host, "facebook.com") && path.startsWith("/reel/")) || host == "fb.watch" -> "reel"
+            isHostOrSubdomain(host, "tiktok.com") && path.contains("/video/") -> "reel"
+            (isHostOrSubdomain(host, "youtube.com") && (path == "/watch" || path.startsWith("/live/"))) ||
+                host == "youtu.be" -> "video"
+            isHostOrSubdomain(host, "facebook.com") && (path == "/watch" || path.contains("/videos/")) -> "video"
+            isPinterestHost(host) && path.contains("/pin/") || host == "pin.it" -> "pin"
+            isHostOrSubdomain(host, "instagram.com") && path.startsWith("/stories/") -> "story"
+            isHostOrSubdomain(host, "instagram.com") && path.startsWith("/p/") -> "post"
+            isHostOrSubdomain(host, "linkedin.com") && (path.startsWith("/posts/") || path.startsWith("/feed/update/")) -> "post"
+            (isHostOrSubdomain(host, "reddit.com") && path.startsWith("/r/") && path.contains("/comments/")) ||
+                host == "redd.it" -> "post"
+            (isHostOrSubdomain(host, "x.com") || isHostOrSubdomain(host, "twitter.com")) && path.contains("/status/") -> "post"
+            isHostOrSubdomain(host, "threads.net") && path.contains("/post/") -> "post"
+            isHostOrSubdomain(host, "facebook.com") &&
+                (path.contains("/posts/") || query.contains("story_fbid=") || path.contains("/permalink/")) -> "post"
+            isHostOrSubdomain(host, "open.spotify.com") -> "video"
+            path.endsWith("/search") && (query.contains("q=") || query.contains("search_query=") || query.contains("keywords=")) -> "search"
             else -> "page"
         }
     }
 
-    fun isSafeWebUrl(url: String): Boolean {
-        val lower = url.trim().lowercase()
-        return lower.startsWith("https://") || lower.startsWith("http://")
+    /** Returns the platform only for a genuine social-service hostname, never a lookalike suffix. */
+    fun appLabelForUrl(url: String): String? {
+        val host = urlHost(url) ?: return null
+        return when {
+            isHostOrSubdomain(host, "youtube.com") || host == "youtu.be" -> "YouTube"
+            isHostOrSubdomain(host, "instagram.com") -> "Instagram"
+            isHostOrSubdomain(host, "facebook.com") || host == "fb.watch" -> "Facebook"
+            isHostOrSubdomain(host, "linkedin.com") || host == "lnkd.in" -> "LinkedIn"
+            isPinterestHost(host) || host == "pin.it" -> "Pinterest"
+            isHostOrSubdomain(host, "reddit.com") || host == "redd.it" -> "Reddit"
+            isHostOrSubdomain(host, "x.com") || isHostOrSubdomain(host, "twitter.com") -> "X"
+            isHostOrSubdomain(host, "threads.net") -> "Threads"
+            isHostOrSubdomain(host, "tiktok.com") -> "TikTok"
+            isHostOrSubdomain(host, "open.spotify.com") -> "Spotify"
+            else -> null
+        }
     }
+
+    private fun urlHost(rawUrl: String): String? {
+        val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return null
+        if (uri.scheme?.lowercase() !in setOf("http", "https") || !uri.rawUserInfo.isNullOrEmpty()) return null
+        return uri.host?.lowercase()?.trimEnd('.')
+    }
+
+    private fun isHostOrSubdomain(host: String, domain: String): Boolean =
+        host == domain || host.endsWith(".$domain")
+
+    private fun isPinterestHost(host: String): Boolean =
+        Regex("""(?:[a-z0-9-]+\.)*pinterest\.(?:com|co\.[a-z]{2}|[a-z]{2,3})""").matches(host)
+
+    fun isSafeWebUrl(url: String): Boolean = urlHost(url) != null
 
     /**
      * Normalizes a safe http/https URL into its canonical deep-linkable form while stripping
@@ -133,14 +166,14 @@ object BrowserAndLinkRules {
      * Extracts a real exact URL ONLY if it is genuinely visible on screen (never guesses an ID).
      */
     fun extractFirstVisibleUrl(texts: List<String>, requiredDomainHint: String? = null): String? {
-        val hint = requiredDomainHint?.lowercase()
+        val hint = requiredDomainHint?.lowercase()?.removePrefix("www.")
         for (raw in texts) {
             val httpMatch = httpUrlRegex.find(raw)?.value
             val candidate = httpMatch ?: bareDomainUrlRegex.find(raw)?.value?.let { "https://$it" } ?: continue
-            val lower = candidate.lowercase()
-            if (hint != null && !lower.contains(hint)) continue
-            if (lower.contains("…") || lower.endsWith("...")) continue
+            if (candidate.contains("…") || candidate.endsWith("...")) continue
             val cleaned = cleanCanonicalUrl(candidate) ?: continue
+            val host = urlHost(cleaned) ?: continue
+            if (hint != null && !isHostOrSubdomain(host, hint)) continue
             if (isSafeWebUrl(cleaned)) return cleaned
         }
         return null
@@ -167,20 +200,8 @@ object BrowserAndLinkRules {
             ?: bareDomainUrlRegex.find(rawText)?.value?.let { "https://$it" }
             ?: return null
         val url = cleanCanonicalUrl(match) ?: return null
-        val lower = url.lowercase()
-        return when {
-            lower.contains("instagram.com/") -> url to "Instagram"
-            lower.contains("pinterest.") || lower.contains("pin.it/") -> url to "Pinterest"
-            lower.contains("youtube.com/") || lower.contains("youtu.be/") -> url to "YouTube"
-            lower.contains("linkedin.com/") || lower.contains("lnkd.in/") -> url to "LinkedIn"
-            lower.contains("facebook.com/") || lower.contains("fb.watch/") || lower.contains("fb.com/") -> url to "Facebook"
-            lower.contains("reddit.com/") || lower.contains("redd.it/") -> url to "Reddit"
-            lower.contains("x.com/") || lower.contains("twitter.com/") -> url to "X"
-            lower.contains("threads.net/") -> url to "Threads"
-            lower.contains("tiktok.com/") -> url to "TikTok"
-            lower.contains("open.spotify.com/") -> url to "Spotify"
-            else -> null
-        }
+        val appLabel = appLabelForUrl(url) ?: return null
+        return url to appLabel
     }
 
     /**
@@ -248,8 +269,6 @@ object BrowserAndLinkRules {
         searchWords: String?,
     ): String? {
         val cleanSearch = cleanQueryFragment(searchWords)
-        if (!cleanSearch.isNullOrBlank()) return cleanSearch.take(140)
-
         val cleanTitle = cleanQueryFragment(title)
         val cleanAccount = cleanQueryFragment(accountOrChannel)
         val cleanCaption = cleanQueryFragment(caption)
@@ -287,12 +306,13 @@ object BrowserAndLinkRules {
             else -> listOfNotNull(cleanTitle?.take(90), cleanAccount?.removePrefix("@"), cleanCaption?.take(60)).distinct()
         }
 
-        val joined = parts
+        // Search words supplement structured capture; they must never hide the author/title/caption.
+        val joined = (parts + listOfNotNull(cleanSearch?.take(100)))
             .distinctBy { it.lowercase() }
             .joinToString(" ")
             .replace(Regex("""\s+"""), " ")
             .trim()
-        return joined.takeIf { it.isNotBlank() }?.take(160)
+        return joined.takeIf { it.isNotBlank() }?.take(200)
     }
 
     /**
