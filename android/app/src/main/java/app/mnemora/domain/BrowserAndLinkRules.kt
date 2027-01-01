@@ -43,7 +43,7 @@ object BrowserAndLinkRules {
             "youtube_search" -> "matched"
             "profile_handle" -> "profile"
             "chrome_bar_partial" -> "partial"
-            else -> "exact"
+            else -> "not available"
         }
     }
 
