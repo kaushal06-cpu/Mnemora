@@ -48,6 +48,13 @@ class AppSwitchStore private constructor(private val appContext: Context) {
     private val _firstRunExclusionsDone = MutableStateFlow(false)
     val firstRunExclusionsDone: StateFlow<Boolean> = _firstRunExclusionsDone.asStateFlow()
 
+    // Theme mode: "system" (default, follows the phone's own setting), "light", or "dark".
+    // Added because LoomTheme always matched the phone's system setting with no in-app override,
+    // so on a phone that is always in system dark mode, the light theme that already existed in
+    // code was never reachable.
+    private val _themeMode = MutableStateFlow("system")
+    val themeMode: StateFlow<String> = _themeMode.asStateFlow()
+
     private val _vaultReady = MutableStateFlow(false)
     val vaultReady: StateFlow<Boolean> = _vaultReady.asStateFlow()
 
@@ -546,6 +553,16 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         }
     }
 
+    fun setThemeMode(mode: String) {
+        val safe = if (mode in setOf("system", "light", "dark")) mode else "system"
+        _themeMode.value = safe
+        dbExecutor.execute {
+            synchronized(lock) {
+                runCatching { dao?.setMeta(CaptureMetaEntity(META_THEME_MODE, safe)) }
+            }
+        }
+    }
+
     fun isBiometricLockEnabled(): Boolean = biometricLockEnabled
 
     fun setBiometricLockEnabled(enabled: Boolean) {
@@ -740,6 +757,7 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                 storageLimitMb = activeDao.getMeta(META_STORAGE_LIMIT_MB)?.toIntOrNull()?.coerceIn(50, 10_000) ?: 500
                 autoDeleteDays = activeDao.getMeta(META_AUTO_DELETE_DAYS)?.toIntOrNull()?.coerceIn(7, 3_650) ?: 90
                 biometricLockEnabled = activeDao.getMeta(META_BIOMETRIC_LOCK) == "1"
+                _themeMode.value = activeDao.getMeta(META_THEME_MODE)?.takeIf { it in setOf("system", "light", "dark") } ?: "system"
                 firstRunExclusionsCompleted = activeDao.getMeta(META_FIRST_RUN_DONE) == "1"
                 _firstRunExclusionsDone.value = firstRunExclusionsCompleted
                 _captureCheckReport.value = activeDao.getMeta(META_CAPTURE_CHECK)?.takeIf { it.isNotBlank() }
@@ -1075,6 +1093,7 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         private const val META_STORAGE_LIMIT_MB = "storage_limit_mb"
         private const val META_AUTO_DELETE_DAYS = "auto_delete_days"
         private const val META_BIOMETRIC_LOCK = "biometric_lock_enabled"
+        private const val META_THEME_MODE = "theme_mode"
         private const val META_FIRST_RUN_DONE = "first_run_exclusions_done"
         private const val META_CAPTURE_CHECK = "capture_check_last"
 
