@@ -62,6 +62,9 @@ android {
 
     buildTypes {
         release {
+            // The CI workflow injects the persistent repository keystore into this signing config.
+            // Without that secret, CI does not publish a release APK for in-place updates.
+            signingConfig = signingConfigs.getByName("debug")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
