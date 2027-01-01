@@ -287,8 +287,14 @@ object EngagementMetricsRules {
             val num = m.groupValues.getOrNull(1)?.takeIf { it.isNotBlank() } ?: continue
             val suf = m.groupValues.getOrNull(2)?.takeIf { it.isNotBlank() }
             val parsed = parseCount(num, suf) ?: continue
-            val rawFormatted = if (suf != null) "$num${suf.uppercase(Locale.US)}" else num
-            return parsed to rawFormatted
+            val isNamedUserPlusOthers = patterns === likesPatterns && regex == likesPatterns[1]
+            val total = if (isNamedUserPlusOthers && suf == null) parsed + 1L else parsed
+            val rawFormatted = when {
+                suf != null -> "$num${suf.uppercase(Locale.US)}"
+                isNamedUserPlusOthers -> NumberFormat.getIntegerInstance(Locale.US).format(total)
+                else -> num
+            }
+            return total to rawFormatted
         }
         return null
     }
