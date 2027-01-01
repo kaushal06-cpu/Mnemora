@@ -31,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,7 +49,9 @@ import app.mnemora.domain.DayBookPage
 import app.mnemora.domain.FlowArrow
 import app.mnemora.domain.RelatedVisitLink
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.time.ZoneId
 
 private enum class FlowMode { TIMELINE, RELATED }
 
@@ -71,6 +74,7 @@ fun FlowGraphScreen(
     var isReplaying by remember { mutableStateOf(false) }
     var replayIndex by remember(selectedDate, dayPage.sessions.size) { mutableIntStateOf(-1) }
     val listState = rememberLazyListState()
+    val scrollScope = rememberCoroutineScope()
 
     LaunchedEffect(isReplaying, dayPage.sessions.size) {
         if (!isReplaying || dayPage.sessions.isEmpty()) return@LaunchedEffect
@@ -88,7 +92,7 @@ fun FlowGraphScreen(
         state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -156,6 +160,46 @@ fun FlowGraphScreen(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
                             )
+                        }
+                    }
+                }
+
+                // Jump to time: lets a long day's worth of steps be reached without scrolling
+                // through everything in between.
+                if (mode == FlowMode.TIMELINE && dayPage.sessions.size >= 2) {
+                    val zoneId = ZoneId.systemDefault()
+                    val dayStartMs = selectedDate.atStartOfDay(zoneId).toInstant().toEpochMilli()
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Jump to:",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f),
+                        )
+                        listOf("6am" to 6, "12pm" to 12, "6pm" to 18).forEach { (label, hour) ->
+                            val targetMs = dayStartMs + hour * 3_600_000L
+                            OutlinedButton(
+                                onClick = {
+                                    isReplaying = false
+                                    val idx = dayPage.sessions.indexOfFirst { it.startTimeMs >= targetMs }
+                                        .let { if (it < 0) dayPage.sessions.lastIndex else it }
+                                    scrollScope.launch { listState.animateScrollToItem((idx + 2).coerceAtLeast(0)) }
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                isReplaying = false
+                                scrollScope.launch { listState.animateScrollToItem(dayPage.sessions.lastIndex + 2) }
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text("Latest", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                         }
                     }
                 }
@@ -266,33 +310,37 @@ private fun FlowStepNode(
     }
     val badgeFg = if (isActive || isVisited) SilkText else MaterialTheme.colorScheme.surface
 
+    // Condensed: was 12dp padding + a 30dp badge + a "Tap details" hint repeated on every one of
+    // what can be hundreds of steps in a day - each saved dp here multiplies across the whole
+    // list. No information was removed, only the "Tap details" hint (the row is still clickable
+    // and still visibly a card).
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
             .border(borderWidth, borderColor, RoundedCornerShape(8.dp))
             .clickable { onClick() }
-            .padding(12.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             modifier = Modifier
-                .size(30.dp)
+                .size(22.dp)
                 .background(badgeBg, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = "${session.stepNumber}",
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
                 color = badgeFg,
             )
         }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
                 text = session.appLabel,
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = if (isActive) Madder else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
@@ -300,23 +348,16 @@ private fun FlowStepNode(
             )
             Text(
                 text = AppSwitchFormatter.formatFullTimestamp(session.startTimeMs, session.timezoneId),
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
             )
         }
-        Column(horizontalAlignment = Alignment.End) {
-            Text(
-                text = dur?.let { AppSwitchFormatter.formatDuration(it) } ?: "Active",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = Woad,
-            )
-            Text(
-                text = "Tap details",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-            )
-        }
+        Text(
+            text = dur?.let { AppSwitchFormatter.formatDuration(it) } ?: "Active",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = Woad,
+        )
     }
 }
 
@@ -332,14 +373,14 @@ private fun FlowArrowConnector(arrow: FlowArrow) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 2.dp),
+            .padding(horizontal = 14.dp, vertical = 1.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Canvas(
             modifier = Modifier
-                .width(26.dp)
-                .height(if (gap != null) 48.dp else 36.dp),
+                .width(20.dp)
+                .height(if (gap != null) 34.dp else 22.dp),
         ) {
             val cx = size.width / 2f
             val tipY = size.height - 2.dp.toPx()
