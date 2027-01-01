@@ -49,16 +49,22 @@ jobs:
               echo "MNEMORA_KEY_ALIAS=$ANDROID_KEY_ALIAS"
               echo "MNEMORA_KEY_PASSWORD=$ANDROID_KEY_PASSWORD"
             } >> "$GITHUB_ENV"
-            echo "Signing APK with repository keystore secret."
+            echo "MNEMORA_STABLE_SIGNING_CONFIGURED=true" >> "$GITHUB_ENV"
+            echo "Signing APKs with the persistent repository keystore secret."
           else
-            echo "Signing secrets not set; building with standard Android debug key."
+            echo "MNEMORA_STABLE_SIGNING_CONFIGURED=false" >> "$GITHUB_ENV"
+            echo "Signing secrets not set; only the debug APK will be built and published as an artifact."
           fi
 
       - name: Run unit tests
         run: gradle testDebugUnitTest --no-daemon --stacktrace
 
-      - name: Build installable APK
+      - name: Build installable debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Build optimized release APK (requires persistent signing key)
+        if: env.MNEMORA_STABLE_SIGNING_CONFIGURED == 'true'
+        run: gradle assembleRelease --no-daemon --stacktrace
 
       - name: Generate SHA-256 checksum for verified updates
         run: |
@@ -70,6 +76,17 @@ jobs:
           sha256sum "$APK_PATH" | awk '{print $1}' > "app/build/outputs/apk/debug/app-debug.apk.sha256"
           echo "Generated SHA-256: $(cat app/build/outputs/apk/debug/app-debug.apk.sha256)"
 
+      - name: Generate release APK SHA-256 checksum
+        if: env.MNEMORA_STABLE_SIGNING_CONFIGURED == 'true'
+        run: |
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "::error::Expected optimized release APK not found at $APK_PATH"
+            exit 1
+          fi
+          sha256sum "$APK_PATH" | awk '{print $1}' > "app/build/outputs/apk/release/app-release.apk.sha256"
+          echo "Generated release SHA-256: $(cat app/build/outputs/apk/release/app-release.apk.sha256)"
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
@@ -77,16 +94,22 @@ jobs:
           path: |
             android/app/build/outputs/apk/debug/*.apk
             android/app/build/outputs/apk/debug/*.sha256
+            android/app/build/outputs/apk/release/*.apk
+            android/app/build/outputs/apk/release/*.sha256
           if-no-files-found: error
 
       - name: Publish release
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && env.MNEMORA_STABLE_SIGNING_CONFIGURED == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="build-${{ github.run_number }}"
-          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
-          SHA_PATH="app/build/outputs/apk/debug/app-debug.apk.sha256"
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          SHA_PATH="app/build/outputs/apk/release/app-release.apk.sha256"
+          if [ ! -f "$APK_PATH" ] || [ ! -f "$SHA_PATH" ]; then
+            echo "::error::Optimized, signed release APK or checksum is missing."
+            exit 1
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists; replacing assets cleanly."
             gh release upload "$TAG" "$APK_PATH" "$SHA_PATH" --clobber
@@ -94,7 +117,7 @@ jobs:
             gh release create "$TAG" "$APK_PATH" "$SHA_PATH" \
               --target "${{ github.sha }}" \
               --title "Build ${{ github.run_number }}" \
-              --notes "Automated Android APK build from commit ${{ github.sha }} (with SHA-256 checksum sidecar for verified in-app updates)." \
+              --notes "Optimized, signed Android release build from commit ${{ github.sha }} (with SHA-256 checksum sidecar for verified in-app updates)." \
               --latest
           fi
 
