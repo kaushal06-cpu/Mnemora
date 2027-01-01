@@ -13,7 +13,7 @@ android {
         applicationId = "app.mnemora"
         minSdk = 30 // Android 11+
         targetSdk = 35
-        versionCode = 1
+        versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toInt() ?: 1
         versionName = "0.1.0-phase0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
