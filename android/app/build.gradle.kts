@@ -19,11 +19,8 @@ android {
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
-    }
-
-    androidResources {
-        // Drops dozens of unused foreign locale string tables from bundled libraries without removing features.
-        localeFilters += listOf("en")
+        // Drops unused foreign locale string tables from bundled libraries on AGP 8.7.x.
+        resourceConfigurations.add("en")
     }
 
     packaging {

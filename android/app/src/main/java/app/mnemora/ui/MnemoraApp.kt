@@ -2141,7 +2141,8 @@ private fun AppUpdateBanner(context: Context) {
     val info = updateState.availableUpdate ?: return
     if (updateState.status != UpdateStatus.AVAILABLE &&
         updateState.status != UpdateStatus.DOWNLOADING &&
-        updateState.status != UpdateStatus.READY_TO_INSTALL
+        updateState.status != UpdateStatus.READY_TO_INSTALL &&
+        updateState.status != UpdateStatus.INSTALLING
     ) {
         return
     }
@@ -2156,6 +2157,7 @@ private fun AppUpdateBanner(context: Context) {
     ) {
         Text(
             text = when (updateState.status) {
+                UpdateStatus.INSTALLING -> "Installing Build #${info.buildNumber}…"
                 UpdateStatus.READY_TO_INSTALL -> "Update Build #${info.buildNumber} ready to install"
                 UpdateStatus.DOWNLOADING -> "Downloading Build #${info.buildNumber} (${updateState.downloadProgressPct}%)"
                 else -> "New Build #${info.buildNumber} available on GitHub"
@@ -2169,6 +2171,8 @@ private fun AppUpdateBanner(context: Context) {
                 progress = { (updateState.downloadProgressPct.coerceIn(0, 100)) / 100f },
                 modifier = Modifier.fillMaxWidth(),
             )
+        } else if (updateState.status == UpdateStatus.INSTALLING) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         } else {
             DisableSelection {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2181,7 +2185,13 @@ private fun AppUpdateBanner(context: Context) {
                         }
                     } else {
                         Button(
-                            onClick = { AppUpdateManager.downloadUpdateAsync(context, info) },
+                            onClick = {
+                                AppUpdateManager.downloadUpdateAsync(
+                                    context = context,
+                                    info = info,
+                                    autoInstallAfterDownload = true,
+                                )
+                            },
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                         ) {
                             val sizeLabel = if (info.apkSizeBytes > 0L) {
@@ -2189,7 +2199,7 @@ private fun AppUpdateBanner(context: Context) {
                             } else {
                                 ""
                             }
-                            Text("Download$sizeLabel")
+                            Text("Download & install$sizeLabel")
                         }
                     }
                 }
@@ -2207,6 +2217,9 @@ private fun AppUpdatesCard(
     val autoCheckEnabled by store.autoUpdateEnabled.collectAsState()
     val autoDownloadWifi by store.autoDownloadOnWifi.collectAsState()
     val installedBuild = remember(context) { AppUpdateManager.currentBuildNumber(context) }
+    val selfOwner = remember(context, updateState.isSelfUpdateOwner) {
+        AppUpdateManager.isSelfUpdateOwner(context)
+    }
 
     Column(
         modifier = Modifier
@@ -2227,9 +2240,13 @@ private fun AppUpdatesCard(
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
         )
         Text(
-            text = "Checks GitHub Releases automatically on launch and every 6 hours, verifies SHA-256 and package identity, and prepares a one-tap Android update (Android always asks once before installing).",
+            text = if (selfOwner) {
+                "Automatic updates: Active (checks on launch, resume, and every hour; verifies SHA-256 and installs via PackageInstaller)."
+            } else {
+                "Checks on launch, resume, and every hour. Approve the first update once so Mnemora can install future GitHub releases automatically on Android 12+."
+            },
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+            color = if (selfOwner) Verdigris else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
         )
 
         DisableSelection {
@@ -2254,7 +2271,7 @@ private fun AppUpdatesCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Auto-download on Wi-Fi",
+                    text = "Auto-download & install on Wi-Fi",
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.weight(1f),
                 )
@@ -2295,6 +2312,8 @@ private fun AppUpdatesCard(
                 progress = { (updateState.downloadProgressPct.coerceIn(0, 100)) / 100f },
                 modifier = Modifier.fillMaxWidth(),
             )
+        } else if (updateState.status == UpdateStatus.INSTALLING) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
 
         updateState.statusMessage?.let { msg ->
@@ -2303,7 +2322,7 @@ private fun AppUpdatesCard(
                 style = MaterialTheme.typography.labelSmall,
                 color = when (updateState.status) {
                     UpdateStatus.FAILED -> MaterialTheme.colorScheme.error
-                    UpdateStatus.READY_TO_INSTALL, UpdateStatus.UP_TO_DATE -> Verdigris
+                    UpdateStatus.READY_TO_INSTALL, UpdateStatus.UP_TO_DATE, UpdateStatus.INSTALLING -> Verdigris
                     else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
                 },
             )
@@ -2312,12 +2331,15 @@ private fun AppUpdatesCard(
         DisableSelection {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
-                    enabled = updateState.status != UpdateStatus.CHECKING && updateState.status != UpdateStatus.DOWNLOADING,
+                    enabled = updateState.status != UpdateStatus.CHECKING &&
+                        updateState.status != UpdateStatus.DOWNLOADING &&
+                        updateState.status != UpdateStatus.INSTALLING,
                     onClick = {
                         AppUpdateManager.checkForUpdateAsync(
                             context = context,
                             force = true,
                             autoDownloadOnWifi = false,
+                            autoInstallWhenReady = false,
                         )
                     },
                 ) {
@@ -2328,8 +2350,16 @@ private fun AppUpdatesCard(
                         Text("Install update")
                     }
                 } else if (updateState.status == UpdateStatus.AVAILABLE && info != null) {
-                    Button(onClick = { AppUpdateManager.downloadUpdateAsync(context, info) }) {
-                        Text("Download update")
+                    Button(
+                        onClick = {
+                            AppUpdateManager.downloadUpdateAsync(
+                                context = context,
+                                info = info,
+                                autoInstallAfterDownload = true,
+                            )
+                        },
+                    ) {
+                        Text("Download & install")
                     }
                 }
             }
@@ -2339,11 +2369,25 @@ private fun AppUpdatesCard(
 
 private fun handleInstallClick(context: Context) {
     when (AppUpdateManager.installReadyApk(context)) {
+        InstallLaunchResult.INSTALLING -> {
+            Toast.makeText(
+                context,
+                "Preparing verified update…",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
         InstallLaunchResult.LAUNCHED -> Unit
         InstallLaunchResult.NEEDS_PERMISSION -> {
             Toast.makeText(
                 context,
                 "Allow 'Install unknown apps' for Mnemora, then tap Install update again.",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+        InstallLaunchResult.SIGNATURE_MISMATCH -> {
+            Toast.makeText(
+                context,
+                "Signing key mismatch — add a fixed keystore secret in GitHub Actions for in-place updates.",
                 Toast.LENGTH_LONG,
             ).show()
         }
@@ -2357,7 +2401,7 @@ private fun handleInstallClick(context: Context) {
         InstallLaunchResult.FAILED -> {
             Toast.makeText(
                 context,
-                "Could not open Android installer for this APK.",
+                "Could not start Android installer for this APK.",
                 Toast.LENGTH_SHORT,
             ).show()
         }

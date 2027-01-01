@@ -6,6 +6,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Allows silent PackageInstaller self-updates on Android 12+ once Mnemora is the installer of record. -->
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
     <uses-permission
         android:name="android.permission.PACKAGE_USAGE_STATS"
@@ -180,6 +182,11 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/mnemora_widget_info" />
         </receiver>
+
+        <!-- Receives PackageInstaller commit results for automatic in-app GitHub updates -->
+        <receiver
+            android:name=".capture.UpdateInstallReceiver"
+            android:exported="false" />
 
         <!-- Scoped FileProvider solely for handing verified cached update APKs to Android's package installer -->
         <provider

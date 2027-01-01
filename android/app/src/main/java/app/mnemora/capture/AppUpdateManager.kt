@@ -1,12 +1,21 @@
 package app.mnemora.capture
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import app.mnemora.MainActivity
+import app.mnemora.R
 import app.mnemora.data.AppSwitchStore
 import app.mnemora.domain.AppUpdateInfo
 import app.mnemora.domain.AppUpdateRules
@@ -17,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URI
@@ -31,12 +41,15 @@ enum class UpdateStatus {
     AVAILABLE,
     DOWNLOADING,
     READY_TO_INSTALL,
+    INSTALLING,
     FAILED,
 }
 
 enum class InstallLaunchResult {
+    INSTALLING,
     LAUNCHED,
     NEEDS_PERMISSION,
+    SIGNATURE_MISMATCH,
     MISSING_FILE,
     FAILED,
 }
@@ -50,12 +63,15 @@ data class AppUpdateUiState(
     val verifiedSha256: Boolean = false,
     val lastCheckedMs: Long? = null,
     val statusMessage: String? = null,
+    val isSelfUpdateOwner: Boolean = false,
 )
 
 /**
  * Checks GitHub Releases (kaushal06-cpu/Mnemora) for newer builds, downloads the APK over HTTPS
- * only from allowlisted GitHub hosts into cacheDir/updates/, verifies the SHA-256 digest and
- * archive package name/versionCode, and launches Android's standard one-tap package installer.
+ * only from allowlisted GitHub hosts into cacheDir/updates/, verifies the SHA-256 digest,
+ * package identity, versionCode, and signing certificate, and installs via Android's
+ * PackageInstaller API (with silent self-update on Android 12+ once Mnemora is its own
+ * installer of record) with legacy FileProvider fallback.
  */
 object AppUpdateManager {
     private const val MAX_REDIRECTS = 5
@@ -64,8 +80,13 @@ object AppUpdateManager {
     private const val MAX_JSON_BYTES = 512 * 1024
     private const val MAX_SHA_BYTES = 4 * 1024
     private const val MAX_APK_BYTES = 250L * 1024L * 1024L
-    private const val AUTO_CHECK_THROTTLE_MS = 15 * 60_000L
+    private const val AUTO_CHECK_THROTTLE_MS = 5 * 60_000L
     private const val READY_APK_FILENAME = "mnemora-update.apk"
+    const val UPDATE_CHANNEL_ID = "mnemora_app_updates"
+    const val UPDATE_NOTIFICATION_ID = 1003
+
+    @Volatile
+    var isAppInForeground: Boolean = false
 
     private val busy = AtomicBoolean(false)
     private val _state = MutableStateFlow(AppUpdateUiState())
@@ -75,6 +96,19 @@ object AppUpdateManager {
         context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode.toInt()
     }.getOrDefault(1)
 
+    /**
+     * True once Mnemora has installed at least one update to itself via PackageInstaller,
+     * allowing Android 12+ to honour USER_ACTION_NOT_REQUIRED on subsequent verified updates.
+     */
+    fun isSelfUpdateOwner(context: Context): Boolean = runCatching {
+        context.packageManager.getInstallSourceInfo(context.packageName).installingPackageName == context.packageName
+    }.getOrDefault(false)
+
+    fun canSilentSelfUpdate(context: Context): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            isSelfUpdateOwner(context) &&
+            context.packageManager.canRequestPackageInstalls()
+
     fun updatesDir(context: Context): File = File(context.cacheDir, "updates").apply { mkdirs() }
 
     /**
@@ -82,26 +116,29 @@ object AppUpdateManager {
      */
     fun cleanupOldUpdates(context: Context) {
         val currentBuild = currentBuildNumber(context)
+        val selfOwner = isSelfUpdateOwner(context)
         val dir = File(context.cacheDir, "updates")
-        if (!dir.exists()) return
-        val files = dir.listFiles() ?: return
-        for (file in files) {
-            if (file.name.endsWith(".part")) {
-                file.delete()
-                continue
-            }
-            if (file.name == READY_APK_FILENAME) {
-                val archive = runCatching {
-                    context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
-                }.getOrNull()
-                if (archive == null || archive.packageName != context.packageName || archive.longVersionCode <= currentBuild) {
+        if (dir.exists()) {
+            val files = dir.listFiles().orEmpty()
+            for (file in files) {
+                if (file.name.endsWith(".part")) {
                     file.delete()
+                    continue
+                }
+                if (file.name == READY_APK_FILENAME) {
+                    val archive = readArchiveInfo(context, file, includeSignatures = false)
+                    if (archive == null || archive.packageName != context.packageName || archive.longVersionCode <= currentBuild) {
+                        file.delete()
+                    }
                 }
             }
         }
         val curr = _state.value
-        if (curr.currentBuildNumber != currentBuild) {
-            _state.value = curr.copy(currentBuildNumber = currentBuild)
+        if (curr.currentBuildNumber != currentBuild || curr.isSelfUpdateOwner != selfOwner) {
+            _state.value = curr.copy(
+                currentBuildNumber = currentBuild,
+                isSelfUpdateOwner = selfOwner,
+            )
         }
     }
 
@@ -109,10 +146,16 @@ object AppUpdateManager {
         context: Context,
         force: Boolean = false,
         autoDownloadOnWifi: Boolean = false,
+        autoInstallWhenReady: Boolean = false,
     ) {
         val appCtx = context.applicationContext
         Thread {
-            checkForUpdateSync(appCtx, force = force, autoDownloadOnWifi = autoDownloadOnWifi)
+            checkForUpdateSync(
+                context = appCtx,
+                force = force,
+                autoDownloadOnWifi = autoDownloadOnWifi,
+                autoInstallWhenReady = autoInstallWhenReady,
+            )
         }.apply {
             isDaemon = true
             name = "mnemora-update-check"
@@ -123,9 +166,11 @@ object AppUpdateManager {
         context: Context,
         force: Boolean = false,
         autoDownloadOnWifi: Boolean = false,
+        autoInstallWhenReady: Boolean = false,
     ): AppUpdateInfo? {
         val appCtx = context.applicationContext
         val installed = currentBuildNumber(appCtx)
+        val selfOwner = isSelfUpdateOwner(appCtx)
         val store = AppSwitchStore.get(appCtx)
         val nowMs = System.currentTimeMillis()
         val prev = _state.value
@@ -143,6 +188,7 @@ object AppUpdateManager {
         _state.value = prev.copy(
             status = UpdateStatus.CHECKING,
             currentBuildNumber = installed,
+            isSelfUpdateOwner = selfOwner,
             statusMessage = "Checking GitHub for new builds…",
         )
 
@@ -158,6 +204,7 @@ object AppUpdateManager {
                     _state.value = _state.value.copy(
                         status = UpdateStatus.UP_TO_DATE,
                         currentBuildNumber = installed,
+                        isSelfUpdateOwner = selfOwner,
                         lastCheckedMs = nowMs,
                         statusMessage = "Build #$installed is up to date (no newer GitHub release found).",
                     )
@@ -168,6 +215,7 @@ object AppUpdateManager {
                 _state.value = _state.value.copy(
                     status = UpdateStatus.UP_TO_DATE,
                     currentBuildNumber = installed,
+                    isSelfUpdateOwner = selfOwner,
                     availableUpdate = null,
                     readyApkPath = null,
                     lastCheckedMs = nowMs,
@@ -178,23 +226,34 @@ object AppUpdateManager {
 
             foundUpdate = info
             val existingReady = File(updatesDir(appCtx), READY_APK_FILENAME)
-            val alreadyDownloaded = existingReady.exists() && isValidNewerApk(appCtx, existingReady, installed) &&
+            val alreadyDownloaded = existingReady.exists() &&
+                isValidNewerApk(appCtx, existingReady, installed) &&
                 readArchiveBuildNumber(appCtx, existingReady) == info.buildNumber
 
             if (alreadyDownloaded) {
+                val signatureOk = isApkSignatureCompatible(appCtx, existingReady)
                 _state.value = _state.value.copy(
-                    status = UpdateStatus.READY_TO_INSTALL,
+                    status = if (signatureOk) UpdateStatus.READY_TO_INSTALL else UpdateStatus.FAILED,
                     currentBuildNumber = installed,
+                    isSelfUpdateOwner = selfOwner,
                     availableUpdate = info,
-                    readyApkPath = existingReady.absolutePath,
+                    readyApkPath = if (signatureOk) existingReady.absolutePath else null,
                     downloadProgressPct = 100,
                     lastCheckedMs = nowMs,
-                    statusMessage = "Build #${info.buildNumber} is downloaded and ready to install.",
+                    statusMessage = if (signatureOk) {
+                        "Build #${info.buildNumber} is downloaded and ready to install."
+                    } else {
+                        "Build #${info.buildNumber} uses a different signing key. Configure the repo keystore secret in GitHub Actions for seamless updates, or reinstall once."
+                    },
                 )
+                if (signatureOk && autoInstallWhenReady && canSilentSelfUpdate(appCtx)) {
+                    installReadyApk(appCtx, silentAttempt = true)
+                }
             } else {
                 _state.value = _state.value.copy(
                     status = UpdateStatus.AVAILABLE,
                     currentBuildNumber = installed,
+                    isSelfUpdateOwner = selfOwner,
                     availableUpdate = info,
                     readyApkPath = null,
                     downloadProgressPct = 0,
@@ -202,13 +261,19 @@ object AppUpdateManager {
                     statusMessage = "New Build #${info.buildNumber} available on GitHub.",
                 )
                 if (autoDownloadOnWifi && isOnUnmeteredWifi(appCtx)) {
-                    downloadUpdateInternal(appCtx, info, installed)
+                    downloadUpdateInternal(
+                        context = appCtx,
+                        info = info,
+                        installedBuild = installed,
+                        autoInstallAfterDownload = autoInstallWhenReady,
+                    )
                 }
             }
         } catch (e: Throwable) {
             _state.value = _state.value.copy(
                 status = UpdateStatus.FAILED,
                 currentBuildNumber = installed,
+                isSelfUpdateOwner = selfOwner,
                 lastCheckedMs = nowMs,
                 statusMessage = "Update check failed: ${e.message ?: "network error"}",
             )
@@ -218,12 +283,21 @@ object AppUpdateManager {
         return foundUpdate
     }
 
-    fun downloadUpdateAsync(context: Context, info: AppUpdateInfo) {
+    fun downloadUpdateAsync(
+        context: Context,
+        info: AppUpdateInfo,
+        autoInstallAfterDownload: Boolean = true,
+    ) {
         val appCtx = context.applicationContext
         Thread {
             if (!busy.compareAndSet(false, true)) return@Thread
             try {
-                downloadUpdateInternal(appCtx, info, currentBuildNumber(appCtx))
+                downloadUpdateInternal(
+                    context = appCtx,
+                    info = info,
+                    installedBuild = currentBuildNumber(appCtx),
+                    autoInstallAfterDownload = autoInstallAfterDownload,
+                )
             } finally {
                 busy.set(false)
             }
@@ -237,6 +311,7 @@ object AppUpdateManager {
         context: Context,
         info: AppUpdateInfo,
         installedBuild: Int,
+        autoInstallAfterDownload: Boolean,
     ) {
         if (!AppUpdateRules.isAllowedUpdateUrl(info.apkUrl)) {
             _state.value = _state.value.copy(
@@ -267,7 +342,6 @@ object AppUpdateManager {
         }
 
         try {
-            // Fetch published SHA-256 sidecar first when available.
             val expectedSha = info.sha256Url?.takeIf { AppUpdateRules.isAllowedUpdateUrl(it) }?.let { shaUrl ->
                 runCatching {
                     val rawSha = fetchAllowedBytes(shaUrl, "text/plain", MAX_SHA_BYTES)
@@ -317,13 +391,22 @@ object AppUpdateManager {
                     return
                 }
 
-                // Verify APK integrity, exact package name (app.mnemora), and strictly newer versionCode.
                 if (!isValidNewerApk(context, partFile, installedBuild)) {
                     partFile.delete()
                     _state.value = _state.value.copy(
                         status = UpdateStatus.FAILED,
                         downloadProgressPct = 0,
                         statusMessage = "Downloaded package did not match app.mnemora or is not newer than Build #$installedBuild.",
+                    )
+                    return
+                }
+
+                if (!isApkSignatureCompatible(context, partFile)) {
+                    partFile.delete()
+                    _state.value = _state.value.copy(
+                        status = UpdateStatus.FAILED,
+                        downloadProgressPct = 0,
+                        statusMessage = "Build #${info.buildNumber} was signed with a different key than this install. Add a fixed signing keystore secret in GitHub Actions so updates apply automatically, or uninstall and reinstall once.",
                     )
                     return
                 }
@@ -347,6 +430,14 @@ object AppUpdateManager {
                         "Build #${info.buildNumber} downloaded and ready to install."
                     },
                 )
+
+                if (autoInstallAfterDownload && context.packageManager.canRequestPackageInstalls()) {
+                    if (canSilentSelfUpdate(context)) {
+                        installReadyApk(context, silentAttempt = true)
+                    } else if (isAppInForeground) {
+                        installReadyApk(context, silentAttempt = false)
+                    }
+                }
             } finally {
                 conn.disconnect()
             }
@@ -360,7 +451,11 @@ object AppUpdateManager {
         }
     }
 
-    fun installReadyApk(context: Context): InstallLaunchResult {
+    /**
+     * Commits the verified APK through Android's PackageInstaller API so Mnemora can become its
+     * own installer of record on Android 12+ and self-update cleanly on future GitHub releases.
+     */
+    fun installReadyApk(context: Context, silentAttempt: Boolean = false): InstallLaunchResult {
         val path = _state.value.readyApkPath ?: File(updatesDir(context), READY_APK_FILENAME).absolutePath
         val apkFile = File(path)
         val dir = updatesDir(context)
@@ -368,17 +463,97 @@ object AppUpdateManager {
             return InstallLaunchResult.MISSING_FILE
         }
 
+        if (!isApkSignatureCompatible(context, apkFile)) {
+            _state.value = _state.value.copy(
+                status = UpdateStatus.FAILED,
+                statusMessage = "Signing key mismatch with installed app. Configure the repository signing keystore secret in GitHub Actions for automatic in-place updates.",
+            )
+            return InstallLaunchResult.SIGNATURE_MISMATCH
+        }
+
         if (!context.packageManager.canRequestPackageInstalls()) {
-            val permIntent = Intent(
-                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:${context.packageName}"),
-            ).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (!silentAttempt) {
+                val permIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}"),
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                runCatching { context.startActivity(permIntent) }
             }
-            runCatching { context.startActivity(permIntent) }
             return InstallLaunchResult.NEEDS_PERMISSION
         }
 
+        val sessionResult = commitPackageInstallerSession(context, apkFile)
+        if (sessionResult) {
+            _state.value = _state.value.copy(
+                status = UpdateStatus.INSTALLING,
+                statusMessage = if (canSilentSelfUpdate(context)) {
+                    "Installing update automatically…"
+                } else {
+                    "Opening Android installer (one-time approval enables automatic future updates)…"
+                },
+            )
+            return InstallLaunchResult.INSTALLING
+        }
+
+        if (silentAttempt) return InstallLaunchResult.FAILED
+
+        // Fallback to standard FileProvider ACTION_VIEW if PackageInstaller threw on an OEM ROM.
+        return launchLegacyInstaller(context, apkFile)
+    }
+
+    private fun commitPackageInstallerSession(context: Context, apkFile: File): Boolean {
+        val packageInstaller = context.packageManager.packageInstaller
+        var sessionId = -1
+        return try {
+            val params = PackageInstaller.SessionParams(
+                PackageInstaller.SessionParams.MODE_FULL_INSTALL,
+            ).apply {
+                setAppPackageName(context.packageName)
+                setSize(apkFile.length())
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    setPackageSource(PackageInstaller.PACKAGE_SOURCE_STORE)
+                }
+            }
+
+            sessionId = packageInstaller.createSession(params)
+            val session = packageInstaller.openSession(sessionId)
+            session.use { s ->
+                s.openWrite("mnemora_update.apk", 0, apkFile.length()).use { out ->
+                    FileInputStream(apkFile).use { input ->
+                        input.copyTo(out, bufferSize = 32 * 1024)
+                    }
+                    s.fsync(out)
+                }
+
+                val callbackIntent = Intent(context, UpdateInstallReceiver::class.java).apply {
+                    action = UpdateInstallReceiver.ACTION_INSTALL_RESULT
+                    setPackage(context.packageName)
+                }
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+                val pendingIntent = PendingIntent.getBroadcast(
+                    context,
+                    sessionId,
+                    callbackIntent,
+                    flags,
+                )
+                s.commit(pendingIntent.intentSender)
+            }
+            true
+        } catch (_: Throwable) {
+            if (sessionId != -1) {
+                runCatching { packageInstaller.abandonSession(sessionId) }
+            }
+            false
+        }
+    }
+
+    private fun launchLegacyInstaller(context: Context, apkFile: File): InstallLaunchResult {
         return try {
             val contentUri = FileProvider.getUriForFile(
                 context,
@@ -396,16 +571,166 @@ object AppUpdateManager {
         }
     }
 
+    fun onPackageInstallerResult(
+        context: Context,
+        status: Int,
+        rawMessage: String?,
+        confirmIntent: Intent?,
+    ) {
+        when (status) {
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                if (confirmIntent != null) {
+                    confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    val launched = if (isAppInForeground) {
+                        runCatching { context.startActivity(confirmIntent) }.isSuccess
+                    } else {
+                        false
+                    }
+                    if (!launched) {
+                        postInstallActionNotification(context, confirmIntent)
+                    }
+                }
+                _state.value = _state.value.copy(
+                    status = UpdateStatus.READY_TO_INSTALL,
+                    statusMessage = "Tap Install to approve the update (future updates can then apply automatically).",
+                )
+            }
+            PackageInstaller.STATUS_SUCCESS -> {
+                cleanupOldUpdates(context)
+                _state.value = _state.value.copy(
+                    status = UpdateStatus.UP_TO_DATE,
+                    availableUpdate = null,
+                    readyApkPath = null,
+                    downloadProgressPct = 100,
+                    isSelfUpdateOwner = isSelfUpdateOwner(context),
+                    statusMessage = "Update installed successfully.",
+                )
+            }
+            PackageInstaller.STATUS_FAILURE_ABORTED -> {
+                _state.value = _state.value.copy(
+                    status = UpdateStatus.READY_TO_INSTALL,
+                    statusMessage = "Update cancelled — tap Install update whenever you're ready.",
+                )
+            }
+            PackageInstaller.STATUS_FAILURE_CONFLICT -> {
+                _state.value = _state.value.copy(
+                    status = UpdateStatus.FAILED,
+                    statusMessage = "Signing key conflict: add a persistent signing keystore secret in GitHub Actions so future updates install automatically over this app.",
+                )
+            }
+            PackageInstaller.STATUS_FAILURE_STORAGE -> {
+                _state.value = _state.value.copy(
+                    status = UpdateStatus.FAILED,
+                    statusMessage = "Not enough storage space to install the update.",
+                )
+            }
+            else -> {
+                val detail = rawMessage?.takeIf { it.isNotBlank() } ?: "status $status"
+                _state.value = _state.value.copy(
+                    status = UpdateStatus.FAILED,
+                    statusMessage = "Auto-install failed ($detail). Tap Install update to retry.",
+                )
+            }
+        }
+    }
+
+    private fun postInstallActionNotification(context: Context, confirmIntent: Intent) {
+        if (!PermissionHelpers.areNotificationsGranted(context)) return
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val channel = NotificationChannel(
+            UPDATE_CHANNEL_ID,
+            "App updates",
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = "Notifies when a newer Mnemora build is downloaded and ready to install."
+        }
+        nm.createNotificationChannel(channel)
+
+        val pending = PendingIntent.getActivity(
+            context,
+            4,
+            confirmIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val buildNum = _state.value.availableUpdate?.buildNumber
+        val body = if (buildNum != null) {
+            "Build #$buildNum is verified and ready. Tap to finish installing."
+        } else {
+            "A verified Mnemora update is ready. Tap to finish installing."
+        }
+        val notification = Notification.Builder(context, UPDATE_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_remembrance_string_mono)
+            .setContentTitle("Mnemora update ready")
+            .setContentText(body)
+            .setStyle(Notification.BigTextStyle().bigText(body))
+            .setContentIntent(pending)
+            .setAutoCancel(true)
+            .build()
+        nm.notify(UPDATE_NOTIFICATION_ID, notification)
+    }
+
     private fun isValidNewerApk(context: Context, apkFile: File, currentBuild: Int): Boolean {
-        val archive = runCatching {
-            context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
-        }.getOrNull() ?: return false
+        val archive = readArchiveInfo(context, apkFile, includeSignatures = false) ?: return false
         return archive.packageName == context.packageName && archive.longVersionCode > currentBuild
     }
 
-    private fun readArchiveBuildNumber(context: Context, apkFile: File): Int? = runCatching {
-        context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)?.longVersionCode?.toInt()
+    private fun readArchiveBuildNumber(context: Context, apkFile: File): Int? =
+        readArchiveInfo(context, apkFile, includeSignatures = false)?.longVersionCode?.toInt()
+
+    private fun readArchiveInfo(
+        context: Context,
+        apkFile: File,
+        includeSignatures: Boolean,
+    ) = runCatching {
+        val flags = if (includeSignatures) PackageManager.GET_SIGNING_CERTIFICATES else 0
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.getPackageArchiveInfo(
+                apkFile.absolutePath,
+                PackageManager.PackageInfoFlags.of(flags.toLong()),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, flags)
+        }
     }.getOrNull()
+
+    private fun isApkSignatureCompatible(context: Context, apkFile: File): Boolean {
+        val installedDigests = runCatching {
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(
+                    context.packageName,
+                    PackageManager.GET_SIGNING_CERTIFICATES,
+                )
+            }
+            extractSignerDigests(info.signingInfo)
+        }.getOrDefault(emptySet())
+
+        val archiveDigests = extractSignerDigests(readArchiveInfo(context, apkFile, includeSignatures = true)?.signingInfo)
+
+        // Only reject when both signer sets are readable and genuinely disjoint.
+        if (installedDigests.isEmpty() || archiveDigests.isEmpty()) return true
+        return installedDigests.intersect(archiveDigests).isNotEmpty()
+    }
+
+    private fun extractSignerDigests(signingInfo: android.content.pm.SigningInfo?): Set<String> {
+        if (signingInfo == null) return emptySet()
+        val sigs = if (signingInfo.hasMultipleSigners()) {
+            signingInfo.apkContentsSigners
+        } else {
+            signingInfo.signingCertificateHistory ?: signingInfo.apkContentsSigners
+        } ?: return emptySet()
+        val md = MessageDigest.getInstance("SHA-256")
+        return sigs.map { sig ->
+            md.reset()
+            md.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+        }.toSet()
+    }
 
     private fun isOnUnmeteredWifi(context: Context): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false

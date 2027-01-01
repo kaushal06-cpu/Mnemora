@@ -24,6 +24,8 @@ class BootAndRestartReceiver : BroadcastReceiver() {
             )
         }
         UsageAndMediaImporter(context).syncRecentUsageSwitches(store, hoursBack = 24)
+        AppUpdateManager.cleanupOldUpdates(context)
+        UpdateCheckWorker.schedule(context)
         CaptureKeepAliveService.ensureRunning(context)
     }
 }

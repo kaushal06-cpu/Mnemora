@@ -86,6 +86,7 @@ class MainActivity : FragmentActivity() {
                         context = this@MainActivity,
                         force = false,
                         autoDownloadOnWifi = store.isAutoDownloadUpdatesEnabled(),
+                        autoInstallWhenReady = store.isAutoDownloadUpdatesEnabled(),
                     )
                     if (biometricEnabled) {
                         unlocked = false
@@ -171,6 +172,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+        AppUpdateManager.isAppInForeground = false
         val store = AppSwitchStore.get(this)
         if (!isChangingConfigurations && !promptActive && store.isBiometricLockEnabled()) {
             unlocked = false
@@ -179,8 +181,17 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        AppUpdateManager.isAppInForeground = true
         MnemoraWidgetProvider.requestUpdate(this)
         val store = AppSwitchStore.get(this)
+        if (initialLockResolved) {
+            AppUpdateManager.checkForUpdateAsync(
+                context = this,
+                force = false,
+                autoDownloadOnWifi = store.isAutoDownloadUpdatesEnabled(),
+                autoInstallWhenReady = store.isAutoDownloadUpdatesEnabled(),
+            )
+        }
         if (initialLockResolved && !unlocked && !promptActive && store.isBiometricLockEnabled()) {
             promptBiometricUnlock()
         }
