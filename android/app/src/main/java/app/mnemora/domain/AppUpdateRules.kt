@@ -80,11 +80,13 @@ object AppUpdateRules {
     }
 
     /**
-     * Picks the best installable APK asset (preferring app-debug.apk) from an allowlisted HTTPS URL.
+     * Prefer the minified, resource-shrunk release APK. Keep debug fallbacks for older releases.
      */
     fun selectApkAsset(assets: List<GitHubReleaseAsset>): GitHubReleaseAsset? {
         val eligible = assets.filter { isSafeApkFileName(it.name) && isAllowedUpdateUrl(it.downloadUrl) }
-        return eligible.firstOrNull { it.name.equals("app-debug.apk", ignoreCase = true) }
+        return eligible.firstOrNull { it.name.equals("app-release.apk", ignoreCase = true) }
+            ?: eligible.firstOrNull { it.name.equals("app-debug.apk", ignoreCase = true) }
+            ?: eligible.firstOrNull { it.name.contains("release", ignoreCase = true) }
             ?: eligible.firstOrNull { it.name.contains("debug", ignoreCase = true) }
             ?: eligible.firstOrNull()
     }
