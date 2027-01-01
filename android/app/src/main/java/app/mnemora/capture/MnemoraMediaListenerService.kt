@@ -161,9 +161,13 @@ class MnemoraMediaListenerService : NotificationListenerService() {
                 val pkg = controller.packageName ?: continue
                 if (AppAdapterRegistry.isExcludedPackage(pkg, emptySet())) continue
                 val meta = controller.metadata ?: continue
-                val title = meta.getString(MediaMetadata.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }
+                val title = (
+                    meta.getString(MediaMetadata.METADATA_KEY_TITLE)
+                        ?: meta.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+                    )?.takeIf { it.isNotBlank() }
                 val artist = (
                     meta.getString(MediaMetadata.METADATA_KEY_ARTIST)
+                        ?: meta.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
                         ?: meta.getString(MediaMetadata.METADATA_KEY_AUTHOR)
                         ?: meta.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
                     )?.takeIf { it.isNotBlank() }

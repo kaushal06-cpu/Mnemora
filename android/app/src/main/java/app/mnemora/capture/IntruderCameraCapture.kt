@@ -55,12 +55,14 @@ object IntruderCameraCapture {
         val thread = HandlerThread("mnemora-intruder-cam").apply { start() }
         val handler = Handler(thread.looper)
         val finished = AtomicBoolean(false)
+        val saveFinalFrame = AtomicBoolean(false)
         var device: CameraDevice? = null
         var session: CameraCaptureSession? = null
         var reader: ImageReader? = null
 
         fun finish(path: String?, error: String?) {
             if (!finished.compareAndSet(false, true)) return
+            runCatching { session?.stopRepeating() }
             runCatching { session?.close() }
             runCatching { device?.close() }
             runCatching { reader?.close() }
@@ -70,7 +72,7 @@ object IntruderCameraCapture {
         }
 
         // Safety timeout so camera resources are never leaked.
-        handler.postDelayed({ finish(null, "Camera timed out.") }, 6_000L)
+        handler.postDelayed({ finish(null, "Camera timed out.") }, 7_000L)
 
         try {
             val cm = appCtx.getSystemService(Context.CAMERA_SERVICE) as CameraManager
@@ -90,6 +92,11 @@ object IntruderCameraCapture {
             reader = ImageReader.newInstance(chosenSize.width, chosenSize.height, ImageFormat.JPEG, 2)
             reader.setOnImageAvailableListener({ imgReader ->
                 val image = runCatching { imgReader.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
+                if (!saveFinalFrame.get()) {
+                    // Discard dark AE/AF warm-up frames until exposure settles.
+                    image.close()
+                    return@setOnImageAvailableListener
+                }
                 try {
                     val buf = image.planes[0].buffer
                     val bytes = ByteArray(buf.remaining())
@@ -130,15 +137,30 @@ object IntruderCameraCapture {
                                     override fun onConfigured(captureSession: CameraCaptureSession) {
                                         session = captureSession
                                         runCatching {
-                                            val req = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                                            val previewReq = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                                                 addTarget(surface)
                                                 set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
                                                 set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
-                                                set(CaptureRequest.JPEG_QUALITY, 72.toByte())
                                             }.build()
-                                            captureSession.capture(req, null, handler)
+                                            captureSession.setRepeatingRequest(previewReq, null, handler)
+                                            handler.postDelayed({
+                                                if (finished.get()) return@postDelayed
+                                                runCatching {
+                                                    saveFinalFrame.set(true)
+                                                    captureSession.stopRepeating()
+                                                    val stillReq = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                                                        addTarget(surface)
+                                                        set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                                                        set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                                                        set(CaptureRequest.JPEG_QUALITY, 74.toByte())
+                                                    }.build()
+                                                    captureSession.capture(stillReq, null, handler)
+                                                }.onFailure { err ->
+                                                    finish(null, err.message ?: "Capture request failed.")
+                                                }
+                                            }, 450L)
                                         }.onFailure { err ->
-                                            finish(null, err.message ?: "Capture request failed.")
+                                            finish(null, err.message ?: "Capture warm-up failed.")
                                         }
                                     }
 

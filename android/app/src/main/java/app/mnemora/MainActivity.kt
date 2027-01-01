@@ -1,10 +1,13 @@
 package app.mnemora
 
+import android.app.KeyguardManager
+import android.content.Context
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.layout.Arrangement
@@ -50,6 +53,32 @@ class MainActivity : FragmentActivity() {
     private var promptActive: Boolean = false
     private var consecutiveAuthFailures: Int = 0
     private var lastIntruderCaptureMs: Long? = null
+    private var pendingCredentialCallback: ((ok: Boolean, message: String) -> Unit)? = null
+
+    private val deviceCredentialFallbackLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        promptActive = false
+        val cb = pendingCredentialCallback
+        pendingCredentialCallback = null
+        if (result.resultCode == RESULT_OK) {
+            consecutiveAuthFailures = 0
+            if (cb != null) {
+                cb(true, "Screen lock / PIN test passed — unlock works properly.")
+            } else {
+                unlocked = true
+                lockStatus = null
+            }
+        } else {
+            consecutiveAuthFailures += 1
+            if (cb != null) {
+                cb(false, "Screen lock / PIN test cancelled or failed.")
+            } else {
+                lockStatus = "Unlock cancelled — tap Unlock to try again."
+                maybeCaptureIntruderAlert(reason = "failed_auth")
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -201,28 +230,69 @@ class MainActivity : FragmentActivity() {
         val manager = BiometricManager.from(this)
         val candidates = listOf(
             BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                BiometricManager.Authenticators.BIOMETRIC_WEAK or
-                BiometricManager.Authenticators.DEVICE_CREDENTIAL,
-            BiometricManager.Authenticators.BIOMETRIC_STRONG or
                 BiometricManager.Authenticators.DEVICE_CREDENTIAL,
             BiometricManager.Authenticators.BIOMETRIC_WEAK or
                 BiometricManager.Authenticators.DEVICE_CREDENTIAL,
             BiometricManager.Authenticators.DEVICE_CREDENTIAL,
+            BiometricManager.Authenticators.BIOMETRIC_WEAK,
+            BiometricManager.Authenticators.BIOMETRIC_STRONG,
         )
         for (mask in candidates) {
             if (manager.canAuthenticate(mask) == BiometricManager.BIOMETRIC_SUCCESS) {
                 return mask to BiometricManager.BIOMETRIC_SUCCESS
             }
         }
+        val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        if (keyguard?.isDeviceSecure == true) {
+            return BiometricManager.Authenticators.DEVICE_CREDENTIAL to BiometricManager.BIOMETRIC_SUCCESS
+        }
         return candidates.first() to manager.canAuthenticate(candidates.first())
+    }
+
+    private fun buildPromptInfo(title: String, subtitle: String, mask: Int): BiometricPrompt.PromptInfo {
+        val builder = BiometricPrompt.PromptInfo.Builder()
+            .setTitle(title)
+            .setSubtitle(subtitle)
+            .setAllowedAuthenticators(mask)
+        if ((mask and BiometricManager.Authenticators.DEVICE_CREDENTIAL) == 0) {
+            builder.setNegativeButtonText("Cancel")
+        }
+        return builder.build()
+    }
+
+    private fun launchDeviceCredentialFallback(
+        title: String,
+        subtitle: String,
+        callback: ((ok: Boolean, message: String) -> Unit)?,
+    ): Boolean {
+        val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager ?: return false
+        if (!keyguard.isDeviceSecure) return false
+        @Suppress("DEPRECATION")
+        val intent = runCatching { keyguard.createConfirmDeviceCredentialIntent(title, subtitle) }.getOrNull()
+            ?: return false
+        pendingCredentialCallback = callback
+        promptActive = true
+        return runCatching {
+            deviceCredentialFallbackLauncher.launch(intent)
+        }.onFailure {
+            pendingCredentialCallback = null
+            promptActive = false
+        }.isSuccess
     }
 
     fun getBiometricReadinessLabel(): String {
         val (_, status) = resolveBestAuthenticators()
+        val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        if (status == BiometricManager.BIOMETRIC_SUCCESS) {
+            return if (keyguard?.isDeviceSecure == true) {
+                "Ready (biometric / device PIN available)"
+            } else {
+                "Ready (biometric sensor available)"
+            }
+        }
         return when (status) {
-            BiometricManager.BIOMETRIC_SUCCESS -> "Ready (biometric / device PIN available)"
             BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> "No fingerprint, face, or screen lock enrolled in Android Settings."
-            BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE -> "No biometric sensor found (use device PIN/pattern lock)."
+            BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE -> "No biometric sensor found (set a device PIN/pattern lock in Settings)."
             BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE -> "Biometric sensor temporarily unavailable."
             BiometricManager.BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED -> "Security update required for biometric unlock."
             else -> "Biometric status unavailable (code $status)."
@@ -231,12 +301,14 @@ class MainActivity : FragmentActivity() {
 
     fun runBiometricTest(onResult: (ok: Boolean, message: String) -> Unit) {
         if (promptActive) {
-            onResult(false, "Biometric prompt is already open.")
-            return
+            // Clear stale flag if the previous system prompt died without invoking callbacks.
+            promptActive = false
         }
         val (mask, status) = resolveBestAuthenticators()
         if (status != BiometricManager.BIOMETRIC_SUCCESS) {
-            onResult(false, getBiometricReadinessLabel())
+            if (!launchDeviceCredentialFallback("Test Mnemora Lock", "Confirm your device PIN, pattern, or password", onResult)) {
+                onResult(false, getBiometricReadinessLabel())
+            }
             return
         }
         promptActive = true
@@ -268,12 +340,19 @@ class MainActivity : FragmentActivity() {
                 }
             },
         )
-        val info = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Test Mnemora Lock")
-            .setSubtitle("Verify your fingerprint, face, or device PIN")
-            .setAllowedAuthenticators(mask)
-            .build()
-        prompt.authenticate(info)
+        try {
+            val info = buildPromptInfo(
+                title = "Test Mnemora Lock",
+                subtitle = "Verify your fingerprint, face, or device PIN",
+                mask = mask,
+            )
+            prompt.authenticate(info)
+        } catch (err: Throwable) {
+            promptActive = false
+            if (!launchDeviceCredentialFallback("Test Mnemora Lock", "Confirm your device PIN, pattern, or password", onResult)) {
+                onResult(false, "Could not open biometric prompt: ${err.message ?: "unsupported device sensor"}")
+            }
+        }
     }
 
     private fun maybeCaptureIntruderAlert(reason: String) {
@@ -334,12 +413,20 @@ class MainActivity : FragmentActivity() {
                         }
                     },
                 )
-                val info = BiometricPrompt.PromptInfo.Builder()
-                    .setTitle("Unlock Mnemora")
-                    .setSubtitle("Verify your identity to view your local memory vault")
-                    .setAllowedAuthenticators(mask)
-                    .build()
-                prompt.authenticate(info)
+                try {
+                    val info = buildPromptInfo(
+                        title = "Unlock Mnemora",
+                        subtitle = "Verify your identity to view your local memory vault",
+                        mask = mask,
+                    )
+                    prompt.authenticate(info)
+                } catch (err: Throwable) {
+                    promptActive = false
+                    if (!launchDeviceCredentialFallback("Unlock Mnemora", "Confirm your device PIN, pattern, or password", null)) {
+                        lockStatus = "Could not open lock prompt: ${err.message ?: "unsupported sensor"}"
+                        unlocked = true
+                    }
+                }
             }
             else -> {
                 // Never lock the user out permanently if the phone has no screen lock configured.

@@ -43,6 +43,9 @@ class MnemoraAccessibilityService : AccessibilityService() {
     private var lastMediaRefreshMs: Long = 0L
     private var receiverRegistered: Boolean = false
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val screenshotExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "mnemora-screenshot-worker").apply { isDaemon = true }
+    }
     private var pendingScreenshotRunnable: Runnable? = null
 
     private val screenStateReceiver = object : BroadcastReceiver() {
@@ -262,7 +265,13 @@ class MnemoraAccessibilityService : AccessibilityService() {
             } else {
                 null
             }
-            if (mediaSnap != null && (windowPkg == "com.google.android.youtube" || extracted.contentType == "video")) {
+            if (mediaSnap != null && (
+                    windowPkg == "com.google.android.youtube" ||
+                        windowPkg == "com.spotify.music" ||
+                        extracted.contentType == "video" ||
+                        extracted.contentType == "reel"
+                    )
+            ) {
                 extracted = extracted.copy(
                     title = mediaSnap.title ?: extracted.title,
                     accountOrChat = mediaSnap.channelOrArtist ?: extracted.accountOrChat,
@@ -406,7 +415,7 @@ class MnemoraAccessibilityService : AccessibilityService() {
         runCatching {
             takeScreenshot(
                 Display.DEFAULT_DISPLAY,
-                mainExecutor,
+                screenshotExecutor,
                 object : TakeScreenshotCallback {
                     override fun onSuccess(screenshot: ScreenshotResult) {
                         val buffer = screenshot.hardwareBuffer
@@ -477,18 +486,29 @@ class MnemoraAccessibilityService : AccessibilityService() {
                     }
                 }
 
+                val nodeId = node.viewIdResourceName
+                val isChatMessageId = nodeId != null && (
+                    nodeId.contains("message_text", ignoreCase = true) ||
+                        nodeId.contains("single_msg_tv", ignoreCase = true) ||
+                        nodeId.contains("conversations_row_message", ignoreCase = true)
+                    )
                 val text = node.text?.toString()?.trim()
                 if (!text.isNullOrEmpty()) {
                     texts.add(text)
-                    node.viewIdResourceName?.let { id ->
-                        if (!viewIds.containsKey(id)) viewIds[id] = text
+                    if (nodeId != null) {
+                        if (isChatMessageId || !viewIds.containsKey(nodeId)) {
+                            viewIds[nodeId] = text
+                        }
                     }
-                } else {
-                    val desc = node.contentDescription?.toString()?.trim()
-                    if (!desc.isNullOrEmpty() && desc.length in 2..300) {
-                        texts.add(desc)
-                        node.viewIdResourceName?.let { id ->
-                            if (!viewIds.containsKey(id)) viewIds[id] = desc
+                }
+                val desc = node.contentDescription?.toString()?.trim()
+                if (!desc.isNullOrEmpty() && desc.length in 2..300 && desc != text) {
+                    texts.add(desc)
+                    if (nodeId != null) {
+                        if (text.isNullOrEmpty() && (isChatMessageId || !viewIds.containsKey(nodeId))) {
+                            viewIds[nodeId] = desc
+                        } else if (!viewIds.containsKey("$nodeId#desc")) {
+                            viewIds["$nodeId#desc"] = desc
                         }
                     }
                 }
@@ -560,6 +580,7 @@ class MnemoraAccessibilityService : AccessibilityService() {
             store.closeOpenAppSession(nowMs)
             store.setAccessibilityConnected(false)
         }
+        runCatching { screenshotExecutor.shutdownNow() }
         super.onDestroy()
     }
 

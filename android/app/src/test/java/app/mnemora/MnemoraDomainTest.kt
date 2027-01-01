@@ -1030,6 +1030,70 @@ class MnemoraDomainTest {
         assertEquals("a-40", pruned.first().id)
         assertEquals("Biometric locked out (3 failed)", IntruderAlertRules.formatReasonLabel("lockout", 3))
     }
+
+    @Test
+    fun noisyFeedFilteringAndExactSearchQueriesWork() {
+        // WhatsApp ignores status/date noise and keeps contact + written message + combined searchQuery
+        val wa = AppAdapterRegistry.forPackage("com.whatsapp")
+        val waNoisy = wa.extract(
+            visibleTexts = listOf("Today", "Unread", "Pinned", "End-to-end encrypted", "Mom", "online", "Bring milk home at 8", "✓✓"),
+            viewIds = mapOf(
+                "com.whatsapp:id/conversation_contact_name" to "Mom",
+                "com.whatsapp:id/message_text" to "Bring milk home at 8",
+            ),
+        )
+        assertEquals("Mom", waNoisy.accountOrChat)
+        assertEquals("Bring milk home at 8", waNoisy.caption)
+        assertEquals("Mom Bring milk home at 8", waNoisy.searchQuery)
+
+        // Instagram reel/ad builds exact searchQuery without boilerplate noise
+        val ig = AppAdapterRegistry.forPackage("com.instagram.android")
+        val igNoisy = ig.extract(
+            visibleTexts = listOf("Suggested for you", "Follow", "Sponsored", "Original audio", "See translation", "@coffee_roast", "Best pour-over beans in town"),
+            viewIds = mapOf(
+                "com.instagram.android:id/clips_author_username" to "coffee_roast",
+                "com.instagram.android:id/clips_caption" to "Best pour-over beans in town",
+            ),
+        )
+        assertEquals("ad", igNoisy.contentType)
+        assertEquals("@coffee_roast", igNoisy.accountOrChat)
+        assertEquals("coffee_roast Best pour-over beans in town", igNoisy.searchQuery)
+
+        // LinkedIn ignores "1st", "Visible to anyone", "Reposted", "see more"
+        val li = AppAdapterRegistry.forPackage("com.linkedin.android")
+        val liNoisy = li.extract(
+            visibleTexts = listOf("Reposted", "1st", "Visible to anyone", "see more", "Rohan Patel", "How we cut Android cold start time by 60%"),
+            viewIds = mapOf(
+                "com.linkedin.android:id/feed_render_item_actor_name" to "Rohan Patel",
+                "com.linkedin.android:id/feed_render_item_text" to "How we cut Android cold start time by 60%",
+            ),
+        )
+        assertEquals("Rohan Patel", liNoisy.accountOrChat)
+        assertEquals("Rohan Patel How we cut Android cold start time by 60%", liNoisy.searchQuery)
+
+        // Facebook ignores "Suggested for you", "Public", "Reels and short videos"
+        val fb = AppAdapterRegistry.forPackage("com.facebook.katana")
+        val fbNoisy = fb.extract(
+            visibleTexts = listOf("Suggested for you", "Public", "Reels and short videos", "Travel Club", "Hidden waterfall trail near Lonavala"),
+            viewIds = emptyMap(),
+        )
+        assertEquals("Travel Club", fbNoisy.accountOrChat)
+        assertEquals("Travel Club Hidden waterfall trail near Lonavala", fbNoisy.searchQuery)
+
+        // YouTube Shorts ignores "Remix", "Clip", "Download", "Live", "Mix"
+        val yt = AppAdapterRegistry.forPackage("com.google.android.youtube")
+        val ytNoisy = yt.extract(
+            visibleTexts = listOf("Shorts", "Remix", "Clip", "Download", "Live", "Mix", "Build smoother Compose animations", "@ComposeTips"),
+            viewIds = mapOf(
+                "com.google.android.youtube:id/reel_player_overlay_title" to "Build smoother Compose animations",
+                "com.google.android.youtube:id/byline" to "@ComposeTips",
+            ),
+        )
+        assertEquals("reel", ytNoisy.contentType)
+        assertEquals("Build smoother Compose animations", ytNoisy.title)
+        assertEquals("@ComposeTips", ytNoisy.accountOrChat)
+        assertEquals("Build smoother Compose animations ComposeTips", ytNoisy.searchQuery)
+    }
 }
 
 

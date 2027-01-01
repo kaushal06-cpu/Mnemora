@@ -52,6 +52,14 @@ object AppAdapterRegistry {
         "type a message", "message", "voice message", "attach", "camera",
         "call", "video call", "status", "updates", "communities", "chats",
         "connect", "network", "jobs", "post", "my network",
+        "today", "yesterday", "unread", "pinned", "archived", "muted",
+        "encrypted", "end-to-end encrypted", "forwarded", "edited", "deleted",
+        "missed voice call", "missed video call", "typing", "typing...", "typing…",
+        "online", "last seen", "suggested for you", "public", "see more", "...more",
+        "write a comment...", "write a comment…", "add a comment...", "add a comment…",
+        "see translation", "reposted", "visible to anyone", "1st", "2nd", "3rd", "3rd+",
+        "remix", "clip", "download", "thanks", "add to queue", "live", "mix",
+        "reels and short videos",
     )
 
     private val noisyScreenItemSubstrings = listOf(
@@ -242,20 +250,27 @@ object AppAdapterRegistry {
                 "channel_name",
                 "owner_text",
                 "channel_handle",
+                "byline",
                 ignoreKeysContaining = listOf("timestamp", "views", "subscribe"),
             ) ?: clean.firstOrNull { it.startsWith("@") && BrowserAndLinkRules.strictHandleOrNull(it) != null }
             val title = findByIdContains(
                 viewIds,
+                "reel_player_overlay_title",
+                "reel_main_title",
                 "reel_player_title",
+                "player_video_title",
+                "video_title_view",
                 "video_title",
                 "player_title",
                 "title",
-                ignoreKeysContaining = listOf("channel", "toolbar", "tab", "timestamp"),
+                ignoreKeysContaining = listOf("channel", "toolbar", "tab", "timestamp", "subscribe"),
             ) ?: clean.firstOrNull {
                 it != account &&
                     it.length >= 6 &&
                     !it.equals("Sponsored", ignoreCase = true) &&
-                    !it.endsWith("views", ignoreCase = true)
+                    !it.equals("Shorts", ignoreCase = true) &&
+                    !it.endsWith("views", ignoreCase = true) &&
+                    !it.endsWith("ago", ignoreCase = true)
             }
             val visibleUrl = BrowserAndLinkRules.extractFirstVisibleUrl(
                 texts = visibleTexts + viewIds.values,
@@ -439,6 +454,15 @@ object AppAdapterRegistry {
                 else -> clean.firstOrNull()
             }
 
+            val exactQuery = search ?: BrowserAndLinkRules.buildExactContentQuery(
+                appLabel = label,
+                contentType = contentType,
+                title = titleText,
+                accountOrChannel = displayAccount,
+                caption = caption,
+                searchWords = null,
+            )
+
             return AdapterExtraction(
                 appLabel = label,
                 contentType = contentType,
@@ -448,7 +472,7 @@ object AppAdapterRegistry {
                 accountOrChat = displayAccount,
                 urlOrDeepLink = resolvedUrl,
                 linkOrigin = resolvedOrigin,
-                searchQuery = search,
+                searchQuery = exactQuery,
                 uncertain = account == null && caption == null,
             )
         }
@@ -557,6 +581,14 @@ object AppAdapterRegistry {
                 isProfile -> "profile"
                 else -> "post"
             }
+            val exactQuery = search ?: BrowserAndLinkRules.buildExactContentQuery(
+                appLabel = label,
+                contentType = contentType,
+                title = postText?.take(90) ?: author,
+                accountOrChannel = author,
+                caption = postText,
+                searchWords = null,
+            )
             return AdapterExtraction(
                 appLabel = label,
                 contentType = contentType,
@@ -566,7 +598,7 @@ object AppAdapterRegistry {
                 accountOrChat = author,
                 urlOrDeepLink = visibleUrl, // Never guess LinkedIn post IDs
                 linkOrigin = if (visibleUrl != null) "chrome_bar" else "not_captured",
-                searchQuery = search,
+                searchQuery = exactQuery,
                 uncertain = author == null && postText == null,
             )
         }
@@ -585,7 +617,11 @@ object AppAdapterRegistry {
                 "toolbar_title",
                 "chat_title",
                 ignoreKeysContaining = listOf("status", "subtitle", "date", "time"),
-            ) ?: clean.firstOrNull { it.length in 2..60 }
+            ) ?: clean.firstOrNull {
+                it.length in 2..60 &&
+                    !it.startsWith("last seen ", ignoreCase = true) &&
+                    !it.endsWith(" messages", ignoreCase = true)
+            }
 
             val messageSnippet = findByIdContains(
                 viewIds,
@@ -600,19 +636,31 @@ object AppAdapterRegistry {
                     !it.startsWith("last seen ", ignoreCase = true) &&
                     !it.equals("online", ignoreCase = true) &&
                     !it.equals("typing…", ignoreCase = true) &&
-                    !it.equals("typing...", ignoreCase = true)
+                    !it.equals("typing...", ignoreCase = true) &&
+                    !it.equals("reacted", ignoreCase = true) &&
+                    it != "✓" && it != "✓✓"
             }
+
+            val contentType = if (!search.isNullOrBlank()) "search" else "chat"
+            val exactQuery = search ?: BrowserAndLinkRules.buildExactContentQuery(
+                appLabel = label,
+                contentType = contentType,
+                title = contact,
+                accountOrChannel = contact,
+                caption = messageSnippet?.take(200),
+                searchWords = null,
+            )
 
             return AdapterExtraction(
                 appLabel = label,
-                contentType = if (!search.isNullOrBlank()) "search" else "chat",
+                contentType = contentType,
                 title = contact,
                 caption = messageSnippet?.take(200),
                 folder = null,
                 accountOrChat = contact,
                 urlOrDeepLink = null, // Never guess a phone number or wa.me link
                 linkOrigin = "not_captured",
-                searchQuery = search,
+                searchQuery = exactQuery,
                 uncertain = contact == null,
             )
         }
@@ -729,6 +777,14 @@ object AppAdapterRegistry {
                 isReel -> "reel"
                 else -> "post"
             }
+            val exactQuery = search ?: BrowserAndLinkRules.buildExactContentQuery(
+                appLabel = label,
+                contentType = contentType,
+                title = caption?.take(90) ?: author,
+                accountOrChannel = author,
+                caption = caption,
+                searchWords = null,
+            )
             return AdapterExtraction(
                 appLabel = label,
                 contentType = contentType,
@@ -738,7 +794,7 @@ object AppAdapterRegistry {
                 accountOrChat = author,
                 urlOrDeepLink = visibleUrl,
                 linkOrigin = if (visibleUrl != null) "chrome_bar" else "not_captured",
-                searchQuery = search,
+                searchQuery = exactQuery,
                 uncertain = author == null && caption == null,
             )
         }

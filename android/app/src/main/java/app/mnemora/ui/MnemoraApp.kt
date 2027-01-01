@@ -1581,13 +1581,17 @@ private fun Phase5PrivacyControlsCard(
                     Text(if (biometricEnabled) "On" else "Off")
                 }
             }
+            var biometricTestFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
             OutlinedButton(
                 onClick = {
                     val act = hostActivity
                     if (act == null) {
-                        statusNote = "Could not launch biometric prompt from this screen."
+                        val msg = "Could not launch biometric prompt from this screen."
+                        biometricTestFeedback = false to msg
+                        statusNote = msg
                     } else {
-                        act.runBiometricTest { _, msg ->
+                        act.runBiometricTest { ok, msg ->
+                            biometricTestFeedback = ok to msg
                             statusNote = msg
                         }
                     }
@@ -1595,6 +1599,13 @@ private fun Phase5PrivacyControlsCard(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text("Test biometric / PIN lock now")
+            }
+            biometricTestFeedback?.let { (ok, msg) ->
+                Text(
+                    text = msg,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (ok) Verdigris else MaterialTheme.colorScheme.error,
+                )
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
