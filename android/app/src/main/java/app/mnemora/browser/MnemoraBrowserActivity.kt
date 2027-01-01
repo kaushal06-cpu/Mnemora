@@ -12,20 +12,24 @@ import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +62,7 @@ class MnemoraBrowserActivity : ComponentActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         store = AppSwitchStore.get(this)
 
@@ -66,7 +71,8 @@ class MnemoraBrowserActivity : ComponentActivity() {
             ?: "https://duckduckgo.com"
 
         setContent {
-            LoomTheme {
+            val themeMode by store.themeMode.collectAsState()
+            LoomTheme(mode = themeMode) {
                 var addressInput by remember { mutableStateOf(initialUrl) }
                 var pageTitle by remember { mutableStateOf("") }
 
@@ -81,7 +87,8 @@ class MnemoraBrowserActivity : ComponentActivity() {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(padding),
+                            .padding(padding)
+                            .imePadding(),
                     ) {
                         Row(
                             modifier = Modifier
@@ -132,13 +139,15 @@ class MnemoraBrowserActivity : ComponentActivity() {
                         }
 
                         if (pageTitle.isNotBlank()) {
-                            Text(
-                                text = pageTitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.72f),
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
-                            )
+                            SelectionContainer {
+                                Text(
+                                    text = pageTitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.72f),
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+                                )
+                            }
                         }
 
                         AndroidView(
@@ -217,8 +226,9 @@ class MnemoraBrowserActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private fun recordVisitedUrl(url: String, title: String?) {
+    private fun recordVisitedUrl(rawUrl: String, title: String?) {
         if (store.isPaused()) return
+        val url = BrowserAndLinkRules.cleanCanonicalUrl(rawUrl) ?: rawUrl
         if (url == lastRecordedUrl) return
         val nowMs = System.currentTimeMillis()
         closeActivePage(nowMs)
@@ -251,6 +261,11 @@ class MnemoraBrowserActivity : ComponentActivity() {
         )
         activePageItem = newItem
         store.upsertScreenItem(newItem)
+        // If this exact URL belongs to YouTube, Instagram, Facebook, LinkedIn, Pinterest, Reddit, etc.,
+        // also attach it to the most recent unlinked item from that app so tapping it opens the exact content.
+        BrowserAndLinkRules.extractShareableSocialUrl(url)?.let { (exactUrl, appLabel) ->
+            store.attachExactLinkToRecentItem(exactUrl, appLabel, nowMs, windowMs = 2 * 60 * 60_000L)
+        }
     }
 
     private fun closeActivePage(endTimeMs: Long) {

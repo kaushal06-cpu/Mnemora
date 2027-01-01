@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -454,24 +455,26 @@ private fun ContinueItemCard(
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f),
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (canOpenWeb) {
-                OutlinedButton(onClick = onOpen) {
-                    Text(if (item.linkOrigin == "youtube_search") "Open (matched by search)" else "Open")
+        DisableSelection {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (canOpenWeb) {
+                    OutlinedButton(onClick = onOpen) {
+                        Text(if (item.linkOrigin == "youtube_search") "Open (matched by search)" else "Open")
+                    }
+                } else {
+                    Text(
+                        text = "link not captured",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Weld,
+                    )
                 }
-            } else {
-                Text(
-                    text = "link not captured",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Weld,
-                )
-            }
-            OutlinedButton(onClick = onInspect) {
-                Text("Details")
+                OutlinedButton(onClick = onInspect) {
+                    Text("Details")
+                }
             }
         }
     }
@@ -500,15 +503,17 @@ private fun CompareItemsCard(
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedButton(onClick = onCycleLeft, modifier = Modifier.weight(1f)) {
-                Text("Change A", maxLines = 1)
-            }
-            OutlinedButton(onClick = onCycleRight, modifier = Modifier.weight(1f)) {
-                Text("Change B", maxLines = 1)
+        DisableSelection {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(onClick = onCycleLeft, modifier = Modifier.weight(1f)) {
+                    Text("Change A", maxLines = 1)
+                }
+                OutlinedButton(onClick = onCycleRight, modifier = Modifier.weight(1f)) {
+                    Text("Change B", maxLines = 1)
+                }
             }
         }
         Row(

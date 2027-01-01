@@ -14,13 +14,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
- * Exact Study 1 · Finger knot mark ported directly from RemembranceStringLogo.tsx (viewBox 0 0 64 64).
- * Studies 2 and 3, the logo chooser, and logo downloads are intentionally excluded.
+ * Exact first-version Study 1 · Finger knot mark (viewBox 0 0 64 64)
+ * with the original Madder (#A3342B) pigment and original stroke weights (4.4 / 8.2 / 4.4 / 3.8).
  */
 @Composable
 fun FingerKnotLogo(
     size: Dp = 32.dp,
-    color: Color = MaterialTheme.colorScheme.primary,
+    color: Color = Madder,
     knockoutColor: Color = MaterialTheme.colorScheme.background,
     modifier: Modifier = Modifier,
 ) {
@@ -49,9 +49,9 @@ fun FingerKnotLogo(
             cubicTo(20f * sx, 28f * sy, 44f * sx, 26f * sy, 52f * sx, 35f * sy)
         }
 
-        drawPath(archLeft, color, style = Stroke(5.8f * scale, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        drawPath(knockout, knockoutColor, style = Stroke(10.2f * scale, cap = StrokeCap.Round))
-        drawPath(archRight, color, style = Stroke(5.8f * scale, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        drawPath(crossTie, color, style = Stroke(5.2f * scale, cap = StrokeCap.Round))
+        drawPath(archLeft, color, style = Stroke(4.4f * scale, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(knockout, knockoutColor, style = Stroke(8.2f * scale, cap = StrokeCap.Round))
+        drawPath(archRight, color, style = Stroke(4.4f * scale, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(crossTie, color, style = Stroke(3.8f * scale, cap = StrokeCap.Round))
     }
 }

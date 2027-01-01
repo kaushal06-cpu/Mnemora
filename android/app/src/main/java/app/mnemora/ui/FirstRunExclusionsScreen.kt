@@ -11,10 +11,14 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
@@ -73,36 +77,39 @@ fun FirstRunExclusionsScreen(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+        SelectionContainer {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .safeDrawingPadding()
+                    .imePadding()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                FingerKnotLogo(size = 32.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    FingerKnotLogo(size = 32.dp)
+                    Text(
+                        text = "Choose apps to exclude",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                }
                 Text(
-                    text = "Choose apps to exclude",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onBackground,
+                    text = "No capture starts until you finish this step. PhonePe, Google Pay, SBI YONO, banking, wallet, UPI, and authenticator apps are always excluded.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.8f),
                 )
-            }
-            Text(
-                text = "No capture starts until you finish this step. PhonePe, Google Pay, SBI YONO, banking, wallet, UPI, and authenticator apps are always excluded.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.8f),
-            )
 
-            OutlinedTextField(
-                value = search,
-                onValueChange = { search = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Search installed apps") },
-                singleLine = true,
-            )
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Search installed apps") },
+                    singleLine = true,
+                )
 
             LazyColumn(
                 modifier = Modifier
@@ -168,25 +175,28 @@ fun FirstRunExclusionsScreen(
                 }
             }
 
-            Button(
-                onClick = {
-                    val userOnly = selected - installedApps
-                        .filter { it.alwaysExcluded }
-                        .map { it.packageName.lowercase() }
-                        .toSet()
-                    store.completeFirstRunExclusions(userOnly)
-                    onDone()
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                val extraCount = selected.count { pkg ->
-                    installedApps.none { it.alwaysExcluded && it.packageName.equals(pkg, ignoreCase = true) }
+            DisableSelection {
+                Button(
+                    onClick = {
+                        val userOnly = selected - installedApps
+                            .filter { it.alwaysExcluded }
+                            .map { it.packageName.lowercase() }
+                            .toSet()
+                        store.completeFirstRunExclusions(userOnly)
+                        onDone()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    val extraCount = selected.count { pkg ->
+                        installedApps.none { it.alwaysExcluded && it.packageName.equals(pkg, ignoreCase = true) }
+                    }
+                    Text(
+                        if (extraCount > 0) "Save exclusions ($extraCount extra) & start"
+                        else "Save & start recording"
+                    )
                 }
-                Text(
-                    if (extraCount > 0) "Save exclusions ($extraCount extra) & start"
-                    else "Save & start recording"
-                )
             }
+        }
         }
     }
 }

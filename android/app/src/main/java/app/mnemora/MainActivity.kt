@@ -1,13 +1,19 @@
 package app.mnemora
 
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -38,6 +44,7 @@ class MainActivity : FragmentActivity() {
     private var promptActive: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val store = AppSwitchStore.get(this)
 
@@ -74,13 +81,15 @@ class MainActivity : FragmentActivity() {
             }
 
             androidx.compose.runtime.SideEffect {
+                val barStyle = if (resolvedDark) {
+                    SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                }
+                enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
                 val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
                 controller.isAppearanceLightStatusBars = !resolvedDark
                 controller.isAppearanceLightNavigationBars = !resolvedDark
-                @Suppress("DEPRECATION")
-                window.statusBarColor = if (resolvedDark) 0xFF1F2A50.toInt() else 0xFFF4F6F3.toInt()
-                @Suppress("DEPRECATION")
-                window.navigationBarColor = if (resolvedDark) 0xFF172040.toInt() else 0xFFFFFFFF.toInt()
             }
             LoomTheme(mode = themeMode) {
                 when {
@@ -90,7 +99,9 @@ class MainActivity : FragmentActivity() {
                             color = MaterialTheme.colorScheme.background,
                         ) {
                             Column(
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .safeDrawingPadding(),
                                 verticalArrangement = Arrangement.Center,
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
@@ -106,26 +117,31 @@ class MainActivity : FragmentActivity() {
                             modifier = Modifier.fillMaxSize(),
                             color = MaterialTheme.colorScheme.background,
                         ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(32.dp),
-                                verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
-                                FingerKnotLogo(size = 56.dp)
-                                Text(
-                                    text = "Mnemora is locked",
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                )
-                                Text(
-                                    text = lockStatus ?: "Unlock with your fingerprint, face, or device PIN to open your Day Book.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
-                                )
-                                Button(onClick = { promptBiometricUnlock() }) {
-                                    Text("Unlock")
+                            SelectionContainer {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .safeDrawingPadding()
+                                        .padding(32.dp),
+                                    verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    FingerKnotLogo(size = 56.dp)
+                                    Text(
+                                        text = "Mnemora is locked",
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                    )
+                                    Text(
+                                        text = lockStatus ?: "Unlock with your fingerprint, face, or device PIN to open your Day Book.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
+                                    )
+                                    DisableSelection {
+                                        Button(onClick = { promptBiometricUnlock() }) {
+                                            Text("Unlock")
+                                        }
+                                    }
                                 }
                             }
                         }

@@ -97,15 +97,25 @@ object AppAdapterRegistry {
         galleryAdapter("Gallery", setOf("com.sec.android.gallery3d", "com.miui.gallery", "com.oneplus.gallery", "com.android.gallery3d")),
         galleryAdapter("Google Photos", setOf("com.google.android.apps.photos")),
         chromeAdapter("Chrome", setOf("com.android.chrome", "com.chrome.beta", "com.chrome.dev")),
+        chromeAdapter("Brave", setOf("com.brave.browser")),
+        chromeAdapter("Firefox", setOf("org.mozilla.firefox")),
+        chromeAdapter("Edge", setOf("com.microsoft.emmx")),
+        chromeAdapter("Samsung Internet", setOf("com.sec.android.app.sbrowser")),
+        chromeAdapter("Opera", setOf("com.opera.browser")),
+        chromeAdapter("DuckDuckGo", setOf("com.duckduckgo.mobile.android")),
         googleSearchAdapter("Google", setOf("com.google.android.googlequicksearchbox")),
         youtubeAdapter("YouTube", setOf("com.google.android.youtube")),
         instagramAdapter("Instagram", setOf("com.instagram.android")),
+        threadsAdapter("Threads", setOf("com.instagram.barcelona")),
+        facebookAdapter("Facebook", setOf("com.facebook.katana", "com.facebook.lite")),
         pinterestAdapter("Pinterest", setOf("com.pinterest")),
         linkedinAdapter("LinkedIn", setOf("com.linkedin.android")),
         whatsappAdapter("WhatsApp", setOf("com.whatsapp", "com.whatsapp.w4b")),
         chatAdapter("Telegram", setOf("org.telegram.messenger", "org.telegram.messenger.web")),
         redditAdapter("Reddit", setOf("com.reddit.frontpage")),
         xAdapter("X", setOf("com.twitter.android")),
+        tiktokAdapter("TikTok", setOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill")),
+        spotifyAdapter("Spotify", setOf("com.spotify.music")),
     )
 
     fun forPackage(packageName: String): AppAdapter =
@@ -164,11 +174,18 @@ object AppAdapterRegistry {
                     uncertain = false,
                 )
             }
-            val url = findByIdContains(viewIds, "url_bar", "location_bar")
-            val search = if (url != null && !url.contains('.') && !url.contains('/')) url else null
-            val clean = cleanTexts(visibleTexts).filter { it != url }
+            val rawUrl = findByIdContains(viewIds, "url_bar", "location_bar", "address_bar", "url_field", "mozac_browser_toolbar_url_view")
+            val search = if (rawUrl != null && !rawUrl.contains('.') && !rawUrl.contains('/')) rawUrl else null
+            val clean = cleanTexts(visibleTexts).filter { it != rawUrl }
             val title = findByIdContains(viewIds, "title") ?: clean.firstOrNull()
-            val linkOrigin = url?.let { ScreenItemRules.classifyChromeUrl(it) } ?: "not_captured"
+            val rawLinkOrigin = rawUrl?.let { ScreenItemRules.classifyChromeUrl(it) } ?: "not_captured"
+            val canonicalUrl = if (search != null || rawUrl == null) {
+                null
+            } else if (rawLinkOrigin == "chrome_bar_partial") {
+                rawUrl
+            } else {
+                BrowserAndLinkRules.cleanCanonicalUrl(rawUrl) ?: rawUrl
+            }
             return AdapterExtraction(
                 appLabel = label,
                 contentType = if (search != null) "search" else "page",
@@ -176,10 +193,10 @@ object AppAdapterRegistry {
                 caption = null,
                 folder = null,
                 accountOrChat = null,
-                urlOrDeepLink = if (search != null) null else url,
-                linkOrigin = linkOrigin,
+                urlOrDeepLink = canonicalUrl,
+                linkOrigin = rawLinkOrigin,
                 searchQuery = search,
-                uncertain = url == null && title == null,
+                uncertain = canonicalUrl == null && title == null,
             )
         }
     }
@@ -240,6 +257,10 @@ object AppAdapterRegistry {
                     !it.equals("Sponsored", ignoreCase = true) &&
                     !it.endsWith("views", ignoreCase = true)
             }
+            val visibleUrl = BrowserAndLinkRules.extractFirstVisibleUrl(
+                texts = visibleTexts + viewIds.values,
+                requiredDomainHint = "youtu",
+            )
             val channelUrl = BrowserAndLinkRules.buildOpenAccountUrl("YouTube", account)
             val combinedSearch = search ?: BrowserAndLinkRules.buildExactContentQuery(
                 appLabel = label,
@@ -261,8 +282,8 @@ object AppAdapterRegistry {
                 caption = null,
                 folder = null,
                 accountOrChat = account,
-                urlOrDeepLink = null, // Never guess a YouTube video ID; channel handle opens via Open account
-                linkOrigin = if (channelUrl != null) "not_captured" else "not_captured",
+                urlOrDeepLink = visibleUrl, // Never guess a YouTube video ID; channel handle opens via Open account
+                linkOrigin = if (visibleUrl != null) "chrome_bar" else if (channelUrl != null) "not_captured" else "not_captured",
                 searchQuery = if (!search.isNullOrBlank()) search else combinedSearch,
                 uncertain = title == null && account == null,
             )
@@ -391,9 +412,19 @@ object AppAdapterRegistry {
                 else -> "post"
             }
 
-            // Build an exact profile/story URL ONLY when we have a real, space-free Instagram handle.
+            // Prefer a genuine visible exact Instagram URL; otherwise fall back to strict handle-only profile URL.
+            val visibleUrl = BrowserAndLinkRules.extractFirstVisibleUrl(
+                texts = visibleTexts + viewIds.values,
+                requiredDomainHint = "instagram.com/",
+            )
             val profileUrl = handleForUrl?.let { handle ->
                 BrowserAndLinkRules.buildOpenAccountUrl("Instagram", handle, contentType)
+            }
+            val resolvedUrl = visibleUrl ?: profileUrl
+            val resolvedOrigin = when {
+                visibleUrl != null -> "chrome_bar"
+                profileUrl != null -> "profile_handle"
+                else -> "not_captured"
             }
 
             val displayAccount = account?.let { if (isLikelyInstagramHandle(it)) "@$it" else it }
@@ -415,8 +446,8 @@ object AppAdapterRegistry {
                 caption = caption,
                 folder = null,
                 accountOrChat = displayAccount,
-                urlOrDeepLink = profileUrl,
-                linkOrigin = if (profileUrl != null) "profile_handle" else "not_captured",
+                urlOrDeepLink = resolvedUrl,
+                linkOrigin = resolvedOrigin,
                 searchQuery = search,
                 uncertain = account == null && caption == null,
             )
@@ -451,6 +482,10 @@ object AppAdapterRegistry {
             val title = findByIdContains(viewIds, "story_pin_title", "pin_title", "closeup_title", "title")
                 ?: clean.firstOrNull { it != account && it.length >= 4 }
             val caption = clean.firstOrNull { it != title && it != account && it.length >= 10 }
+            val visibleUrl = BrowserAndLinkRules.extractFirstVisibleUrl(
+                texts = visibleTexts + viewIds.values,
+                requiredDomainHint = "pin",
+            )?.takeIf { it.contains("pinterest.", true) || it.contains("pin.it/", true) }
             val contentType = when {
                 !search.isNullOrBlank() -> "search"
                 isStory -> "story"
@@ -463,8 +498,8 @@ object AppAdapterRegistry {
                 caption = caption,
                 folder = null,
                 accountOrChat = account,
-                urlOrDeepLink = null, // Never guess Pinterest pin or story links
-                linkOrigin = "not_captured",
+                urlOrDeepLink = visibleUrl, // Never guess Pinterest pin or story links
+                linkOrigin = if (visibleUrl != null) "chrome_bar" else "not_captured",
                 searchQuery = search,
                 uncertain = title == null && caption == null,
             )
@@ -509,9 +544,13 @@ object AppAdapterRegistry {
                     !it.endsWith("followers", ignoreCase = true) &&
                     it.length >= 12
             }
-            val visibleUrl = clean.firstOrNull {
-                it.contains("linkedin.com/", ignoreCase = true) && BrowserAndLinkRules.isSafeWebUrl(it)
-            }
+            val visibleUrl = BrowserAndLinkRules.extractFirstVisibleUrl(
+                texts = visibleTexts + viewIds.values,
+                requiredDomainHint = "linkedin.com/",
+            ) ?: BrowserAndLinkRules.extractFirstVisibleUrl(
+                texts = visibleTexts + viewIds.values,
+                requiredDomainHint = "lnkd.in/",
+            )
             val contentType = when {
                 !search.isNullOrBlank() -> "search"
                 isAd -> "ad"
@@ -612,15 +651,22 @@ object AppAdapterRegistry {
             val subreddit = clean.firstOrNull { it.startsWith("r/", ignoreCase = true) || it.startsWith("u/", ignoreCase = true) }
             val title = findByIdContains(viewIds, "post_title", "title")
                 ?: clean.firstOrNull { it != subreddit && it.length >= 6 }
+            val visibleUrl = BrowserAndLinkRules.extractFirstVisibleUrl(
+                texts = visibleTexts + viewIds.values,
+                requiredDomainHint = "reddit.com/",
+            ) ?: BrowserAndLinkRules.extractFirstVisibleUrl(
+                texts = visibleTexts + viewIds.values,
+                requiredDomainHint = "redd.it/",
+            )
             return AdapterExtraction(
                 appLabel = label,
-                contentType = if (!search.isNullOrBlank()) "search" else "page",
+                contentType = if (!search.isNullOrBlank()) "search" else if (subreddit != null) "post" else "page",
                 title = title,
                 caption = clean.firstOrNull { it != title && it != subreddit && it.length >= 12 },
                 folder = null,
                 accountOrChat = subreddit,
-                urlOrDeepLink = null,
-                linkOrigin = "not_captured",
+                urlOrDeepLink = visibleUrl,
+                linkOrigin = if (visibleUrl != null) "chrome_bar" else "not_captured",
                 searchQuery = search,
                 uncertain = title == null && subreddit == null,
             )
@@ -636,17 +682,164 @@ object AppAdapterRegistry {
             val handle = clean.firstOrNull { it.startsWith("@") }
             val caption = findByIdContains(viewIds, "tweet_text", "text")
                 ?: clean.firstOrNull { it != handle && it.length >= 8 }
+            val visibleUrl = BrowserAndLinkRules.extractFirstVisibleUrl(
+                texts = visibleTexts + viewIds.values,
+                requiredDomainHint = "x.com/",
+            ) ?: BrowserAndLinkRules.extractFirstVisibleUrl(
+                texts = visibleTexts + viewIds.values,
+                requiredDomainHint = "twitter.com/",
+            )
             return AdapterExtraction(
                 appLabel = label,
-                contentType = if (!search.isNullOrBlank()) "search" else "page",
+                contentType = if (!search.isNullOrBlank()) "search" else "post",
                 title = caption?.take(90),
                 caption = caption,
                 folder = null,
                 accountOrChat = handle,
-                urlOrDeepLink = null,
-                linkOrigin = "not_captured",
+                urlOrDeepLink = visibleUrl,
+                linkOrigin = if (visibleUrl != null) "chrome_bar" else "not_captured",
                 searchQuery = search,
                 uncertain = handle == null && caption == null,
+            )
+        }
+    }
+
+    private fun facebookAdapter(label: String, pkgs: Set<String>): AppAdapter = object : AppAdapter {
+        override val packageNames = pkgs
+        override val appLabel = label
+        override fun extract(visibleTexts: List<String>, viewIds: Map<String, String>): AdapterExtraction {
+            val search = findByIdContains(viewIds, "search_src_text", "search_edit_text", "search_box")
+            val clean = cleanTexts(visibleTexts).filter { it != search }
+            val isAd = clean.any { it.equals("Sponsored", ignoreCase = true) }
+            val isReel = !isAd && clean.any { it.equals("Reels", ignoreCase = true) || it.startsWith("Reel by ", ignoreCase = true) }
+            val author = findByIdContains(viewIds, "author_name", "actor_name", "profile_name", ignoreKeysContaining = listOf("timestamp", "subtitle"))
+                ?: clean.firstOrNull { it.length in 2..60 && !it.equals("Sponsored", true) && !it.endsWith("ago", true) }
+            val caption = findByIdContains(viewIds, "story_message", "post_text", "caption", "description")
+                ?: clean.firstOrNull { it != author && it.length >= 12 && !it.equals("Sponsored", true) }
+            val visibleUrl = BrowserAndLinkRules.extractFirstVisibleUrl(
+                texts = visibleTexts + viewIds.values,
+                requiredDomainHint = "facebook.com/",
+            ) ?: BrowserAndLinkRules.extractFirstVisibleUrl(
+                texts = visibleTexts + viewIds.values,
+                requiredDomainHint = "fb.watch/",
+            )
+            val contentType = when {
+                !search.isNullOrBlank() -> "search"
+                isAd -> "ad"
+                isReel -> "reel"
+                else -> "post"
+            }
+            return AdapterExtraction(
+                appLabel = label,
+                contentType = contentType,
+                title = caption?.take(90) ?: author,
+                caption = caption,
+                folder = null,
+                accountOrChat = author,
+                urlOrDeepLink = visibleUrl,
+                linkOrigin = if (visibleUrl != null) "chrome_bar" else "not_captured",
+                searchQuery = search,
+                uncertain = author == null && caption == null,
+            )
+        }
+    }
+
+    private fun threadsAdapter(label: String, pkgs: Set<String>): AppAdapter = object : AppAdapter {
+        override val packageNames = pkgs
+        override val appLabel = label
+        override fun extract(visibleTexts: List<String>, viewIds: Map<String, String>): AdapterExtraction {
+            val search = findByIdContains(viewIds, "search_edit_text", "search_src_text")
+            val clean = cleanTexts(visibleTexts).filter { it != search }
+            val handle = clean.firstOrNull { it.startsWith("@") && BrowserAndLinkRules.strictHandleOrNull(it) != null }
+                ?: findByIdContains(viewIds, "username", "author_name")
+            val caption = findByIdContains(viewIds, "text_post", "caption", "post_text")
+                ?: clean.firstOrNull { it != handle && it.length >= 8 }
+            val visibleUrl = BrowserAndLinkRules.extractFirstVisibleUrl(
+                texts = visibleTexts + viewIds.values,
+                requiredDomainHint = "threads.net/",
+            )
+            val profileUrl = handle?.let { BrowserAndLinkRules.buildOpenAccountUrl("Threads", it) }
+            val resolvedUrl = visibleUrl ?: profileUrl
+            return AdapterExtraction(
+                appLabel = label,
+                contentType = if (!search.isNullOrBlank()) "search" else "post",
+                title = caption?.take(90) ?: handle,
+                caption = caption,
+                folder = null,
+                accountOrChat = handle,
+                urlOrDeepLink = resolvedUrl,
+                linkOrigin = when {
+                    visibleUrl != null -> "chrome_bar"
+                    profileUrl != null -> "profile_handle"
+                    else -> "not_captured"
+                },
+                searchQuery = search,
+                uncertain = handle == null && caption == null,
+            )
+        }
+    }
+
+    private fun tiktokAdapter(label: String, pkgs: Set<String>): AppAdapter = object : AppAdapter {
+        override val packageNames = pkgs
+        override val appLabel = label
+        override fun extract(visibleTexts: List<String>, viewIds: Map<String, String>): AdapterExtraction {
+            val search = findByIdContains(viewIds, "search_edit_text", "search_src_text", "et_search_kw")
+            val clean = cleanTexts(visibleTexts).filter { it != search }
+            val handle = clean.firstOrNull { it.startsWith("@") && BrowserAndLinkRules.strictHandleOrNull(it) != null }
+                ?: findByIdContains(viewIds, "title", "author", "nickname")
+            val caption = findByIdContains(viewIds, "desc", "caption")
+                ?: clean.firstOrNull { it != handle && it.length >= 8 }
+            val visibleUrl = BrowserAndLinkRules.extractFirstVisibleUrl(
+                texts = visibleTexts + viewIds.values,
+                requiredDomainHint = "tiktok.com/",
+            )
+            val profileUrl = handle?.takeIf { BrowserAndLinkRules.strictHandleOrNull(it) != null }
+                ?.let { BrowserAndLinkRules.buildOpenAccountUrl("TikTok", it) }
+            val resolvedUrl = visibleUrl ?: profileUrl
+            return AdapterExtraction(
+                appLabel = label,
+                contentType = if (!search.isNullOrBlank()) "search" else "reel",
+                title = caption?.take(90) ?: handle,
+                caption = caption,
+                folder = null,
+                accountOrChat = handle,
+                urlOrDeepLink = resolvedUrl,
+                linkOrigin = when {
+                    visibleUrl != null -> "chrome_bar"
+                    profileUrl != null -> "profile_handle"
+                    else -> "not_captured"
+                },
+                searchQuery = search,
+                uncertain = handle == null && caption == null,
+            )
+        }
+    }
+
+    private fun spotifyAdapter(label: String, pkgs: Set<String>): AppAdapter = object : AppAdapter {
+        override val packageNames = pkgs
+        override val appLabel = label
+        override fun extract(visibleTexts: List<String>, viewIds: Map<String, String>): AdapterExtraction {
+            val search = findByIdContains(viewIds, "query", "search_src_text")
+            val clean = cleanTexts(visibleTexts).filter { it != search }
+            val title = findByIdContains(viewIds, "track_title", "title", "song_title")
+                ?: clean.firstOrNull { it.length >= 2 }
+            val artist = findByIdContains(viewIds, "subtitle", "artist", "creator")
+                ?: clean.getOrNull(1)
+            val visibleUrl = BrowserAndLinkRules.extractFirstVisibleUrl(
+                texts = visibleTexts + viewIds.values,
+                requiredDomainHint = "open.spotify.com/",
+            )
+            return AdapterExtraction(
+                appLabel = label,
+                contentType = if (!search.isNullOrBlank()) "search" else "video",
+                title = title,
+                caption = null,
+                folder = null,
+                accountOrChat = artist,
+                urlOrDeepLink = visibleUrl,
+                linkOrigin = if (visibleUrl != null) "chrome_bar" else "not_captured",
+                searchQuery = search,
+                uncertain = title == null && artist == null,
             )
         }
     }
@@ -681,10 +874,17 @@ object AppAdapterRegistry {
         override val packageNames = pkgs
         override val appLabel = label
         override fun extract(visibleTexts: List<String>, viewIds: Map<String, String>): AdapterExtraction {
-            val url = findByIdContains(viewIds, "url_bar")
+            val rawUrl = findByIdContains(viewIds, "url_bar", "location_bar", "address_bar")
+            val visibleUrl = rawUrl?.let { BrowserAndLinkRules.cleanCanonicalUrl(it) ?: it }
+                ?: BrowserAndLinkRules.extractFirstVisibleUrl(visibleTexts + viewIds.values)
             val search = findByIdContains(viewIds, "search_src_text")
-            val clean = cleanTexts(visibleTexts).filter { it != url && it != search }
+            val clean = cleanTexts(visibleTexts).filter { it != rawUrl && it != search }
             val title = clean.firstOrNull()
+            val linkOrigin = when {
+                rawUrl != null -> ScreenItemRules.classifyChromeUrl(rawUrl)
+                visibleUrl != null -> "chrome_bar"
+                else -> null
+            }
             return AdapterExtraction(
                 appLabel = label,
                 contentType = if (!search.isNullOrBlank()) "search" else "item",
@@ -692,10 +892,10 @@ object AppAdapterRegistry {
                 caption = clean.getOrNull(1),
                 folder = null,
                 accountOrChat = null,
-                urlOrDeepLink = url,
-                linkOrigin = if (url != null) ScreenItemRules.classifyChromeUrl(url) else null,
+                urlOrDeepLink = visibleUrl,
+                linkOrigin = linkOrigin,
                 searchQuery = search,
-                uncertain = url == null && title == null,
+                uncertain = visibleUrl == null && title == null,
             )
         }
     }

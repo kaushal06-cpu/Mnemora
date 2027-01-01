@@ -5,6 +5,8 @@ import android.content.Context
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,6 +25,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -29,9 +34,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -49,7 +56,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -247,27 +256,29 @@ fun MnemoraApp(vm: MnemoraViewModel = viewModel()) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                LoomTab.entries.forEach { tab ->
-                    val selected = currentTab == tab
-                    val tint = if (selected) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
+            DisableSelection {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                    LoomTab.entries.forEach { tab ->
+                        val selected = currentTab == tab
+                        val tint = if (selected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
+                        }
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = { vm.selectTab(tab) },
+                            icon = { LoomTabIcon(tab = tab, tint = tint) },
+                            label = {
+                                Text(
+                                    text = tab.label,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            },
+                        )
                     }
-                    NavigationBarItem(
-                        selected = selected,
-                        onClick = { vm.selectTab(tab) },
-                        icon = { LoomTabIcon(tab = tab, tint = tint) },
-                        label = {
-                            Text(
-                                text = tab.label,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.labelSmall,
-                            )
-                        },
-                    )
                 }
             }
         },
@@ -275,112 +286,121 @@ fun MnemoraApp(vm: MnemoraViewModel = viewModel()) {
         Surface(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding),
+                .padding(padding)
+                .consumeWindowInsets(padding),
             color = MaterialTheme.colorScheme.background,
         ) {
-            when (currentTab) {
-                LoomTab.TODAY -> Phase1DayBookScreen(
-                    context = context,
-                    store = store,
-                    selectedDate = selectedDate,
-                    dayPage = dayPage,
-                    weeklyTotals = weeklyTotals,
-                    allSwitches = switches,
-                    allScreenItems = screenItems,
-                    notifications = notifications,
-                    health = health,
-                    permissions = permissions,
-                    onSelectDate = vm::selectDate,
-                    onOpenSession = { selectedSession = it },
-                    onRefresh = ::refreshState,
-                    onTogglePause = {
-                        CaptureKeepAliveService.setPaused(context, !health.isPaused)
-                    },
-                    onRequestNotifications = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        } else {
-                            PermissionHelpers.openNotificationSettings(context)
-                        }
-                    },
-                    onRequestMedia = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            mediaLauncher.launch(
-                                arrayOf(
-                                    Manifest.permission.READ_MEDIA_IMAGES,
-                                    Manifest.permission.READ_MEDIA_VIDEO,
-                                )
-                            )
-                        } else {
-                            mediaLauncher.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE))
-                        }
-                    },
-                )
+            SelectionContainer {
+                Crossfade(
+                    targetState = currentTab,
+                    animationSpec = tween(durationMillis = 160),
+                    label = "tab_crossfade",
+                ) { tab ->
+                    when (tab) {
+                        LoomTab.TODAY -> Phase1DayBookScreen(
+                            context = context,
+                            store = store,
+                            selectedDate = selectedDate,
+                            dayPage = dayPage,
+                            weeklyTotals = weeklyTotals,
+                            allSwitches = switches,
+                            allScreenItems = screenItems,
+                            notifications = notifications,
+                            health = health,
+                            permissions = permissions,
+                            onSelectDate = vm::selectDate,
+                            onOpenSession = { selectedSession = it },
+                            onRefresh = ::refreshState,
+                            onTogglePause = {
+                                CaptureKeepAliveService.setPaused(context, !health.isPaused)
+                            },
+                            onRequestNotifications = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    PermissionHelpers.openNotificationSettings(context)
+                                }
+                            },
+                            onRequestMedia = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    mediaLauncher.launch(
+                                        arrayOf(
+                                            Manifest.permission.READ_MEDIA_IMAGES,
+                                            Manifest.permission.READ_MEDIA_VIDEO,
+                                        )
+                                    )
+                                } else {
+                                    mediaLauncher.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE))
+                                }
+                            },
+                        )
 
-                LoomTab.FLOW -> FlowGraphScreen(
-                    selectedDate = selectedDate,
-                    dayPage = dayPage,
-                    onSelectDate = vm::selectDate,
-                    onOpenSession = { selectedSession = it },
-                )
+                        LoomTab.FLOW -> FlowGraphScreen(
+                            selectedDate = selectedDate,
+                            dayPage = dayPage,
+                            onSelectDate = vm::selectDate,
+                            onOpenSession = { selectedSession = it },
+                        )
 
-                LoomTab.SETTINGS -> Phase1SettingsScreen(
-                    context = context,
-                    store = store,
-                    health = health,
-                    permissions = permissions,
-                    onRefresh = ::refreshState,
-                    onTogglePause = {
-                        CaptureKeepAliveService.setPaused(context, !health.isPaused)
-                    },
-                    onRequestNotifications = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        } else {
-                            PermissionHelpers.openNotificationSettings(context)
-                        }
-                    },
-                    onRequestMedia = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            mediaLauncher.launch(
-                                arrayOf(
-                                    Manifest.permission.READ_MEDIA_IMAGES,
-                                    Manifest.permission.READ_MEDIA_VIDEO,
-                                )
-                            )
-                        } else {
-                            mediaLauncher.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE))
-                        }
-                    },
-                )
+                        LoomTab.SETTINGS -> Phase1SettingsScreen(
+                            context = context,
+                            store = store,
+                            health = health,
+                            permissions = permissions,
+                            onRefresh = ::refreshState,
+                            onTogglePause = {
+                                CaptureKeepAliveService.setPaused(context, !health.isPaused)
+                            },
+                            onRequestNotifications = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    PermissionHelpers.openNotificationSettings(context)
+                                }
+                            },
+                            onRequestMedia = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    mediaLauncher.launch(
+                                        arrayOf(
+                                            Manifest.permission.READ_MEDIA_IMAGES,
+                                            Manifest.permission.READ_MEDIA_VIDEO,
+                                        )
+                                    )
+                                } else {
+                                    mediaLauncher.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE))
+                                }
+                            },
+                        )
 
-                LoomTab.ASK -> AskScreen(
-                    store = store,
-                    draft = askDraft,
-                    onDraftChange = vm::updateAskDraft,
-                    switches = switches,
-                    items = screenItems,
-                    gaps = gaps,
-                    analyses = imageAnalyses,
-                    history = askHistory,
-                    notifications = notifications,
-                )
+                        LoomTab.ASK -> AskScreen(
+                            store = store,
+                            draft = askDraft,
+                            onDraftChange = vm::updateAskDraft,
+                            switches = switches,
+                            items = screenItems,
+                            gaps = gaps,
+                            analyses = imageAnalyses,
+                            history = askHistory,
+                            notifications = notifications,
+                        )
 
-                LoomTab.SEEN -> SeenScreen(
-                    store = store,
-                    items = screenItems,
-                    notifications = notifications,
-                    notificationListenerEnabled = permissions.notificationListenerEnabled,
-                )
+                        LoomTab.SEEN -> SeenScreen(
+                            store = store,
+                            items = screenItems,
+                            notifications = notifications,
+                            notificationListenerEnabled = permissions.notificationListenerEnabled,
+                        )
 
-                LoomTab.LOOSE_ENDS -> LooseEndsAndInsightsScreen(
-                    store = store,
-                    selectedDate = selectedDate,
-                    switches = switches,
-                    items = screenItems,
-                    askHistory = askHistory,
-                    analyses = imageAnalyses,
-                )
+                        LoomTab.LOOSE_ENDS -> LooseEndsAndInsightsScreen(
+                            store = store,
+                            selectedDate = selectedDate,
+                            switches = switches,
+                            items = screenItems,
+                            askHistory = askHistory,
+                            analyses = imageAnalyses,
+                        )
+                    }
+                }
             }
         }
     }
@@ -407,17 +427,53 @@ private fun Phase1DayBookScreen(
 ) {
     var newestFirst by remember { mutableStateOf(true) }
     var hideNoise by remember { mutableStateOf(true) }
+    var activityQuery by remember(selectedDate) { mutableStateOf("") }
     var sessionLimit by remember(selectedDate) { mutableStateOf(25) }
     val themeMode by store.themeMode.collectAsState()
+    val haptics = LocalHapticFeedback.current
 
-    val filteredSessions = remember(dayPage.sessions, hideNoise) {
-        if (!hideNoise) dayPage.sessions
-        else dayPage.sessions.filter { rec ->
-            val dur = rec.durationMs()
-            val isHome = app.mnemora.capture.AppAdapterRegistry.isHomeScreenPackage(rec.packageName) ||
-                rec.appLabel.contains("Home Screen", ignoreCase = true)
-            !isHome && (dur == null || dur >= 2_000L)
+    val dayItems = remember(selectedDate, allScreenItems) {
+        val zoneId = ZoneId.systemDefault()
+        val startMs = selectedDate.atStartOfDay(zoneId).toInstant().toEpochMilli()
+        val endMs = selectedDate.atTime(LocalTime.MAX).atZone(zoneId).toInstant().toEpochMilli()
+        allScreenItems.filter { it.startTimeMs in startMs..endMs }
+    }
+    val itemsByPackage = remember(dayItems) {
+        dayItems.groupBy { it.packageName }.mapValues { (_, list) -> list.sortedBy { it.startTimeMs } }
+    }
+
+    val filteredSessions = remember(dayPage.sessions, hideNoise, activityQuery, itemsByPackage) {
+        val base = if (!hideNoise) {
+            dayPage.sessions
+        } else {
+            dayPage.sessions.filter { rec ->
+                val dur = rec.durationMs()
+                val isHome = app.mnemora.capture.AppAdapterRegistry.isHomeScreenPackage(rec.packageName) ||
+                    rec.appLabel.contains("Home Screen", ignoreCase = true)
+                !isHome && (dur == null || dur >= 2_000L)
+            }
         }
+        val q = activityQuery.trim().lowercase()
+        val matched = if (q.isEmpty()) {
+            base
+        } else {
+            base.filter { rec ->
+                val endBound = rec.endTimeMs ?: Long.MAX_VALUE
+                val itemHit = itemsByPackage[rec.packageName]?.any { item ->
+                    item.startTimeMs in rec.startTimeMs..endBound && (
+                        item.title.orEmpty().lowercase().contains(q) ||
+                            item.accountOrChannel.orEmpty().lowercase().contains(q) ||
+                            item.caption.orEmpty().lowercase().contains(q)
+                        )
+                } == true
+                rec.appLabel.lowercase().contains(q) ||
+                    rec.packageName.lowercase().contains(q) ||
+                    rec.screenTitle.orEmpty().lowercase().contains(q) ||
+                    itemHit
+            }
+        }
+        // Renumber strictly 1, 2, 3, ... so Today step numbers never skip.
+        if (hideNoise || q.isNotEmpty()) DayBookBuilder.renumberSequentially(matched) else matched
     }
     val orderedSessions = remember(filteredSessions, newestFirst) {
         if (newestFirst) filteredSessions.asReversed() else filteredSessions
@@ -430,15 +486,6 @@ private fun Phase1DayBookScreen(
     val openItem = remember(allScreenItems, openSwitch?.packageName) {
         if (openSwitch == null) null
         else allScreenItems.firstOrNull { it.endTimeMs == null && it.packageName == openSwitch.packageName }
-    }
-    val dayItems = remember(selectedDate, allScreenItems) {
-        val zoneId = ZoneId.systemDefault()
-        val startMs = selectedDate.atStartOfDay(zoneId).toInstant().toEpochMilli()
-        val endMs = selectedDate.atTime(LocalTime.MAX).atZone(zoneId).toInstant().toEpochMilli()
-        allScreenItems.filter { it.startTimeMs in startMs..endMs }
-    }
-    val itemsByPackage = remember(dayItems) {
-        dayItems.groupBy { it.packageName }.mapValues { (_, list) -> list.sortedBy { it.startTimeMs } }
     }
     val dayNotificationsCount = remember(selectedDate, notifications) {
         NotificationCaptureRules.countForDate(notifications, selectedDate, ZoneId.systemDefault())
@@ -468,18 +515,21 @@ private fun Phase1DayBookScreen(
                             color = MaterialTheme.colorScheme.onBackground,
                         )
                     }
-                    OutlinedButton(
-                        onClick = {
-                            val next = if (themeMode == "light") "dark" else "light"
-                            store.setThemeMode(next)
-                        },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            text = if (themeMode == "light") "Dark mode" else "Light mode",
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1,
-                        )
+                    DisableSelection {
+                        OutlinedButton(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val next = if (themeMode == "light") "dark" else "light"
+                                store.setThemeMode(next)
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = if (themeMode == "light") "Dark mode" else "Light mode",
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
                 DayDateSelectorBar(
@@ -597,21 +647,45 @@ private fun Phase1DayBookScreen(
                     )
                 }
                 if (dayPage.sessions.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(
-                            onClick = { newestFirst = !newestFirst },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        ) {
-                            Text(if (newestFirst) "Newest first" else "Oldest first", style = MaterialTheme.typography.labelSmall)
-                        }
-                        OutlinedButton(
-                            onClick = { hideNoise = !hideNoise },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        ) {
-                            Text(
-                                if (hideNoise) "Quick glances hidden" else "Showing all (${dayPage.sessions.size})",
-                                style = MaterialTheme.typography.labelSmall,
-                            )
+                    OutlinedTextField(
+                        value = activityQuery,
+                        onValueChange = { activityQuery = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Search today's activity (app, title, account)") },
+                        trailingIcon = if (activityQuery.isNotEmpty()) {
+                            {
+                                DisableSelection {
+                                    TextButton(onClick = { activityQuery = "" }) {
+                                        Text("Clear", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        } else null,
+                    )
+                    DisableSelection {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    newestFirst = !newestFirst
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text(if (newestFirst) "Newest first" else "Oldest first", style = MaterialTheme.typography.labelSmall)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    hideNoise = !hideNoise
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    if (hideNoise) "Quick glances hidden" else "Showing all (${dayPage.sessions.size})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
                         }
                     }
                 }
@@ -870,18 +944,29 @@ private fun HealthCard(
                 color = Madder,
             )
         }
+        val haptics = LocalHapticFeedback.current
         Spacer(modifier = Modifier.height(2.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                onClick = onTogglePause,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (health.isPaused) Verdigris else MaterialTheme.colorScheme.primary,
-                ),
-            ) {
-                Text(if (health.isPaused) "Turn recording on" else "Pause recording")
-            }
-            OutlinedButton(onClick = onRefresh) {
-                Text("Refresh")
+        DisableSelection {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onTogglePause()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (health.isPaused) Verdigris else MaterialTheme.colorScheme.primary,
+                    ),
+                ) {
+                    Text(if (health.isPaused) "Turn recording on" else "Pause recording")
+                }
+                OutlinedButton(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onRefresh()
+                    },
+                ) {
+                    Text("Refresh")
+                }
             }
         }
     }
@@ -1590,10 +1675,11 @@ private fun CaptureCheckCard(store: AppSwitchStore) {
                 }
             }
         }
-        if (!rawReport.isNullOrBlank()) {
-            val formatted = remember(rawReport) {
+        val reportText = rawReport
+        if (!reportText.isNullOrBlank()) {
+            val formatted = remember(reportText) {
                 runCatching {
-                    val o = org.json.JSONObject(rawReport)
+                    val o = org.json.JSONObject(reportText)
                     buildString {
                         append("App: ${o.optString("appLabel")} (${o.optString("windowPkg")})\n")
                         append("Event pkg: ${o.optString("eventPkg")}\n")
@@ -1610,7 +1696,7 @@ private fun CaptureCheckCard(store: AppSwitchStore) {
                             append((0 until minOf(txts.length(), 8)).joinToString(" | ") { txts.optString(it).take(40) })
                         }
                     }
-                }.getOrDefault(rawReport)
+                }.getOrDefault(reportText)
             }
             Text(
                 text = formatted,

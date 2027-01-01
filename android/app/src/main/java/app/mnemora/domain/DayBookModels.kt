@@ -260,6 +260,18 @@ object DayBookBuilder {
         flushBuffer()
         return result
     }
+
+    /**
+     * Renumbers a filtered list strictly chronologically (1, 2, 3, ...) so hiding Home Screen
+     * or <2s quick glances NEVER leaves skipped numbers like #1540 -> #1542 -> #1545.
+     * Preserves original record IDs so Compose keys and detail lookups stay exact.
+     */
+    fun renumberSequentially(sessions: List<AppSwitchRecord>): List<AppSwitchRecord> {
+        if (sessions.isEmpty()) return emptyList()
+        return sessions
+            .sortedBy { it.startTimeMs }
+            .mapIndexed { idx, rec -> rec.copy(stepNumber = idx + 1) }
+    }
 }
 
 sealed class FlowEntry {

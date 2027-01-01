@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.material3.AlertDialog
@@ -37,6 +39,7 @@ import app.mnemora.domain.AppSwitchFormatter
 import app.mnemora.domain.AppSwitchRecord
 import app.mnemora.domain.AppUsageTotal
 import app.mnemora.domain.DayBookBuilder
+import app.mnemora.domain.ScreenItemRecord
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -405,128 +408,147 @@ private data class RewindEntry(
 @Composable
 fun SessionDetailDialog(
     record: AppSwitchRecord,
-    sessionItems: List<app.mnemora.domain.ScreenItemRecord> = emptyList(),
+    sessionItems: List<ScreenItemRecord> = emptyList(),
     ledHereChain: List<AppSwitchRecord> = emptyList(),
     store: app.mnemora.data.AppSwitchStore? = null,
     onDismiss: () -> Unit,
 ) {
     val dur = record.durationMs()
+    var inspectingItem by remember(record.id) { mutableStateOf<ScreenItemRecord?>(null) }
+
+    if (inspectingItem != null && store != null) {
+        ScreenItemDetailDialog(
+            store = store,
+            item = inspectingItem!!,
+            allItems = sessionItems,
+            onDismiss = { inspectingItem = null },
+        )
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Text("#${record.stepNumber}  ${record.appLabel}")
+            SelectionContainer {
+                Text("#${record.stepNumber}  ${record.appLabel}")
+            }
         },
         text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                DetailLine("App package", record.packageName)
-                DetailLine("Start time", AppSwitchFormatter.formatFullTimestamp(record.startTimeMs, record.timezoneId))
-                DetailLine(
-                    "End time",
-                    record.endTimeMs?.let { AppSwitchFormatter.formatFullTimestamp(it, record.timezoneId) } ?: "",
-                )
-                DetailLine("Duration", dur?.let { AppSwitchFormatter.formatDuration(it) } ?: "")
-                DetailLine("Time zone", record.timezoneId)
-                DetailLine("Captured by", record.sourceOrigin)
-                if (ledHereChain.isNotEmpty()) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
-                    Text(
-                        text = "What led me here",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
+            SelectionContainer {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    DetailLine("App package", record.packageName)
+                    DetailLine("Start time", AppSwitchFormatter.formatFullTimestamp(record.startTimeMs, record.timezoneId))
+                    DetailLine(
+                        "End time",
+                        record.endTimeMs?.let { AppSwitchFormatter.formatFullTimestamp(it, record.timezoneId) } ?: "",
                     )
-                    val chainText = ledHereChain.joinToString(" → ") { prev ->
-                        buildString {
-                            append(prev.appLabel)
-                            if (prev.openedViaLink) append(" (opened link)")
-                        }
-                    } + " → ${record.appLabel}" + if (record.openedViaLink) " (opened link)" else ""
-                    Text(
-                        text = chainText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Woad,
-                    )
-                }
-                if (sessionItems.isNotEmpty() && store != null) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
-                    Text(
-                        text = "Items inside this session (${sessionItems.size})",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    sessionItems.take(20).forEach { item ->
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f), RoundedCornerShape(6.dp))
-                                .padding(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            Text(
-                                text = buildString {
-                                    append(item.contentType)
-                                    if (item.skimmed) append(" · skimmed")
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (item.skimmed) Weld else Woad,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            if (!item.title.isNullOrBlank()) {
-                                Text(item.title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                    DetailLine("Duration", dur?.let { AppSwitchFormatter.formatDuration(it) } ?: "")
+                    DetailLine("Time zone", record.timezoneId)
+                    DetailLine("Captured by", record.sourceOrigin)
+                    if (ledHereChain.isNotEmpty()) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+                        Text(
+                            text = "What led me here",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        val chainText = ledHereChain.joinToString(" → ") { prev ->
+                            buildString {
+                                append(prev.appLabel)
+                                if (prev.openedViaLink) append(" (opened link)")
                             }
-                            if (!item.accountOrChannel.isNullOrBlank()) {
-                                Text(item.accountOrChannel, style = MaterialTheme.typography.labelSmall)
-                            }
-                            if (!item.folder.isNullOrBlank()) {
-                                Text("Folder: ${item.folder}", style = MaterialTheme.typography.labelSmall)
-                            }
-                            Text(
-                                text = AppSwitchFormatter.formatFullTimestamp(item.startTimeMs, item.timezoneId),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
-                            )
-                            val badge = app.mnemora.domain.BrowserAndLinkRules.linkBadgeLabel(item.urlOrDeepLink, item.linkOrigin)
-                            if (!item.urlOrDeepLink.isNullOrBlank()) {
-                                Text(
-                                    text = "$badge: ${item.urlOrDeepLink}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (badge == "partial") Weld else Verdigris,
-                                )
-                            } else {
-                                Text("link: not available", style = MaterialTheme.typography.labelSmall, color = Weld)
-                            }
-                        }
+                        } + " → ${record.appLabel}" + if (record.openedViaLink) " (opened link)" else ""
+                        Text(
+                            text = chainText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Woad,
+                        )
                     }
-                } else {
-                    DetailLine("Item title", record.screenTitle.orEmpty())
-                    DetailLine("Account / channel", record.accountOrChat.orEmpty())
-                    DetailLine("Folder / file", record.folder.orEmpty())
-                    DetailLine("Link", record.urlOrDeepLink.orEmpty())
-                    DetailLine("How link obtained", record.linkOrigin.orEmpty())
-                    DetailLine("Search words", record.searchWords.orEmpty())
-                    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
-                    Text(
-                        text = "No screen items captured inside this session. Empty fields stay empty.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
-                    )
+                    if (sessionItems.isNotEmpty() && store != null) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+                        Text(
+                            text = "Items inside this session (${sessionItems.size}) · tap to open",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        sessionItems.take(20).forEach { item ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f), RoundedCornerShape(6.dp))
+                                    .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f), RoundedCornerShape(6.dp))
+                                    .clickable { inspectingItem = item }
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text(
+                                    text = buildString {
+                                        append(item.contentType)
+                                        if (item.skimmed) append(" · skimmed")
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (item.skimmed) Weld else Woad,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                if (!item.title.isNullOrBlank()) {
+                                    Text(item.title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                                }
+                                if (!item.accountOrChannel.isNullOrBlank()) {
+                                    Text(item.accountOrChannel, style = MaterialTheme.typography.labelSmall)
+                                }
+                                if (!item.folder.isNullOrBlank()) {
+                                    Text("Folder: ${item.folder}", style = MaterialTheme.typography.labelSmall)
+                                }
+                                Text(
+                                    text = AppSwitchFormatter.formatFullTimestamp(item.startTimeMs, item.timezoneId),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                                )
+                                val badge = app.mnemora.domain.BrowserAndLinkRules.linkBadgeLabel(item.urlOrDeepLink, item.linkOrigin)
+                                if (!item.urlOrDeepLink.isNullOrBlank()) {
+                                    Text(
+                                        text = "$badge: ${item.urlOrDeepLink}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (badge == "partial") Weld else Verdigris,
+                                    )
+                                } else {
+                                    Text("link: not available · tap to find or paste", style = MaterialTheme.typography.labelSmall, color = Weld)
+                                }
+                            }
+                        }
+                    } else {
+                        DetailLine("Item title", record.screenTitle.orEmpty())
+                        DetailLine("Account / channel", record.accountOrChat.orEmpty())
+                        DetailLine("Folder / file", record.folder.orEmpty())
+                        DetailLine("Link", record.urlOrDeepLink.orEmpty())
+                        DetailLine("How link obtained", record.linkOrigin.orEmpty())
+                        DetailLine("Search words", record.searchWords.orEmpty())
+                        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+                        Text(
+                            text = "No screen items captured inside this session. Empty fields stay empty.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                        )
+                    }
                 }
             }
         },
         confirmButton = {
             val ctx = androidx.compose.ui.platform.LocalContext.current
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = {
-                        app.mnemora.capture.IntentLaunchers.openApp(ctx, record.packageName, record.appLabel)
-                    },
-                ) {
-                    Text("Open ${record.appLabel}")
-                }
-                OutlinedButton(onClick = onDismiss) {
-                    Text("Close")
+            DisableSelection {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            app.mnemora.capture.IntentLaunchers.openApp(ctx, record.packageName, record.appLabel)
+                        },
+                    ) {
+                        Text("Open ${record.appLabel}")
+                    }
+                    OutlinedButton(onClick = onDismiss) {
+                        Text("Close")
+                    }
                 }
             }
         },

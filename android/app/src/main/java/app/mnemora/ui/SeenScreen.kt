@@ -1,6 +1,7 @@
 package app.mnemora.ui
 
 import android.graphics.Bitmap
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,17 +16,22 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,8 +42,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -54,6 +62,20 @@ import kotlinx.coroutines.withContext
 
 private enum class SeenSection { ITEMS, NOTIFICATIONS }
 
+private enum class SeenItemFilter(val label: String) {
+    ALL("All"),
+    EXACT("Exact links"),
+    VIDEO("Videos"),
+    REEL("Reels"),
+    POST("Posts"),
+    STORY("Stories"),
+    PIN("Pins"),
+    PHOTO("Photos"),
+    PAGE("Pages"),
+    SEARCH("Searches"),
+    AD("Ads"),
+}
+
 @Composable
 fun SeenScreen(
     store: AppSwitchStore,
@@ -62,9 +84,12 @@ fun SeenScreen(
     notificationListenerEnabled: Boolean = true,
 ) {
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     var section by remember { mutableStateOf(SeenSection.ITEMS) }
     var selectedItem by remember { mutableStateOf<ScreenItemRecord?>(null) }
     var selectedNotification by remember { mutableStateOf<CapturedNotificationRecord?>(null) }
+    var itemQuery by remember { mutableStateOf("") }
+    var activeFilter by remember { mutableStateOf(SeenItemFilter.ALL) }
     var notificationQuery by remember { mutableStateOf("") }
 
     selectedItem?.let { item ->
@@ -98,6 +123,35 @@ fun SeenScreen(
         }
     }
 
+    val filteredItems = remember(visibleItems, itemQuery, activeFilter) {
+        val q = itemQuery.trim().lowercase()
+        visibleItems.filter { item ->
+            val matchesFilter = when (activeFilter) {
+                SeenItemFilter.ALL -> true
+                SeenItemFilter.EXACT -> !item.urlOrDeepLink.isNullOrBlank() &&
+                    BrowserAndLinkRules.linkBadgeLabel(item.urlOrDeepLink, item.linkOrigin) in setOf("exact", "matched")
+                SeenItemFilter.VIDEO -> item.contentType == "video"
+                SeenItemFilter.REEL -> item.contentType == "reel"
+                SeenItemFilter.POST -> item.contentType == "post"
+                SeenItemFilter.STORY -> item.contentType == "story"
+                SeenItemFilter.PIN -> item.contentType == "pin"
+                SeenItemFilter.PHOTO -> item.contentType == "photo"
+                SeenItemFilter.PAGE -> item.contentType == "page"
+                SeenItemFilter.SEARCH -> item.contentType == "search"
+                SeenItemFilter.AD -> item.contentType == "ad"
+            }
+            if (!matchesFilter) return@filter false
+            if (q.isEmpty()) return@filter true
+            item.appLabel.lowercase().contains(q) ||
+                item.title.orEmpty().lowercase().contains(q) ||
+                item.caption.orEmpty().lowercase().contains(q) ||
+                item.accountOrChannel.orEmpty().lowercase().contains(q) ||
+                item.urlOrDeepLink.orEmpty().lowercase().contains(q) ||
+                item.fileName.orEmpty().lowercase().contains(q) ||
+                item.folder.orEmpty().lowercase().contains(q)
+        }
+    }
+
     val filteredNotifications = remember(notifications, notificationQuery) {
         NotificationCaptureRules.filterNotifications(notifications, notificationQuery)
     }
@@ -113,29 +167,55 @@ fun SeenScreen(
                     text = "Seen",
                     style = MaterialTheme.typography.headlineMedium,
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (section == SeenSection.ITEMS) {
-                        Button(onClick = { section = SeenSection.ITEMS }, modifier = Modifier.weight(1f)) {
-                            Text("Items (${visibleItems.size})", maxLines = 1, softWrap = false)
-                        }
-                        OutlinedButton(onClick = { section = SeenSection.NOTIFICATIONS }, modifier = Modifier.weight(1f)) {
-                            Text("Alerts (${notifications.size})", maxLines = 1, softWrap = false)
-                        }
-                    } else {
-                        OutlinedButton(onClick = { section = SeenSection.ITEMS }, modifier = Modifier.weight(1f)) {
-                            Text("Items (${visibleItems.size})", maxLines = 1, softWrap = false)
-                        }
-                        Button(onClick = { section = SeenSection.NOTIFICATIONS }, modifier = Modifier.weight(1f)) {
-                            Text("Alerts (${notifications.size})", maxLines = 1, softWrap = false)
+                DisableSelection {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (section == SeenSection.ITEMS) {
+                            Button(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    section = SeenSection.ITEMS
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Items (${visibleItems.size})", maxLines = 1, softWrap = false)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    section = SeenSection.NOTIFICATIONS
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Alerts (${notifications.size})", maxLines = 1, softWrap = false)
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    section = SeenSection.ITEMS
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Items (${visibleItems.size})", maxLines = 1, softWrap = false)
+                            }
+                            Button(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    section = SeenSection.NOTIFICATIONS
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Alerts (${notifications.size})", maxLines = 1, softWrap = false)
+                            }
                         }
                     }
                 }
                 Text(
                     text = if (section == SeenSection.ITEMS) {
-                        "Videos, reels, posts, stories, ads, chats, and photos saved automatically. Tap any card to open or search the exact content."
+                        "Videos, reels, posts, stories, ads, chats, and photos saved automatically. Tap any card to open, search, or paste an exact link."
                     } else {
                         "Incoming notifications saved locally with exact app, sender, text, conversation, channel, and time. OTP/verification codes are hidden automatically."
                     },
@@ -146,7 +226,66 @@ fun SeenScreen(
         }
 
         if (section == SeenSection.ITEMS) {
-            if (visibleItems.isEmpty()) {
+            item(key = "seen-item-filters", contentType = "filters") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = itemQuery,
+                        onValueChange = { itemQuery = it },
+                        label = { Text("Search items (app, title, account, link)") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        trailingIcon = if (itemQuery.isNotEmpty()) {
+                            {
+                                DisableSelection {
+                                    TextButton(onClick = { itemQuery = "" }) {
+                                        Text("Clear", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        } else null,
+                    )
+                    DisableSelection {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(SeenItemFilter.entries, key = { it.name }) { filter ->
+                                val count = remember(visibleItems, filter) {
+                                    when (filter) {
+                                        SeenItemFilter.ALL -> visibleItems.size
+                                        SeenItemFilter.EXACT -> visibleItems.count {
+                                            !it.urlOrDeepLink.isNullOrBlank() &&
+                                                BrowserAndLinkRules.linkBadgeLabel(it.urlOrDeepLink, it.linkOrigin) in setOf("exact", "matched")
+                                        }
+                                        SeenItemFilter.VIDEO -> visibleItems.count { it.contentType == "video" }
+                                        SeenItemFilter.REEL -> visibleItems.count { it.contentType == "reel" }
+                                        SeenItemFilter.POST -> visibleItems.count { it.contentType == "post" }
+                                        SeenItemFilter.STORY -> visibleItems.count { it.contentType == "story" }
+                                        SeenItemFilter.PIN -> visibleItems.count { it.contentType == "pin" }
+                                        SeenItemFilter.PHOTO -> visibleItems.count { it.contentType == "photo" }
+                                        SeenItemFilter.PAGE -> visibleItems.count { it.contentType == "page" }
+                                        SeenItemFilter.SEARCH -> visibleItems.count { it.contentType == "search" }
+                                        SeenItemFilter.AD -> visibleItems.count { it.contentType == "ad" }
+                                    }
+                                }
+                                FilterChip(
+                                    selected = activeFilter == filter,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        activeFilter = filter
+                                    },
+                                    label = {
+                                        Text(
+                                            text = if (count > 0 || filter == SeenItemFilter.ALL) "${filter.label} ($count)" else filter.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (filteredItems.isEmpty()) {
                 item(key = "seen-empty", contentType = "empty") {
                     Column(
                         modifier = Modifier
@@ -159,9 +298,16 @@ fun SeenScreen(
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text("No screen items captured yet", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "Turn on Accessibility (and optional Notification access for YouTube info + Media access for Gallery). Open a video, reel, post, or photo and it will appear here.",
+                            if (visibleItems.isEmpty()) "No screen items captured yet" else "No matching items",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            if (visibleItems.isEmpty()) {
+                                "Turn on Accessibility (and optional Notification access for YouTube info + Media access for Gallery). Open a video, reel, post, or photo and it will appear here."
+                            } else {
+                                "Try clearing your search or switching the filter chip above."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.8f),
                         )
@@ -169,7 +315,7 @@ fun SeenScreen(
                 }
             } else {
                 items(
-                    items = visibleItems,
+                    items = filteredItems,
                     key = { it.id },
                     contentType = { "screen_item" },
                 ) { item ->
@@ -375,65 +521,77 @@ private fun NotificationDetailDialog(
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("${notification.appLabel} notification") },
+        title = {
+            SelectionContainer {
+                Text("${notification.appLabel} notification")
+            }
+        },
         text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (notification.isRedacted) {
-                    Text(
-                        text = "Sensitive OTP / verification code was automatically hidden before saving.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Weld,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-                ItemDetailField("App", "${notification.appLabel} (${notification.packageName})")
-                ItemDetailField("Conversation / group", notification.conversationTitle.orEmpty())
-                ItemDetailField("Title / sender", notification.title.orEmpty())
-                ItemDetailField("Message / text", notification.text.orEmpty())
-                ItemDetailField("Chat lines", notification.messagesSummary.orEmpty())
-                ItemDetailField("Subtext", notification.subText.orEmpty())
-                ItemDetailField("Notification channel", notification.channelId.orEmpty())
-                ItemDetailField("Category", notification.category.orEmpty())
-                ItemDetailField(
-                    "Received time",
-                    AppSwitchFormatter.formatFullTimestamp(notification.postedAtMs, notification.timezoneId),
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
-                OutlinedButton(
-                    onClick = {
-                        IntentLaunchers.openApp(context, notification.packageName, notification.appLabel)
-                    },
-                    modifier = Modifier.fillMaxWidth(),
+            SelectionContainer {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text("Open ${notification.appLabel}")
-                }
-                OutlinedButton(
-                    onClick = {
-                        IntentLaunchers.copyToClipboard(
-                            context = context,
-                            label = "Mnemora notification",
-                            text = copyPayload,
-                            toastMessage = "Copied notification details",
+                    if (notification.isRedacted) {
+                        Text(
+                            text = "Sensitive OTP / verification code was automatically hidden before saving.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Weld,
+                            fontWeight = FontWeight.Medium,
                         )
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Copy exact details")
-                }
-                OutlinedButton(
-                    onClick = onDelete,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Delete this notification", color = Madder)
+                    }
+                    ItemDetailField("App", "${notification.appLabel} (${notification.packageName})")
+                    ItemDetailField("Conversation / group", notification.conversationTitle.orEmpty())
+                    ItemDetailField("Title / sender", notification.title.orEmpty())
+                    ItemDetailField("Message / text", notification.text.orEmpty())
+                    ItemDetailField("Chat lines", notification.messagesSummary.orEmpty())
+                    ItemDetailField("Subtext", notification.subText.orEmpty())
+                    ItemDetailField("Notification channel", notification.channelId.orEmpty())
+                    ItemDetailField("Category", notification.category.orEmpty())
+                    ItemDetailField(
+                        "Received time",
+                        AppSwitchFormatter.formatFullTimestamp(notification.postedAtMs, notification.timezoneId),
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+                    DisableSelection {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    IntentLaunchers.openApp(context, notification.packageName, notification.appLabel)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Open ${notification.appLabel}")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    IntentLaunchers.copyToClipboard(
+                                        context = context,
+                                        label = "Mnemora notification",
+                                        text = copyPayload,
+                                        toastMessage = "Copied notification details",
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Copy exact details")
+                            }
+                            OutlinedButton(
+                                onClick = onDelete,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Delete this notification", color = Madder)
+                            }
+                        }
+                    }
                 }
             }
         },
         confirmButton = {
-            OutlinedButton(onClick = onDismiss) {
-                Text("Close")
+            DisableSelection {
+                OutlinedButton(onClick = onDismiss) {
+                    Text("Close")
+                }
             }
         },
     )
@@ -594,224 +752,270 @@ fun ScreenItemDetailDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val dur = item.durationMs()
-    var showSeenBefore by remember(item.id) { mutableStateOf(false) }
-    val seenBeforeMatches = remember(item.id, allItems) {
-        app.mnemora.domain.Phase6Insights.seenBefore(item, allItems)
+    val haptics = LocalHapticFeedback.current
+    var localOverride by remember(item.id) { mutableStateOf<ScreenItemRecord?>(null) }
+    val activeItem = localOverride ?: allItems.firstOrNull { it.id == item.id } ?: item
+    val dur = activeItem.durationMs()
+    var showSeenBefore by remember(activeItem.id) { mutableStateOf(false) }
+    val seenBeforeMatches = remember(activeItem.id, allItems) {
+        app.mnemora.domain.Phase6Insights.seenBefore(activeItem, allItems)
     }
 
-    val openAccountUrl = remember(item.appLabel, item.accountOrChannel, item.contentType) {
+    val openAccountUrl = remember(activeItem.appLabel, activeItem.accountOrChannel, activeItem.contentType) {
         BrowserAndLinkRules.buildOpenAccountUrl(
-            appLabel = item.appLabel,
-            accountOrChannel = item.accountOrChannel,
-            contentType = item.contentType,
+            appLabel = activeItem.appLabel,
+            accountOrChannel = activeItem.accountOrChannel,
+            contentType = activeItem.contentType,
         )
     }
-    val exactQueryText = remember(item.appLabel, item.contentType, item.title, item.accountOrChannel, item.caption, item.searchWords) {
+    val exactQueryText = remember(
+        activeItem.appLabel,
+        activeItem.contentType,
+        activeItem.title,
+        activeItem.accountOrChannel,
+        activeItem.caption,
+        activeItem.searchWords,
+    ) {
         BrowserAndLinkRules.buildExactContentQuery(
-            appLabel = item.appLabel,
-            contentType = item.contentType,
-            title = item.title,
-            accountOrChannel = item.accountOrChannel,
-            caption = item.caption,
-            searchWords = item.searchWords,
+            appLabel = activeItem.appLabel,
+            contentType = activeItem.contentType,
+            title = activeItem.title,
+            accountOrChannel = activeItem.accountOrChannel,
+            caption = activeItem.caption,
+            searchWords = activeItem.searchWords,
         )
     }
-    val searchUrl = remember(item.appLabel, exactQueryText) {
-        BrowserAndLinkRules.buildSearchUrl(item.appLabel, exactQueryText)
+    val searchUrl = remember(activeItem.appLabel, exactQueryText) {
+        BrowserAndLinkRules.buildSearchUrl(activeItem.appLabel, exactQueryText)
     }
-    val findLabel = remember(item.appLabel, item.contentType) {
-        BrowserAndLinkRules.findActionLabel(item.appLabel, item.contentType)
+    val findLabel = remember(activeItem.appLabel, activeItem.contentType) {
+        BrowserAndLinkRules.findActionLabel(activeItem.appLabel, activeItem.contentType)
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Text("${item.appLabel} · ${item.contentType}")
+            SelectionContainer {
+                Text("${activeItem.appLabel} · ${activeItem.contentType}")
+            }
         },
         text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                val snapPath = item.encryptedSnapshotPath
-                if (!snapPath.isNullOrBlank()) {
-                    EncryptedSnapshotImage(
-                        store = store,
-                        encryptedPath = snapPath,
-                        maxDimPx = 960,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(210.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable { showSeenBefore = !showSeenBefore },
-                    )
-                    Text(
-                        text = if (seenBeforeMatches.isEmpty()) {
-                            "Tap picture · Seen before: no other sightings"
-                        } else {
-                            "Tap picture · Seen before in ${seenBeforeMatches.size} other spot(s)"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (seenBeforeMatches.isEmpty()) {
-                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f)
-                        } else {
-                            Woad
-                        },
-                    )
-                    if (showSeenBefore && seenBeforeMatches.isNotEmpty()) {
-                        Column(
+            SelectionContainer {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val snapPath = activeItem.encryptedSnapshotPath
+                    if (!snapPath.isNullOrBlank()) {
+                        EncryptedSnapshotImage(
+                            store = store,
+                            encryptedPath = snapPath,
+                            maxDimPx = 960,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f), RoundedCornerShape(6.dp))
-                                .padding(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = "Seen before",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            seenBeforeMatches.take(15).forEach { prev ->
+                                .height(210.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { showSeenBefore = !showSeenBefore },
+                        )
+                        Text(
+                            text = if (seenBeforeMatches.isEmpty()) {
+                                "Tap picture · Seen before: no other sightings"
+                            } else {
+                                "Tap picture · Seen before in ${seenBeforeMatches.size} other spot(s)"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (seenBeforeMatches.isEmpty()) {
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f)
+                            } else {
+                                Woad
+                            },
+                        )
+                        if (showSeenBefore && seenBeforeMatches.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f), RoundedCornerShape(6.dp))
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
                                 Text(
-                                    text = "${prev.appLabel} · ${AppSwitchFormatter.formatFullTimestamp(prev.startTimeMs, prev.timezoneId)}",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = "Seen before",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
                                 )
+                                seenBeforeMatches.take(15).forEach { prev ->
+                                    Text(
+                                        text = "${prev.appLabel} · ${AppSwitchFormatter.formatFullTimestamp(prev.startTimeMs, prev.timezoneId)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
                             }
                         }
                     }
-                }
-                ItemDetailField("Item title", item.title.orEmpty())
-                ItemDetailField("Account / channel / chat", item.accountOrChannel.orEmpty())
-                ItemDetailField("Caption / snippet", item.caption.orEmpty())
-                ItemDetailField("Search words", item.searchWords.orEmpty())
-                ItemDetailField("Folder", item.folder.orEmpty())
-                ItemDetailField("File name", item.fileName.orEmpty())
-                ItemDetailField("Link", item.urlOrDeepLink.orEmpty())
-                ItemDetailField("How link obtained", formatLinkOriginLabel(item.linkOrigin))
-                ItemDetailField(
-                    "Video length",
-                    item.mediaDurationMs?.let { AppSwitchFormatter.formatDuration(it) }.orEmpty(),
-                )
-                ItemDetailField(
-                    "Playback position",
-                    item.mediaPositionMs?.let { AppSwitchFormatter.formatDuration(it) }.orEmpty(),
-                )
-                ItemDetailField("Start time", AppSwitchFormatter.formatFullTimestamp(item.startTimeMs, item.timezoneId))
-                ItemDetailField(
-                    "End time",
-                    item.endTimeMs?.let { AppSwitchFormatter.formatFullTimestamp(it, item.timezoneId) }.orEmpty(),
-                )
-                ItemDetailField("Duration", dur?.let { AppSwitchFormatter.formatDuration(it) }.orEmpty())
-                ItemDetailField("View flag", if (item.skimmed) "skimmed (< 3 s)" else "")
-                ItemDetailField("Time zone", item.timezoneId)
-                ItemDetailField("Captured by", item.sourceOrigin)
+                    ItemDetailField("Item title", activeItem.title.orEmpty())
+                    ItemDetailField("Account / channel / chat", activeItem.accountOrChannel.orEmpty())
+                    ItemDetailField("Caption / snippet", activeItem.caption.orEmpty())
+                    ItemDetailField("Search words", activeItem.searchWords.orEmpty())
+                    ItemDetailField("Folder", activeItem.folder.orEmpty())
+                    ItemDetailField("File name", activeItem.fileName.orEmpty())
+                    ItemDetailField("Link", activeItem.urlOrDeepLink.orEmpty())
+                    ItemDetailField("How link obtained", formatLinkOriginLabel(activeItem.linkOrigin))
+                    ItemDetailField(
+                        "Video length",
+                        activeItem.mediaDurationMs?.let { AppSwitchFormatter.formatDuration(it) }.orEmpty(),
+                    )
+                    ItemDetailField(
+                        "Playback position",
+                        activeItem.mediaPositionMs?.let { AppSwitchFormatter.formatDuration(it) }.orEmpty(),
+                    )
+                    ItemDetailField("Start time", AppSwitchFormatter.formatFullTimestamp(activeItem.startTimeMs, activeItem.timezoneId))
+                    ItemDetailField(
+                        "End time",
+                        activeItem.endTimeMs?.let { AppSwitchFormatter.formatFullTimestamp(it, activeItem.timezoneId) }.orEmpty(),
+                    )
+                    ItemDetailField("Duration", dur?.let { AppSwitchFormatter.formatDuration(it) }.orEmpty())
+                    ItemDetailField("View flag", if (activeItem.skimmed) "skimmed (< 3 s)" else "")
+                    ItemDetailField("Time zone", activeItem.timezoneId)
+                    ItemDetailField("Captured by", activeItem.sourceOrigin)
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
 
-                if (!item.urlOrDeepLink.isNullOrBlank() &&
-                    BrowserAndLinkRules.isSafeWebUrl(item.urlOrDeepLink)
-                ) {
-                    Button(
-                        onClick = {
-                            IntentLaunchers.openLink(
-                                context = context,
-                                appLabel = item.appLabel,
-                                url = item.urlOrDeepLink,
-                                packageName = item.packageName,
-                            )
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            when (item.linkOrigin) {
-                                "youtube_search" -> "Open matched video in ${item.appLabel}"
-                                "profile_handle" -> if (item.contentType == "story") {
-                                    "Open story in ${item.appLabel}"
-                                } else {
-                                    "Open profile in ${item.appLabel}"
+                    DisableSelection {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (!activeItem.urlOrDeepLink.isNullOrBlank() &&
+                                BrowserAndLinkRules.isSafeWebUrl(activeItem.urlOrDeepLink)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        IntentLaunchers.openLink(
+                                            context = context,
+                                            appLabel = activeItem.appLabel,
+                                            url = activeItem.urlOrDeepLink,
+                                            packageName = activeItem.packageName,
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        when (activeItem.linkOrigin) {
+                                            "youtube_search" -> "Open matched video in ${activeItem.appLabel}"
+                                            "profile_handle" -> if (activeItem.contentType == "story") {
+                                                "Open story in ${activeItem.appLabel}"
+                                            } else {
+                                                "Open profile in ${activeItem.appLabel}"
+                                            }
+                                            else -> "Open exact link in ${activeItem.appLabel}"
+                                        },
+                                    )
                                 }
-                                else -> "Open exact link in ${item.appLabel}"
-                            },
-                        )
-                    }
-                }
+                            }
 
-                if (openAccountUrl != null && openAccountUrl != item.urlOrDeepLink) {
-                    OutlinedButton(
-                        onClick = {
-                            IntentLaunchers.openLink(
-                                context = context,
-                                appLabel = item.appLabel,
-                                url = openAccountUrl,
-                                packageName = item.packageName,
-                            )
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            when {
-                                item.appLabel == "Instagram" && item.contentType == "story" -> "Open ${item.accountOrChannel} story"
-                                item.appLabel == "YouTube" -> "Open channel ${item.accountOrChannel}"
-                                else -> "Open ${item.accountOrChannel ?: "account"} in ${item.appLabel}"
-                            },
-                        )
-                    }
-                }
+                            OutlinedButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val clip = IntentLaunchers.readClipboardText(context)
+                                    val pastedUrl = BrowserAndLinkRules.extractExactAttachableUrl(clip)
+                                    if (pastedUrl != null) {
+                                        store.updateItemLink(activeItem.id, pastedUrl, "exact_share", "exact link attached")
+                                        localOverride = activeItem.copy(
+                                            urlOrDeepLink = pastedUrl,
+                                            linkOrigin = "exact_share",
+                                        )
+                                        Toast.makeText(context, "Exact link attached!", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        Toast.makeText(
+                                            context,
+                                            "Copy a link from YouTube, Instagram, LinkedIn, Facebook, Pinterest, or Reddit first.",
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Paste exact link from clipboard")
+                            }
 
-                if (!exactQueryText.isNullOrBlank()) {
-                    OutlinedButton(
-                        onClick = {
-                            IntentLaunchers.searchInApp(
-                                context = context,
-                                appLabel = item.appLabel,
-                                query = exactQueryText,
-                                fallbackUrl = searchUrl,
-                                packageName = item.packageName,
-                            )
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(findLabel)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            IntentLaunchers.copyToClipboard(
-                                context = context,
-                                label = "Mnemora captured text",
-                                text = exactQueryText,
-                                toastMessage = "Copied: ${exactQueryText.take(40)}",
-                            )
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Copy exact text")
-                    }
-                }
+                            if (openAccountUrl != null && openAccountUrl != activeItem.urlOrDeepLink) {
+                                OutlinedButton(
+                                    onClick = {
+                                        IntentLaunchers.openLink(
+                                            context = context,
+                                            appLabel = activeItem.appLabel,
+                                            url = openAccountUrl,
+                                            packageName = activeItem.packageName,
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        when {
+                                            activeItem.appLabel == "Instagram" && activeItem.contentType == "story" -> "Open ${activeItem.accountOrChannel} story"
+                                            activeItem.appLabel == "YouTube" -> "Open channel ${activeItem.accountOrChannel}"
+                                            else -> "Open ${activeItem.accountOrChannel ?: "account"} in ${activeItem.appLabel}"
+                                        },
+                                    )
+                                }
+                            }
 
-                OutlinedButton(
-                    onClick = {
-                        IntentLaunchers.openApp(
-                            context = context,
-                            packageName = item.packageName,
-                            appLabel = item.appLabel,
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Open ${item.appLabel}")
-                }
+                            if (!exactQueryText.isNullOrBlank()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        IntentLaunchers.searchInApp(
+                                            context = context,
+                                            appLabel = activeItem.appLabel,
+                                            query = exactQueryText,
+                                            fallbackUrl = searchUrl,
+                                            packageName = activeItem.packageName,
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(findLabel)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        IntentLaunchers.copyToClipboard(
+                                            context = context,
+                                            label = "Mnemora captured text",
+                                            text = exactQueryText,
+                                            toastMessage = "Copied: ${exactQueryText.take(40)}",
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Copy exact text")
+                                }
+                            }
 
-                Text(
-                    text = "Only verified saved links open directly. When an app does not share its internal post/video ID, Mnemora searches using the exact captured title, channel, author, or chat name instead of guessing a link.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
-                )
+                            OutlinedButton(
+                                onClick = {
+                                    IntentLaunchers.openApp(
+                                        context = context,
+                                        packageName = activeItem.packageName,
+                                        appLabel = activeItem.appLabel,
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Open ${activeItem.appLabel}")
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "Tip: Share a video/post to Mnemora or tap \"Paste exact link from clipboard\" to save its exact URL. When no ID is shared, Mnemora searches using exact captured details instead of guessing a link.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                    )
+                }
             }
         },
         confirmButton = {
-            OutlinedButton(onClick = onDismiss) {
-                Text("Close")
+            DisableSelection {
+                OutlinedButton(onClick = onDismiss) {
+                    Text("Close")
+                }
             }
         },
     )

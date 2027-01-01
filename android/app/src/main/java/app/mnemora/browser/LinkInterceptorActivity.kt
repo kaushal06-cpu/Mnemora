@@ -27,11 +27,12 @@ class LinkInterceptorActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val url = intent?.data?.toString()
-        if (url.isNullOrBlank() || !BrowserAndLinkRules.isSafeWebUrl(url)) {
+        val rawUrl = intent?.data?.toString()
+        if (rawUrl.isNullOrBlank() || !BrowserAndLinkRules.isSafeWebUrl(rawUrl)) {
             finish()
             return
         }
+        val url = BrowserAndLinkRules.cleanCanonicalUrl(rawUrl) ?: rawUrl
 
         val store = AppSwitchStore.get(this)
         val nowMs = System.currentTimeMillis()
@@ -43,6 +44,15 @@ class LinkInterceptorActivity : Activity() {
         }
 
         if (!store.isPaused()) {
+            val matchedSocial = BrowserAndLinkRules.extractShareableSocialUrl(url)
+            if (matchedSocial != null) {
+                store.attachExactLinkToRecentItem(
+                    url = matchedSocial.first,
+                    appLabel = matchedSocial.second,
+                    nowMs = nowMs,
+                    windowMs = 2 * 60 * 60_000L,
+                )
+            }
             store.upsertScreenItem(
                 ScreenItemRecord(
                     id = "lnk-${nowMs}-${UUID.randomUUID().toString().take(8)}",

@@ -532,13 +532,25 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         }
     }
 
-    fun attachExactLinkToRecentItem(url: String, appLabel: String, nowMs: Long = System.currentTimeMillis()): Boolean {
-        val windowStart = nowMs - 30 * 60_000L
-        val target = _screenItems.value
-            .filter { it.appLabel.equals(appLabel, ignoreCase = true) && it.startTimeMs >= windowStart }
-            .maxByOrNull { it.startTimeMs }
+    fun attachExactLinkToRecentItem(
+        url: String,
+        appLabel: String,
+        nowMs: Long = System.currentTimeMillis(),
+        windowMs: Long = 2 * 60 * 60_000L,
+    ): Boolean {
+        val windowStart = nowMs - windowMs
+        val candidates = _screenItems.value
+            .filter {
+                (it.appLabel.equals(appLabel, ignoreCase = true) ||
+                    it.appLabel.startsWith(appLabel, ignoreCase = true)) &&
+                    it.startTimeMs >= windowStart
+            }
+            .sortedByDescending { it.startTimeMs }
+        val target = candidates.firstOrNull { it.urlOrDeepLink.isNullOrBlank() || it.linkOrigin == "not_captured" }
+            ?: candidates.firstOrNull()
             ?: return false
-        updateItemLink(target.id, url, "exact_share", "exact link attached via Share")
+        val cleanUrl = app.mnemora.domain.BrowserAndLinkRules.cleanCanonicalUrl(url) ?: url
+        updateItemLink(target.id, cleanUrl, "exact_share", "exact link attached")
         return true
     }
 

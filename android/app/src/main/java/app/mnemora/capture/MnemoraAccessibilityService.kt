@@ -473,8 +473,11 @@ class MnemoraAccessibilityService : AccessibilityService() {
                     }
                 } else {
                     val desc = node.contentDescription?.toString()?.trim()
-                    if (!desc.isNullOrEmpty() && desc.length in 2..140) {
+                    if (!desc.isNullOrEmpty() && desc.length in 2..300) {
                         texts.add(desc)
+                        node.viewIdResourceName?.let { id ->
+                            if (!viewIds.containsKey(id)) viewIds[id] = desc
+                        }
                     }
                 }
 

@@ -6,23 +6,36 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.MediaStore
 import android.widget.Toast
+import app.mnemora.domain.BrowserAndLinkRules
 
 /**
  * Targets the exact installed app (by recorded packageName first, then app label fallback)
- * for opening exact saved links, profiles/stories/channels, searching inside the app with the
- * exact captured text, copying text cleanly, and jumping back into any previously used app.
+ * using canonicalized URLs and native deep-link schemes so videos, reels, posts, pins, and
+ * threads jump straight to the exact content whenever a verified URL is available.
  */
 object IntentLaunchers {
 
     private val packageForLabel = mapOf(
         "YouTube" to "com.google.android.youtube",
         "Instagram" to "com.instagram.android",
+        "Threads" to "com.instagram.barcelona",
+        "Facebook" to "com.facebook.katana",
+        "Facebook Lite" to "com.facebook.lite",
         "Pinterest" to "com.pinterest",
         "LinkedIn" to "com.linkedin.android",
         "X" to "com.twitter.android",
         "Reddit" to "com.reddit.frontpage",
+        "TikTok" to "com.zhiliaoapp.musically",
+        "Spotify" to "com.spotify.music",
         "Chrome" to "com.android.chrome",
+        "Brave" to "com.brave.browser",
+        "Firefox" to "org.mozilla.firefox",
+        "Edge" to "com.microsoft.emmx",
+        "Samsung Internet" to "com.sec.android.app.sbrowser",
+        "Opera" to "com.opera.browser",
+        "DuckDuckGo" to "com.duckduckgo.mobile.android",
         "WhatsApp" to "com.whatsapp",
         "Telegram" to "org.telegram.messenger",
         "Google" to "com.google.android.googlequicksearchbox",
@@ -50,6 +63,11 @@ object IntentLaunchers {
         }
     }
 
+    fun readClipboardText(context: Context): String? = runCatching {
+        val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cb?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
+    }.getOrNull()
+
     /** Launches the exact app you were using, returning true if opened. */
     fun openApp(context: Context, packageName: String?, appLabel: String? = null): Boolean {
         val pkg = resolvePackage(appLabel, packageName) ?: return false
@@ -63,8 +81,9 @@ object IntentLaunchers {
     }
 
     /**
-     * Opens an exact URL, profile, story, channel, or post link inside its real app when installed,
-     * falling back to the system browser only if the app isn't available.
+     * Opens an exact canonicalized URL inside its real native app using app-specific deep links
+     * first (YouTube vnd.youtube:, Instagram instagram://, Facebook fb://facewebmodal/),
+     * then targeted ACTION_VIEW, then system browser fallback.
      */
     fun openLink(
         context: Context,
@@ -72,17 +91,34 @@ object IntentLaunchers {
         url: String,
         packageName: String? = null,
     ) {
-        val pkg = resolvePackage(appLabel, packageName)
+        val cleanUrl = BrowserAndLinkRules.cleanCanonicalUrl(url) ?: url.trim()
+        val parsedUri = runCatching { Uri.parse(cleanUrl) }.getOrNull() ?: return
+        val pkg = inferPackageFromUrl(cleanUrl) ?: resolvePackage(appLabel, packageName)
+
         if (pkg != null && isInstalled(context, pkg)) {
-            val inApp = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            // YouTube exact video deep-link directly bypasses home/feed redirect on some OEM launchers.
+            if (pkg == "com.google.android.youtube") {
+                val vid = BrowserAndLinkRules.extractYouTubeVideoId(cleanUrl)
+                if (!vid.isNullOrBlank()) {
+                    val ytDeep = Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube:$vid")).apply {
+                        setPackage(pkg)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    if (runCatching { context.startActivity(ytDeep) }.isSuccess) return
+                }
+            }
+
+            // Targeted HTTPS deep-link inside the real app (works for App Links on YouTube, Instagram,
+            // LinkedIn, Pinterest, Reddit, X, Facebook, Threads, TikTok, Spotify).
+            val inApp = Intent(Intent.ACTION_VIEW, parsedUri).apply {
                 setPackage(pkg)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             if (runCatching { context.startActivity(inApp) }.isSuccess) return
 
-            // Extra Instagram fallback via instagram:// scheme for profiles when https handler isn't bound.
-            if (pkg == "com.instagram.android" && url.contains("instagram.com/") && !url.contains("/stories/")) {
-                val seg = url.substringAfter("instagram.com/").trim('/').substringBefore('/')
+            // Instagram fallback via instagram:// scheme for profiles when https handler isn't bound.
+            if (pkg == "com.instagram.android" && cleanUrl.contains("instagram.com/") && !cleanUrl.contains("/stories/")) {
+                val seg = cleanUrl.substringAfter("instagram.com/").trim('/').substringBefore('/')
                 if (seg.isNotBlank() && seg !in setOf("reel", "reels", "p", "stories", "explore")) {
                     val igDeep = Intent(Intent.ACTION_VIEW, Uri.parse("instagram://user?username=$seg")).apply {
                         setPackage(pkg)
@@ -91,18 +127,33 @@ object IntentLaunchers {
                     if (runCatching { context.startActivity(igDeep) }.isSuccess) return
                 }
             }
+
+            // Facebook fallback via fb://facewebmodal/ so exact post/reel/video opens inside the app.
+            if (pkg == "com.facebook.katana" && (cleanUrl.contains("facebook.com/") || cleanUrl.contains("fb.watch/"))) {
+                val fbDeep = Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse("fb://facewebmodal/f?href=${Uri.encode(cleanUrl)}"),
+                ).apply {
+                    setPackage(pkg)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (runCatching { context.startActivity(fbDeep) }.isSuccess) return
+            }
         }
+
+        // System chooser / default browser fallback (Android App Links can still route directly to the app).
         runCatching {
             context.startActivity(
-                Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                Intent(Intent.ACTION_VIEW, parsedUri).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
             )
         }
     }
 
     /**
      * Searches inside the exact app you were using:
-     * - YouTube supports direct ACTION_SEARCH with exact "<title> <channel>" (no API key needed!).
-     * - LinkedIn / Pinterest / Reddit / X accept direct in-app search URLs.
+     * - YouTube supports direct ACTION_SEARCH with exact "<title> <channel>".
+     * - Spotify supports MEDIA_PLAY_FROM_SEARCH / ACTION_VIEW search route.
+     * - LinkedIn / Pinterest / Reddit / X / Facebook / Threads / TikTok accept direct in-app search URLs.
      * - WhatsApp / Instagram / apps without public search intents copy the exact captured text
      *   to the clipboard, show a clear hint, and open the exact app package immediately.
      */
@@ -125,9 +176,19 @@ object IntentLaunchers {
             if (runCatching { context.startActivity(intent) }.isSuccess) return
         }
 
+        if (appLabel == "Spotify" && isInstalled(context, "com.spotify.music")) {
+            val intent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                setPackage("com.spotify.music")
+                putExtra(SearchManager.QUERY, cleanQuery)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (runCatching { context.startActivity(intent) }.isSuccess) return
+        }
+
         if (pkg != null && isInstalled(context, pkg)) {
-            // Try direct in-app search URL for apps that expose reliable search routes.
-            val supportsDirectSearchUrl = appLabel in setOf("YouTube", "Pinterest", "LinkedIn", "Reddit", "X")
+            val supportsDirectSearchUrl = appLabel in setOf(
+                "YouTube", "Pinterest", "LinkedIn", "Reddit", "X", "Facebook", "Threads", "TikTok", "Spotify",
+            )
             if (supportsDirectSearchUrl && !fallbackUrl.isNullOrBlank()) {
                 val urlSearch = Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl)).apply {
                     setPackage(pkg)
@@ -136,7 +197,6 @@ object IntentLaunchers {
                 if (runCatching { context.startActivity(urlSearch) }.isSuccess) return
             }
 
-            // Copy exact captured query to clipboard so the user can paste immediately in apps like WhatsApp / Instagram.
             if (cleanQuery.isNotBlank()) {
                 copyToClipboard(
                     context = context,
@@ -158,6 +218,23 @@ object IntentLaunchers {
                     Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl)).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
                 )
             }
+        }
+    }
+
+    private fun inferPackageFromUrl(url: String): String? {
+        val lower = url.lowercase()
+        return when {
+            lower.contains("youtube.com/") || lower.contains("youtu.be/") -> "com.google.android.youtube"
+            lower.contains("instagram.com/") -> "com.instagram.android"
+            lower.contains("threads.net/") -> "com.instagram.barcelona"
+            lower.contains("facebook.com/") || lower.contains("fb.watch/") || lower.contains("fb.com/") -> "com.facebook.katana"
+            lower.contains("pinterest.") || lower.contains("pin.it/") -> "com.pinterest"
+            lower.contains("linkedin.com/") || lower.contains("lnkd.in/") -> "com.linkedin.android"
+            lower.contains("reddit.com/") || lower.contains("redd.it/") -> "com.reddit.frontpage"
+            lower.contains("x.com/") || lower.contains("twitter.com/") -> "com.twitter.android"
+            lower.contains("tiktok.com/") -> "com.zhiliaoapp.musically"
+            lower.contains("open.spotify.com/") -> "com.spotify.music"
+            else -> null
         }
     }
 }

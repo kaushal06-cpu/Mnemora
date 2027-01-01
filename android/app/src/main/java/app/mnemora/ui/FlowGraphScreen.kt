@@ -1,5 +1,10 @@
 package app.mnemora.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,11 +25,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -40,13 +48,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.mnemora.domain.AppSwitchFormatter
 import app.mnemora.domain.AppSwitchRecord
+import app.mnemora.domain.DayBookBuilder
 import app.mnemora.domain.DayBookPage
 import app.mnemora.domain.FlowArrow
+import app.mnemora.domain.FlowEntry
 import app.mnemora.domain.RelatedVisitLink
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -75,28 +87,50 @@ fun FlowGraphScreen(
     var newestFirst by remember { mutableStateOf(true) }
     var hideNoise by remember { mutableStateOf(true) }
     var groupShort by remember { mutableStateOf(true) }
+    var searchQuery by remember(selectedDate) { mutableStateOf("") }
     var expandedGroupIds by remember(selectedDate) { mutableStateOf(setOf<String>()) }
     var showLimit by remember(selectedDate) { mutableIntStateOf(40) }
     var replayIndex by remember(selectedDate, dayPage.sessions.size) { mutableIntStateOf(-1) }
     val listState = rememberLazyListState()
     val scrollScope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
 
-    val filteredSessions = remember(dayPage.sessions, hideNoise) {
-        if (!hideNoise) dayPage.sessions
-        else dayPage.sessions.filter { rec ->
-            val dur = rec.durationMs()
-            val isHome = app.mnemora.capture.AppAdapterRegistry.isHomeScreenPackage(rec.packageName) ||
-                rec.appLabel.contains("Home Screen", ignoreCase = true)
-            !isHome && (dur == null || dur >= 2_000L)
+    val filteredSessions = remember(dayPage.sessions, hideNoise, searchQuery) {
+        val base = if (!hideNoise) {
+            dayPage.sessions
+        } else {
+            dayPage.sessions.filter { rec ->
+                val dur = rec.durationMs()
+                val isHome = app.mnemora.capture.AppAdapterRegistry.isHomeScreenPackage(rec.packageName) ||
+                    rec.appLabel.contains("Home Screen", ignoreCase = true)
+                !isHome && (dur == null || dur >= 2_000L)
+            }
         }
+        val q = searchQuery.trim().lowercase()
+        val matched = if (q.isEmpty()) {
+            base
+        } else {
+            base.filter { rec ->
+                rec.appLabel.lowercase().contains(q) ||
+                    rec.packageName.lowercase().contains(q) ||
+                    rec.screenTitle.orEmpty().lowercase().contains(q)
+            }
+        }
+        // Renumber strictly 1, 2, 3, ... so hiding Home Screen or <2s glitches never skips numbers.
+        if (hideNoise || q.isNotEmpty()) DayBookBuilder.renumberSequentially(matched) else matched
     }
+    val hiddenCount = (dayPage.sessions.size - filteredSessions.size).coerceAtLeast(0)
     val orderedSessions = remember(filteredSessions, newestFirst) {
         if (newestFirst) filteredSessions.asReversed() else filteredSessions
     }
     val flowEntries = remember(orderedSessions, groupShort) {
-        if (groupShort) app.mnemora.domain.DayBookBuilder.groupConsecutiveShortSwitches(orderedSessions)
-        else orderedSessions.map { app.mnemora.domain.FlowEntry.Single(it) }
+        if (groupShort) DayBookBuilder.groupConsecutiveShortSwitches(orderedSessions)
+        else orderedSessions.map { FlowEntry.Single(it) }
     }
+    val allGroupIds = remember(flowEntries) {
+        flowEntries.filterIsInstance<FlowEntry.ShortGroup>().map { it.id }.toSet()
+    }
+    val allGroupsExpanded = allGroupIds.isNotEmpty() && expandedGroupIds.containsAll(allGroupIds)
     val displayedEntries = remember(flowEntries, showLimit) {
         flowEntries.take(showLimit)
     }
@@ -155,47 +189,73 @@ fun FlowGraphScreen(
                 }
 
                 if (mode == FlowMode.TIMELINE && dayPage.sessions.isNotEmpty()) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                isReplaying = false
-                                replayIndex = -1
-                                newestFirst = !newestFirst
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = {
+                            isReplaying = false
+                            replayIndex = -1
+                            searchQuery = it
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Filter Flow by app or title") },
+                        trailingIcon = if (searchQuery.isNotEmpty()) {
+                            {
+                                DisableSelection {
+                                    TextButton(onClick = { searchQuery = "" }) {
+                                        Text("Clear", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        } else null,
+                    )
+
+                    DisableSelection {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(if (newestFirst) "Newest" else "Oldest", style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                isReplaying = false
-                                replayIndex = -1
-                                hideNoise = !hideNoise
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                if (hideNoise) "No <2s" else "All (${dayPage.sessions.size})",
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                isReplaying = false
-                                replayIndex = -1
-                                groupShort = !groupShort
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                if (groupShort) "Grouped <10s" else "Ungrouped",
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                            )
+                            OutlinedButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    isReplaying = false
+                                    replayIndex = -1
+                                    newestFirst = !newestFirst
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            ) {
+                                Text(if (newestFirst) "Newest" else "Oldest", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    isReplaying = false
+                                    replayIndex = -1
+                                    hideNoise = !hideNoise
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    if (hideNoise) "No <2s" else "All (${dayPage.sessions.size})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    isReplaying = false
+                                    replayIndex = -1
+                                    groupShort = !groupShort
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    if (groupShort) "Grouped <10s" else "Ungrouped",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
 
@@ -203,79 +263,108 @@ fun FlowGraphScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Button(
-                            onClick = {
-                                if (isReplaying) {
-                                    isReplaying = false
-                                } else {
-                                    if (replayIndex >= displayedEntries.lastIndex) replayIndex = -1
-                                    isReplaying = true
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isReplaying) MaterialTheme.colorScheme.primary else Verdigris,
-                            ),
-                        ) {
-                            Text(if (isReplaying) "Stop replay" else "Play day")
+                        DisableSelection {
+                            Button(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    if (isReplaying) {
+                                        isReplaying = false
+                                    } else {
+                                        if (replayIndex >= displayedEntries.lastIndex) replayIndex = -1
+                                        isReplaying = true
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (isReplaying) MaterialTheme.colorScheme.primary else Verdigris,
+                                ),
+                            ) {
+                                Text(if (isReplaying) "Stop replay" else "Play day")
+                            }
                         }
                         Text(
-                            text = if (groupShort && flowEntries.size != orderedSessions.size) {
-                                "${flowEntries.size} row(s) · ${orderedSessions.size} step(s)"
-                            } else {
-                                "${orderedSessions.size} step(s)"
+                            text = buildString {
+                                if (groupShort && flowEntries.size != orderedSessions.size) {
+                                    append("${flowEntries.size} row(s) · ")
+                                }
+                                append("${orderedSessions.size} step(s)")
+                                if (hiddenCount > 0) append(" · $hiddenCount hidden")
                             },
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.72f),
                         )
                         if (replayIndex >= 0) {
+                            DisableSelection {
+                                OutlinedButton(
+                                    onClick = {
+                                        isReplaying = false
+                                        replayIndex = -1
+                                    }
+                                ) {
+                                    Text("Reset")
+                                }
+                            }
+                        }
+                    }
+
+                    if (groupShort && allGroupIds.isNotEmpty()) {
+                        DisableSelection {
                             OutlinedButton(
                                 onClick = {
-                                    isReplaying = false
-                                    replayIndex = -1
-                                }
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    expandedGroupIds = if (allGroupsExpanded) emptySet() else allGroupIds
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             ) {
-                                Text("Reset")
+                                Text(
+                                    if (allGroupsExpanded) "Collapse all (${allGroupIds.size} groups)" else "Expand all (${allGroupIds.size} groups)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                )
                             }
                         }
                     }
                 }
 
                 if (mode == FlowMode.TIMELINE && flowEntries.size >= 2) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Jump:",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f),
-                        )
-                        listOf("6am" to 6, "12pm" to 12, "6pm" to 18).forEach { (label, hour) ->
-                            val targetMs = dayStartMs + hour * 3_600_000L
+                    DisableSelection {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Jump:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f),
+                            )
+                            listOf("6am" to 6, "12pm" to 12, "6pm" to 18).forEach { (label, hour) ->
+                                val targetMs = dayStartMs + hour * 3_600_000L
+                                OutlinedButton(
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        isReplaying = false
+                                        val idx = flowEntries.indexOfFirst {
+                                            if (newestFirst) it.anchorStartMs <= targetMs else it.anchorStartMs >= targetMs
+                                        }.let { if (it < 0) 0 else it }
+                                        if (idx >= showLimit) showLimit = idx + 30
+                                        scrollScope.launch { listState.animateScrollToItem((idx + 2).coerceAtLeast(0)) }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                ) {
+                                    Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                }
+                            }
                             OutlinedButton(
                                 onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     isReplaying = false
-                                    val idx = flowEntries.indexOfFirst {
-                                        if (newestFirst) it.anchorStartMs <= targetMs else it.anchorStartMs >= targetMs
-                                    }.let { if (it < 0) 0 else it }
-                                    if (idx >= showLimit) showLimit = idx + 30
-                                    scrollScope.launch { listState.animateScrollToItem((idx + 2).coerceAtLeast(0)) }
+                                    val target = if (newestFirst) 0 else flowEntries.lastIndex
+                                    if (target >= showLimit) showLimit = flowEntries.size
+                                    scrollScope.launch { listState.animateScrollToItem((target + 2).coerceAtLeast(0)) }
                                 },
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             ) {
-                                Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                Text("Latest", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                             }
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                isReplaying = false
-                                val target = if (newestFirst) 0 else flowEntries.lastIndex
-                                if (target >= showLimit) showLimit = flowEntries.size
-                                scrollScope.launch { listState.animateScrollToItem((target + 2).coerceAtLeast(0)) }
-                            },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        ) {
-                            Text("Latest", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                         }
                     }
                 }
@@ -346,7 +435,7 @@ fun FlowGraphScreen(
                         }
                     }
                     if (index < displayedEntries.lastIndex) {
-                        val arrow = if (!newestFirst && !hideNoise && !groupShort) dayPage.arrows.getOrNull(index) else null
+                        val arrow = if (!newestFirst && !hideNoise && !groupShort && searchQuery.isBlank()) dayPage.arrows.getOrNull(index) else null
                         if (arrow != null) {
                             FlowArrowConnector(arrow = arrow)
                         } else {
@@ -425,13 +514,15 @@ fun FlowGraphScreen(
 
 @Composable
 private fun ModeButton(label: String, selected: Boolean, onClick: () -> Unit) {
-    if (selected) {
-        Button(onClick = onClick) {
-            Text(label)
-        }
-    } else {
-        OutlinedButton(onClick = onClick) {
-            Text(label)
+    DisableSelection {
+        if (selected) {
+            Button(onClick = onClick) {
+                Text(label)
+            }
+        } else {
+            OutlinedButton(onClick = onClick) {
+                Text(label)
+            }
         }
     }
 }
@@ -500,7 +591,11 @@ private fun FlowShortGroupNode(
                 modifier = Modifier.padding(start = 8.dp),
             )
         }
-        if (expanded) {
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 group.sessions.forEach { rec ->
                     FlowStepNode(

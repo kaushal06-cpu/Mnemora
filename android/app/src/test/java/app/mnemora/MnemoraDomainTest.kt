@@ -747,5 +747,146 @@ class MnemoraDomainTest {
         val grouped = DayBookBuilder.groupConsecutiveShortSwitches(normalized, shortThresholdMs = 10_000L)
         assertEquals(1005, grouped.size)
     }
+
+    @Test
+    fun sequentialRenumberingRemovesSkippedNumbersWhilePreservingIds() {
+        val base = 1_798_732_752_000L
+        val filtered = listOf(
+            AppSwitchRecord("id-1540", 1540, "com.miui.gallery", "Albums", base, base + 4_000L, "UTC", "accessibility"),
+            AppSwitchRecord("id-1542", 1542, "com.miui.gallery", "Albums", base + 5_000L, base + 7_000L, "UTC", "accessibility"),
+            AppSwitchRecord("id-1545", 1545, "com.miui.gallery", "Albums", base + 8_000L, base + 13_000L, "UTC", "accessibility"),
+            AppSwitchRecord("id-1549", 1549, "com.android.dialer", "Phone", base + 14_000L, base + 21_000L, "UTC", "accessibility"),
+            AppSwitchRecord("id-1551", 1551, "com.android.dialer", "Phone", base + 22_000L, base + 29_000L, "UTC", "accessibility"),
+        )
+        val renumbered = DayBookBuilder.renumberSequentially(filtered)
+        assertEquals(listOf(1, 2, 3, 4, 5), renumbered.map { it.stepNumber })
+        assertEquals(listOf("id-1540", "id-1542", "id-1545", "id-1549", "id-1551"), renumbered.map { it.id })
+
+        val grouped = DayBookBuilder.groupConsecutiveShortSwitches(renumbered, shortThresholdMs = 10_000L)
+        assertEquals(1, grouped.size)
+        val g = grouped.first() as app.mnemora.domain.FlowEntry.ShortGroup
+        assertEquals(1, g.sessions.minOf { it.stepNumber })
+        assertEquals(5, g.sessions.maxOf { it.stepNumber })
+    }
+
+    @Test
+    fun canonicalUrlsVideoIdsShareExtractionAndNewAdaptersWork() {
+        // Canonicalization strips tracking params while preserving IDs and normalizing mobile/short hosts
+        assertEquals(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42",
+            BrowserAndLinkRules.cleanCanonicalUrl("https://youtu.be/dQw4w9WgXcQ?si=abc123&t=42"),
+        )
+        assertEquals(
+            "https://www.youtube.com/watch?v=abc123XYZ_-&list=PL123",
+            BrowserAndLinkRules.cleanCanonicalUrl("https://m.youtube.com/watch?v=abc123XYZ_-&list=PL123&feature=share&pp=xyz"),
+        )
+        assertEquals(
+            "https://www.instagram.com/reel/C9xyz123/",
+            BrowserAndLinkRules.cleanCanonicalUrl("https://instagram.com/reel/C9xyz123/?igsh=TRACKING"),
+        )
+        assertEquals(
+            "https://www.facebook.com/permalink.php?story_fbid=12345&id=67890",
+            BrowserAndLinkRules.cleanCanonicalUrl("https://m.facebook.com/permalink.php?story_fbid=12345&id=67890&mibextid=abc&fbclid=zzz"),
+        )
+        assertEquals(
+            "https://www.reddit.com/r/androiddev/comments/abc123/compose_tips/",
+            BrowserAndLinkRules.cleanCanonicalUrl("https://old.reddit.com/r/androiddev/comments/abc123/compose_tips/?utm_source=share"),
+        )
+        assertEquals(
+            "https://x.com/kotlin/status/1234567890",
+            BrowserAndLinkRules.cleanCanonicalUrl("https://twitter.com/kotlin/status/1234567890?s=20&t=abc"),
+        )
+
+        // YouTube video ID extraction across watch, shorts, youtu.be, live, embed
+        assertEquals("dQw4w9WgXcQ", BrowserAndLinkRules.extractYouTubeVideoId("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
+        assertEquals("dQw4w9WgXcQ", BrowserAndLinkRules.extractYouTubeVideoId("https://www.youtube.com/shorts/dQw4w9WgXcQ"))
+        assertEquals("dQw4w9WgXcQ", BrowserAndLinkRules.extractYouTubeVideoId("https://youtu.be/dQw4w9WgXcQ?t=12"))
+        assertEquals("dQw4w9WgXcQ", BrowserAndLinkRules.extractYouTubeVideoId("https://www.youtube.com/live/dQw4w9WgXcQ"))
+        assertEquals("dQw4w9WgXcQ", BrowserAndLinkRules.extractYouTubeVideoId("https://www.youtube.com/embed/dQw4w9WgXcQ"))
+        assertNull(BrowserAndLinkRules.extractYouTubeVideoId("https://www.youtube.com/@kotlin"))
+
+        // Share extraction across Facebook, Reddit, X, Threads, TikTok, Spotify
+        assertEquals("Facebook", BrowserAndLinkRules.extractShareableSocialUrl("https://fb.watch/abc123/")?.second)
+        assertEquals("Reddit", BrowserAndLinkRules.extractShareableSocialUrl("https://redd.it/xyz789")?.second)
+        assertEquals("X", BrowserAndLinkRules.extractShareableSocialUrl("https://x.com/dev/status/999")?.second)
+        assertEquals("Threads", BrowserAndLinkRules.extractShareableSocialUrl("https://www.threads.net/@alice/post/123")?.second)
+        assertEquals("TikTok", BrowserAndLinkRules.extractShareableSocialUrl("https://www.tiktok.com/@bob/video/456")?.second)
+        assertEquals("Spotify", BrowserAndLinkRules.extractShareableSocialUrl("https://open.spotify.com/track/789")?.second)
+        assertNull(BrowserAndLinkRules.extractShareableSocialUrl("https://example.com/article"))
+
+        // Manual Paste Exact Link accepts any safe web URL and canonicalizes it
+        assertEquals(
+            "https://example.com/article",
+            BrowserAndLinkRules.extractExactAttachableUrl("Read https://example.com/article?utm_source=x"),
+        )
+
+        // Visible URL extraction ignores truncated ellipses
+        assertNull(BrowserAndLinkRules.extractFirstVisibleUrl(listOf("https://www.youtube.com/watch?v=abc…"), "youtu"))
+        assertEquals(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            BrowserAndLinkRules.extractFirstVisibleUrl(listOf("Check out https://youtu.be/dQw4w9WgXcQ?si=1"), "youtu"),
+        )
+
+        // Noise stripping in exact content query
+        assertEquals(
+            "Compose Layout Tips AndroidDevelopers",
+            BrowserAndLinkRules.buildExactContentQuery(
+                appLabel = "YouTube",
+                contentType = "video",
+                title = "Compose Layout Tips 1.2M views 3 days ago - YouTube",
+                accountOrChannel = "@AndroidDevelopers",
+                caption = null,
+                searchWords = null,
+            ),
+        )
+
+        // New adapters + alt browsers
+        val fb = AppAdapterRegistry.forPackage("com.facebook.katana")
+        val fbPost = fb.extract(
+            visibleTexts = listOf("Alice", "Great weekend hike up the ridge"),
+            viewIds = emptyMap(),
+        )
+        assertEquals("Facebook", fbPost.appLabel)
+        assertEquals("post", fbPost.contentType)
+        assertNull(fbPost.urlOrDeepLink)
+
+        val threads = AppAdapterRegistry.forPackage("com.instagram.barcelona")
+        val thPost = threads.extract(
+            visibleTexts = listOf("@alice_dev", "Shipping Kotlin 2.0 updates today"),
+            viewIds = emptyMap(),
+        )
+        assertEquals("Threads", thPost.appLabel)
+        assertEquals("https://www.threads.net/@alice_dev", thPost.urlOrDeepLink)
+
+        val tiktok = AppAdapterRegistry.forPackage("com.zhiliaoapp.musically")
+        val ttReel = tiktok.extract(
+            visibleTexts = listOf("@chef_bob", "Quick five minute ramen recipe"),
+            viewIds = emptyMap(),
+        )
+        assertEquals("TikTok", ttReel.appLabel)
+        assertEquals("reel", ttReel.contentType)
+        assertEquals("https://www.tiktok.com/@chef_bob", ttReel.urlOrDeepLink)
+
+        val spotify = AppAdapterRegistry.forPackage("com.spotify.music")
+        val spTrack = spotify.extract(
+            visibleTexts = listOf("Night Drive", "Synthwave Artist"),
+            viewIds = mapOf(
+                "com.spotify.music:id/track_title" to "Night Drive",
+                "com.spotify.music:id/artist" to "Synthwave Artist",
+            ),
+        )
+        assertEquals("Spotify", spTrack.appLabel)
+        assertEquals("Night Drive", spTrack.title)
+        assertEquals("Synthwave Artist", spTrack.accountOrChat)
+
+        val brave = AppAdapterRegistry.forPackage("com.brave.browser")
+        val bravePage = brave.extract(
+            visibleTexts = listOf("Kotlin Docs"),
+            viewIds = mapOf("com.brave.browser:id/url_bar" to "https://youtu.be/dQw4w9WgXcQ?si=strip"),
+        )
+        assertEquals("Brave", bravePage.appLabel)
+        assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ", bravePage.urlOrDeepLink)
+        assertEquals("chrome_bar", bravePage.linkOrigin)
+    }
 }
 
