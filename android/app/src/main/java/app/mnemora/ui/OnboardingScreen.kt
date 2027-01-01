@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,14 +23,15 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -83,48 +85,130 @@ private val ONBOARDING_PAGES = listOf(
 
 /**
  * Shown once, before the excluded-apps picker, so recording never starts as a surprise.
- * Respects status bar and 3-button / gesture navigation bar insets so Skip & Next never overlap.
+ * Uses a Scaffold with pinned topBar (Logo + Skip) and bottomBar (Dots + Back/Next/Get started)
+ * strictly inside safeDrawingPadding() so navigation controls are ALWAYS visible and never
+ * overlap the system status bar or 3-button / gesture navigation bar.
  */
 @Composable
 fun OnboardingScreen(onDone: () -> Unit) {
     var pageIndex by remember { mutableIntStateOf(0) }
-    val isLast = pageIndex == ONBOARDING_PAGES.lastIndex
+    val safeIndex = pageIndex.coerceIn(0, ONBOARDING_PAGES.lastIndex)
+    val isLast = safeIndex == ONBOARDING_PAGES.lastIndex
     val haptics = LocalHapticFeedback.current
 
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background,
     ) {
-        Column(
+        Scaffold(
             modifier = Modifier
                 .fillMaxSize()
-                .safeDrawingPadding()
-                .padding(horizontal = 24.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            SelectionContainer(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-            ) {
+                .safeDrawingPadding(),
+            containerColor = MaterialTheme.colorScheme.background,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            topBar = {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FingerKnotLogo(size = 42.dp)
+                    if (!isLast) {
+                        TextButton(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onDone()
+                            },
+                        ) {
+                            Text("Skip")
+                        }
+                    }
+                }
+            },
+            bottomBar = {
                 Column(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState()),
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.background)
+                        .padding(horizontal = 24.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    FingerKnotLogo(size = 44.dp)
-                    AnimatedContent(
-                        targetState = pageIndex,
-                        transitionSpec = {
-                            val dir = if (targetState > initialState) 1 else -1
-                            (slideInHorizontally(tween(220)) { it / 4 * dir } + fadeIn(tween(200))) togetherWith
-                                (slideOutHorizontally(tween(220)) { -it / 4 * dir } + fadeOut(tween(180)))
-                        },
-                        label = "onboarding-page",
-                    ) { idx ->
-                        val page = ONBOARDING_PAGES[idx]
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ONBOARDING_PAGES.indices.forEach { i ->
+                            val active = i == safeIndex
+                            val dotWidth by animateDpAsState(
+                                targetValue = if (active) 22.dp else 8.dp,
+                                animationSpec = tween(200),
+                                label = "onboarding-dot",
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .padding(horizontal = 4.dp)
+                                    .height(8.dp)
+                                    .width(dotWidth)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (active) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.25f),
+                                    ),
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (safeIndex > 0) {
+                            OutlinedButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    pageIndex = (safeIndex - 1).coerceAtLeast(0)
+                                },
+                            ) {
+                                Text("Back")
+                            }
+                        } else {
+                            Spacer(modifier = Modifier.width(1.dp))
+                        }
+                        Button(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (isLast) onDone() else pageIndex = (safeIndex + 1).coerceAtMost(ONBOARDING_PAGES.lastIndex)
+                            },
+                        ) {
+                            Text(if (isLast) "Get started" else "Next")
+                        }
+                    }
+                }
+            },
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                AnimatedContent(
+                    targetState = safeIndex,
+                    transitionSpec = {
+                        val dir = if (targetState > initialState) 1 else -1
+                        (slideInHorizontally(tween(220)) { it / 4 * dir } + fadeIn(tween(200))) togetherWith
+                            (slideOutHorizontally(tween(220)) { -it / 4 * dir } + fadeOut(tween(180)))
+                    },
+                    label = "onboarding-page",
+                ) { idx ->
+                    val page = ONBOARDING_PAGES[idx]
+                    // Wrap ONLY the static text block so SelectionContainer can never affect Scaffold measurement.
+                    SelectionContainer {
                         Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                             Text(
                                 text = page.title,
@@ -152,78 +236,8 @@ fun OnboardingScreen(onDone: () -> Unit) {
                             }
                         }
                     }
-                    Spacer(modifier = Modifier.height(12.dp))
                 }
-            }
-
-            DisableSelection {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 12.dp, bottom = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        ONBOARDING_PAGES.indices.forEach { i ->
-                            val active = i == pageIndex
-                            val dotWidth by animateDpAsState(
-                                targetValue = if (active) 22.dp else 8.dp,
-                                animationSpec = tween(200),
-                                label = "onboarding-dot",
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .padding(horizontal = 4.dp)
-                                    .height(8.dp)
-                                    .width(dotWidth)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (active) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.25f),
-                                    ),
-                            )
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (!isLast) {
-                            OutlinedButton(
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onDone()
-                                },
-                            ) {
-                                Text("Skip")
-                            }
-                        } else if (pageIndex > 0) {
-                            OutlinedButton(
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    pageIndex--
-                                },
-                            ) {
-                                Text("Back")
-                            }
-                        } else {
-                            Spacer(modifier = Modifier.width(1.dp))
-                        }
-                        Button(
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                if (isLast) onDone() else pageIndex++
-                            },
-                        ) {
-                            Text(if (isLast) "Get started" else "Next")
-                        }
-                    }
-                }
+                Spacer(modifier = Modifier.height(16.dp))
             }
         }
     }
