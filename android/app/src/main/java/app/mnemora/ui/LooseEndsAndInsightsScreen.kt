@@ -30,7 +30,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import app.mnemora.browser.MnemoraBrowserActivity
 import app.mnemora.data.AppSwitchStore
 import app.mnemora.domain.AppSwitchFormatter
 import app.mnemora.domain.AppSwitchRecord
@@ -198,7 +197,11 @@ fun LooseEndsAndInsightsScreen(
                     onOpen = {
                         val url = item.urlOrDeepLink
                         if (!url.isNullOrBlank() && BrowserAndLinkRules.isSafeWebUrl(url)) {
-                            MnemoraBrowserActivity.open(context, url)
+                            // Fix: this used to force every link into Mnemora's own in-app
+                            // browser, so tapping "Open" on a captured YouTube/Instagram/
+                            // Pinterest item never opened that real app. Route through the
+                            // installed app first, exactly like the Seen/Ask detail dialogs do.
+                            app.mnemora.capture.IntentLaunchers.openLink(context, item.appLabel, url)
                         }
                     },
                 )
