@@ -70,6 +70,11 @@ object AppAdapterRegistry {
         return noisyScreenItemSubstrings.any { lower.contains(it) }
     }
 
+    private val androidPkgRegex = Regex("""^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$""")
+
+    fun isValidAndroidPackageName(raw: String): Boolean =
+        androidPkgRegex.matches(raw.trim())
+
     fun isAlwaysExcludedPackage(packageName: String): Boolean {
         val lower = packageName.lowercase()
         if (lower in defaultExcludedPackages) return true
@@ -250,8 +255,18 @@ object AppAdapterRegistry {
             val clean = cleanTexts(visibleTexts).filter { it != search }
 
             val keySet = viewIds.keys.map { it.lowercase() }
-            val isStory = keySet.any { it.contains("reel_viewer") || it.contains("story_") } ||
-                clean.any { igStoryRegex.containsMatchIn(it) || it.contains("Send message", ignoreCase = true) }
+            val isStory = keySet.any {
+                it.contains("reel_viewer") ||
+                    it.contains("story_") ||
+                    it.contains("story_viewer") ||
+                    it.contains("reply_composer") ||
+                    it.contains("direct_reply")
+            } || clean.any {
+                igStoryRegex.containsMatchIn(it) ||
+                    it.contains("Send message", ignoreCase = true) ||
+                    it.startsWith("Reply to ", ignoreCase = true) ||
+                    it.equals("Your story", ignoreCase = true)
+            }
             val isReel = !isStory && (
                 keySet.any { it.contains("clips") || it.contains("reel_player") || it.contains("clips_author") } ||
                     visibleTexts.any { it.contains("Original audio", ignoreCase = true) || it.startsWith("Reel by ", ignoreCase = true) }
@@ -364,19 +379,41 @@ object AppAdapterRegistry {
         override fun extract(visibleTexts: List<String>, viewIds: Map<String, String>): AdapterExtraction {
             val search = findByIdContains(viewIds, "search_src_text", "search_tv")
             val clean = cleanTexts(visibleTexts).filter { it != search }
-            val account = findByIdContains(viewIds, "pinner_name", "creator_name", "attribution")
-                ?: clean.firstOrNull { it.startsWith("@") }
-            val title = findByIdContains(viewIds, "pin_title", "closeup_title", "title")
+            val keySet = viewIds.keys.map { it.lowercase() }
+            val isStory = keySet.any {
+                it.contains("story_pin") ||
+                    it.contains("idea_pin") ||
+                    it.contains("closeup_story") ||
+                    it.contains("story_page")
+            } || clean.any {
+                it.equals("Idea Pin", ignoreCase = true) ||
+                    it.equals("Story Pin", ignoreCase = true) ||
+                    it.contains("tap to see more", ignoreCase = true)
+            }
+            val account = findByIdContains(
+                viewIds,
+                "story_pin_header",
+                "pinner_name",
+                "creator_name",
+                "attribution",
+                ignoreKeysContaining = listOf("timestamp", "subtitle"),
+            ) ?: clean.firstOrNull { it.startsWith("@") }
+            val title = findByIdContains(viewIds, "story_pin_title", "pin_title", "closeup_title", "title")
                 ?: clean.firstOrNull { it != account && it.length >= 4 }
             val caption = clean.firstOrNull { it != title && it != account && it.length >= 10 }
+            val contentType = when {
+                !search.isNullOrBlank() -> "search"
+                isStory -> "story"
+                else -> "pin"
+            }
             return AdapterExtraction(
                 appLabel = label,
-                contentType = if (!search.isNullOrBlank()) "search" else "pin",
+                contentType = contentType,
                 title = title,
                 caption = caption,
                 folder = null,
                 accountOrChat = account,
-                urlOrDeepLink = null, // Never guess Pinterest links
+                urlOrDeepLink = null, // Never guess Pinterest pin or story links
                 linkOrigin = "not_captured",
                 searchQuery = search,
                 uncertain = title == null && caption == null,

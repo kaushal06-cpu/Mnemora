@@ -74,6 +74,8 @@ fun FlowGraphScreen(
     var isReplaying by remember { mutableStateOf(false) }
     var newestFirst by remember { mutableStateOf(true) }
     var hideNoise by remember { mutableStateOf(true) }
+    var groupShort by remember { mutableStateOf(true) }
+    var expandedGroupIds by remember(selectedDate) { mutableStateOf(setOf<String>()) }
     var showLimit by remember(selectedDate) { mutableIntStateOf(40) }
     var replayIndex by remember(selectedDate, dayPage.sessions.size) { mutableIntStateOf(-1) }
     val listState = rememberLazyListState()
@@ -91,14 +93,18 @@ fun FlowGraphScreen(
     val orderedSessions = remember(filteredSessions, newestFirst) {
         if (newestFirst) filteredSessions.asReversed() else filteredSessions
     }
-    val displayedSessions = remember(orderedSessions, showLimit) {
-        orderedSessions.take(showLimit)
+    val flowEntries = remember(orderedSessions, groupShort) {
+        if (groupShort) app.mnemora.domain.DayBookBuilder.groupConsecutiveShortSwitches(orderedSessions)
+        else orderedSessions.map { app.mnemora.domain.FlowEntry.Single(it) }
+    }
+    val displayedEntries = remember(flowEntries, showLimit) {
+        flowEntries.take(showLimit)
     }
 
-    LaunchedEffect(isReplaying, displayedSessions.size) {
-        if (!isReplaying || displayedSessions.isEmpty()) return@LaunchedEffect
-        val startIdx = if (replayIndex in displayedSessions.indices) replayIndex else 0
-        for (idx in startIdx until displayedSessions.size) {
+    LaunchedEffect(isReplaying, displayedEntries.size) {
+        if (!isReplaying || displayedEntries.isEmpty()) return@LaunchedEffect
+        val startIdx = if (replayIndex in displayedEntries.indices) replayIndex else 0
+        for (idx in startIdx until displayedEntries.size) {
             replayIndex = idx
             runCatching { listState.animateScrollToItem(idx + 2) }
             delay(1_100L)
@@ -156,9 +162,9 @@ fun FlowGraphScreen(
                                 replayIndex = -1
                                 newestFirst = !newestFirst
                             },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                         ) {
-                            Text(if (newestFirst) "Newest first" else "Oldest first", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            Text(if (newestFirst) "Newest" else "Oldest", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                         }
                         OutlinedButton(
                             onClick = {
@@ -166,10 +172,24 @@ fun FlowGraphScreen(
                                 replayIndex = -1
                                 hideNoise = !hideNoise
                             },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                         ) {
                             Text(
-                                if (hideNoise) "Quick glances hidden" else "Showing all (${dayPage.sessions.size})",
+                                if (hideNoise) "No <2s" else "All (${dayPage.sessions.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                isReplaying = false
+                                replayIndex = -1
+                                groupShort = !groupShort
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                if (groupShort) "Grouped <10s" else "Ungrouped",
                                 style = MaterialTheme.typography.labelSmall,
                                 maxLines = 1,
                             )
@@ -185,18 +205,22 @@ fun FlowGraphScreen(
                                 if (isReplaying) {
                                     isReplaying = false
                                 } else {
-                                    if (replayIndex >= displayedSessions.lastIndex) replayIndex = -1
+                                    if (replayIndex >= displayedEntries.lastIndex) replayIndex = -1
                                     isReplaying = true
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isReplaying) Madder else Verdigris,
+                                containerColor = if (isReplaying) MaterialTheme.colorScheme.primary else Verdigris,
                             ),
                         ) {
                             Text(if (isReplaying) "Stop replay" else "Play day")
                         }
                         Text(
-                            text = "${orderedSessions.size} step(s)",
+                            text = if (groupShort && flowEntries.size != orderedSessions.size) {
+                                "${flowEntries.size} row(s) · ${orderedSessions.size} step(s)"
+                            } else {
+                                "${orderedSessions.size} step(s)"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.72f),
                         )
@@ -213,7 +237,7 @@ fun FlowGraphScreen(
                     }
                 }
 
-                if (mode == FlowMode.TIMELINE && orderedSessions.size >= 2) {
+                if (mode == FlowMode.TIMELINE && flowEntries.size >= 2) {
                     val zoneId = ZoneId.systemDefault()
                     val dayStartMs = selectedDate.atStartOfDay(zoneId).toInstant().toEpochMilli()
                     Row(
@@ -230,8 +254,8 @@ fun FlowGraphScreen(
                             OutlinedButton(
                                 onClick = {
                                     isReplaying = false
-                                    val idx = orderedSessions.indexOfFirst {
-                                        if (newestFirst) it.startTimeMs <= targetMs else it.startTimeMs >= targetMs
+                                    val idx = flowEntries.indexOfFirst {
+                                        if (newestFirst) it.anchorStartMs <= targetMs else it.anchorStartMs >= targetMs
                                     }.let { if (it < 0) 0 else it }
                                     if (idx >= showLimit) showLimit = idx + 30
                                     scrollScope.launch { listState.animateScrollToItem((idx + 2).coerceAtLeast(0)) }
@@ -244,8 +268,8 @@ fun FlowGraphScreen(
                         OutlinedButton(
                             onClick = {
                                 isReplaying = false
-                                val target = if (newestFirst) 0 else orderedSessions.lastIndex
-                                if (target >= showLimit) showLimit = orderedSessions.size
+                                val target = if (newestFirst) 0 else flowEntries.lastIndex
+                                if (target >= showLimit) showLimit = flowEntries.size
                                 scrollScope.launch { listState.animateScrollToItem((target + 2).coerceAtLeast(0)) }
                             },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
@@ -284,28 +308,53 @@ fun FlowGraphScreen(
             }
         } else if (mode == FlowMode.TIMELINE) {
             itemsIndexed(
-                items = displayedSessions,
-                key = { _, rec -> "flow-${rec.id}-${rec.stepNumber}" },
-            ) { index, session ->
+                items = displayedEntries,
+                key = { _, entry -> entry.key },
+            ) { index, entry ->
                 val active = replayIndex == index
                 val visited = replayIndex > index
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    FlowStepNode(
-                        session = session,
-                        isActive = active,
-                        isVisited = visited,
-                        onClick = { onOpenSession(session) },
-                    )
-                    if (index < displayedSessions.lastIndex) {
-                        val arrow = if (!newestFirst && !hideNoise) dayPage.arrows.getOrNull(index) else null
+                    when (entry) {
+                        is app.mnemora.domain.FlowEntry.Single -> {
+                            FlowStepNode(
+                                session = entry.session,
+                                isActive = active,
+                                isVisited = visited,
+                                onClick = { onOpenSession(entry.session) },
+                            )
+                        }
+                        is app.mnemora.domain.FlowEntry.ShortGroup -> {
+                            val expanded = entry.id in expandedGroupIds
+                            FlowShortGroupNode(
+                                group = entry,
+                                expanded = expanded,
+                                isActive = active,
+                                isVisited = visited,
+                                onToggle = {
+                                    expandedGroupIds = if (expanded) {
+                                        expandedGroupIds - entry.id
+                                    } else {
+                                        expandedGroupIds + entry.id
+                                    }
+                                },
+                                onOpenSession = onOpenSession,
+                            )
+                        }
+                    }
+                    if (index < displayedEntries.lastIndex) {
+                        val arrow = if (!newestFirst && !hideNoise && !groupShort) dayPage.arrows.getOrNull(index) else null
                         if (arrow != null) {
                             FlowArrowConnector(arrow = arrow)
                         } else {
-                            val neighbor = displayedSessions[index + 1]
+                            val nextEntry = displayedEntries[index + 1]
+                            val nextLabel = when (nextEntry) {
+                                is app.mnemora.domain.FlowEntry.Single -> nextEntry.session.appLabel
+                                is app.mnemora.domain.FlowEntry.ShortGroup -> "${nextEntry.sessions.size} quick switches"
+                            }
                             val label = if (newestFirst) {
-                                "↑ came from ${neighbor.appLabel} (${AppSwitchFormatter.formatClockTime(session.startTimeMs, session.timezoneId)})"
+                                "↑ came from $nextLabel (${AppSwitchFormatter.formatClockTime(entry.anchorStartMs)})"
                             } else {
-                                "↓ switched to ${neighbor.appLabel} (${AppSwitchFormatter.formatClockTime(neighbor.startTimeMs, neighbor.timezoneId)})"
+                                "↓ switched to $nextLabel (${AppSwitchFormatter.formatClockTime(nextEntry.anchorStartMs)})"
                             }
                             Text(
                                 text = label,
@@ -319,7 +368,7 @@ fun FlowGraphScreen(
                     }
                 }
             }
-            if (orderedSessions.size > displayedSessions.size) {
+            if (flowEntries.size > displayedEntries.size) {
                 item {
                     Row(
                         modifier = Modifier
@@ -334,10 +383,10 @@ fun FlowGraphScreen(
                             Text("Show 40 more")
                         }
                         OutlinedButton(
-                            onClick = { showLimit = orderedSessions.size },
+                            onClick = { showLimit = flowEntries.size },
                             modifier = Modifier.weight(1f),
                         ) {
-                            Text("Show all (${orderedSessions.size})")
+                            Text("Show all (${flowEntries.size})")
                         }
                     }
                 }
@@ -384,6 +433,80 @@ private fun ModeButton(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
+private fun FlowShortGroupNode(
+    group: app.mnemora.domain.FlowEntry.ShortGroup,
+    expanded: Boolean,
+    isActive: Boolean,
+    isVisited: Boolean,
+    onToggle: () -> Unit,
+    onOpenSession: (AppSwitchRecord) -> Unit,
+) {
+    val borderColor = when {
+        isActive -> MaterialTheme.colorScheme.primary
+        isVisited -> Verdigris
+        else -> Woad.copy(alpha = 0.45f)
+    }
+    val appSummary = remember(group.sessions) {
+        val unique = group.sessions.map { it.appLabel }.distinct()
+        if (unique.size <= 3) unique.joinToString(", ")
+        else "${unique.take(3).joinToString(", ")} +${unique.size - 3}"
+    }
+    val firstTs = group.sessions.minOf { it.startTimeMs }
+    val lastTs = group.sessions.maxOf { it.startTimeMs }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+            .border(if (isActive) 2.dp else 1.dp, borderColor, RoundedCornerShape(8.dp))
+            .clickable { onToggle() }
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    text = "${group.sessions.size} quick switches · $appSummary",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${AppSwitchFormatter.formatClockTime(firstTs)}–${AppSwitchFormatter.formatClockTime(lastTs)} · tap to ${if (expanded) "collapse" else "expand"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                text = AppSwitchFormatter.formatDuration(group.totalDurationMs),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = Woad,
+            )
+        }
+        if (expanded) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                group.sessions.forEach { rec ->
+                    FlowStepNode(
+                        session = rec,
+                        isActive = false,
+                        isVisited = false,
+                        onClick = { onOpenSession(rec) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun FlowStepNode(
     session: AppSwitchRecord,
     isActive: Boolean,
@@ -391,7 +514,7 @@ private fun FlowStepNode(
     onClick: () -> Unit,
 ) {
     val borderColor = when {
-        isActive -> Madder
+        isActive -> MaterialTheme.colorScheme.primary
         isVisited -> Verdigris
         else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.24f)
     }
@@ -399,11 +522,11 @@ private fun FlowStepNode(
     val dur = session.durationMs()
 
     val badgeBg = when {
-        isActive -> Madder
+        isActive -> MaterialTheme.colorScheme.primary
         isVisited -> Verdigris
         else -> MaterialTheme.colorScheme.onSurface
     }
-    val badgeFg = if (isActive || isVisited) SilkText else MaterialTheme.colorScheme.surface
+    val badgeFg = if (isActive || isVisited) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.surface
 
     // Condensed: was 12dp padding + a 30dp badge + a "Tap details" hint repeated on every one of
     // what can be hundreds of steps in a day - each saved dp here multiplies across the whole
@@ -437,7 +560,7 @@ private fun FlowStepNode(
                 text = session.appLabel,
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.SemiBold,
-                color = if (isActive) Madder else MaterialTheme.colorScheme.onSurface,
+                color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -461,7 +584,7 @@ private fun FlowArrowConnector(arrow: FlowArrow) {
     val gap = arrow.gapBefore
     val lineColor: Color = when {
         gap != null -> Weld
-        arrow.openedViaLink -> Madder
+        arrow.openedViaLink -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onBackground.copy(alpha = 0.9f)
     }
 

@@ -162,7 +162,17 @@ class MnemoraAccessibilityService : AccessibilityService() {
         }
         lastContentInspectMs = nowMs
 
-        val root = rootInActiveWindow ?: return
+        val root = rootInActiveWindow
+        if (root == null) {
+            if (ev.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                store.recordCaptureMiss(
+                    packageName = eventPkg,
+                    className = ev.className?.toString().orEmpty().ifBlank { "null_root" },
+                    nowMs = nowMs,
+                )
+            }
+            return
+        }
         val passStartNs = System.nanoTime()
         var inspectedCount = 0
         try {
@@ -198,6 +208,18 @@ class MnemoraAccessibilityService : AccessibilityService() {
                     closeActiveItem(nowMs)
                 }
                 return
+            }
+
+            // Log every non-excluded pass that returns zero usable nodes so missed screens can be measured.
+            if (inspectedCount == 0 || (texts.isEmpty() && viewIds.isEmpty())) {
+                val missClass = ev.className?.toString()?.takeIf { it.isNotBlank() }
+                    ?: root.className?.toString()?.takeIf { it.isNotBlank() }
+                    ?: "unknown"
+                store.recordCaptureMiss(
+                    packageName = windowPkg,
+                    className = missClass,
+                    nowMs = nowMs,
+                )
             }
 
             val adapter = AppAdapterRegistry.forPackage(windowPkg)

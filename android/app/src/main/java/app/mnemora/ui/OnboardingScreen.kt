@@ -100,7 +100,7 @@ fun OnboardingScreen(onDone: () -> Unit) {
                 )
                 page.bullets.forEach { bullet ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("•", style = MaterialTheme.typography.bodyMedium, color = Madder)
+                        Text("•", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
                         Text(
                             text = bullet,
                             style = MaterialTheme.typography.bodyMedium,
@@ -123,7 +123,7 @@ fun OnboardingScreen(onDone: () -> Unit) {
                                 .height(8.dp)
                                 .width(if (active) 20.dp else 8.dp)
                                 .clip(CircleShape)
-                                .background(if (active) Madder else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.25f)),
+                                .background(if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.25f)),
                         )
                     }
                 }

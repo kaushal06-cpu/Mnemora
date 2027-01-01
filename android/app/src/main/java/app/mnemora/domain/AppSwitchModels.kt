@@ -51,6 +51,24 @@ data class CaptureHealthState(
     val lastError: String? = null,
 )
 
+data class CaptureMissRecord(
+    val timestampMs: Long,
+    val packageName: String,
+    val className: String,
+)
+
+object CaptureMissRules {
+    fun countForDate(
+        misses: List<CaptureMissRecord>,
+        date: java.time.LocalDate,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): Int {
+        val startMs = date.atStartOfDay(zoneId).toInstant().toEpochMilli()
+        val endMs = date.plusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
+        return misses.count { it.timestampMs in startMs until endMs }
+    }
+}
+
 /**
  * Pure JVM formatters matching Mnemora's exact timestamp spec:
  * "Thursday, 31 December 2026, 3:59:12 pm"

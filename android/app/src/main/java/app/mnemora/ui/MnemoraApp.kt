@@ -1277,7 +1277,6 @@ private fun Phase1SettingsScreen(
                     }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
-                val faceEnabled = remember { mutableStateOf(store.isFaceGroupingEnabled()) }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1285,24 +1284,21 @@ private fun Phase1SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Face grouping (opt-in, off by default)",
+                            text = "Face grouping (not yet available)",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "Safety rule prevents merging two different people. Neural face embedding model is not bundled yet.",
+                            text = "Disabled because no on-device face-embedding model is bundled in this APK yet. Toggling this previously had no effect, so it is locked off until the model ships.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
                         )
                     }
                     OutlinedButton(
-                        onClick = {
-                            val next = !faceEnabled.value
-                            faceEnabled.value = next
-                            store.setFaceGroupingEnabled(next)
-                        }
+                        enabled = false,
+                        onClick = {},
                     ) {
-                        Text(if (faceEnabled.value) "On" else "Off")
+                        Text("Off")
                     }
                 }
             }
@@ -1312,6 +1308,9 @@ private fun Phase1SettingsScreen(
         }
         item {
             CaptureCheckCard(store = store)
+        }
+        item {
+            CaptureMissesCard(store = store)
         }
         item {
             EveningSummaryAndBackupCard(context = context, store = store)
@@ -1341,10 +1340,12 @@ private fun Phase5PrivacyControlsCard(
     onChanged: () -> Unit,
 ) {
     var statusNote by remember { mutableStateOf<String?>(null) }
+    var exclusionsNote by remember { mutableStateOf<String?>(null) }
+    var exclusionsError by remember { mutableStateOf(false) }
     var excludedDraft by remember { mutableStateOf(store.getUserExcludedPackages().sorted().joinToString(", ")) }
     var storageLimitDraft by remember { mutableStateOf(store.getStorageLimitMb().toString()) }
     var autoDeleteDraft by remember { mutableStateOf(store.getAutoDeleteDays().toString()) }
-    var biometricEnabled by remember { mutableStateOf(store.isBiometricLockEnabled()) }
+    val biometricEnabled by store.biometricLockEnabledState.collectAsState()
     var usedMb by remember { mutableStateOf(store.estimateSnapshotStorageMb()) }
 
     Column(
@@ -1375,10 +1376,15 @@ private fun Phase5PrivacyControlsCard(
             }
             OutlinedButton(
                 onClick = {
-                    store.forgetLastHour()
-                    usedMb = store.estimateSnapshotStorageMb()
-                    statusNote = "Deleted last hour of events & snapshots (gap logged)."
-                    onChanged()
+                    statusNote = "Deleting last hour…"
+                    store.forgetLastHour {
+                        val updatedUsed = store.estimateSnapshotStorageMb()
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            usedMb = updatedUsed
+                            statusNote = "Deleted last hour of events & snapshots (gap logged)."
+                            onChanged()
+                        }
+                    }
                 },
                 modifier = Modifier.weight(1f),
             ) {
@@ -1387,10 +1393,15 @@ private fun Phase5PrivacyControlsCard(
         }
         OutlinedButton(
             onClick = {
-                store.forgetLastDay()
-                usedMb = store.estimateSnapshotStorageMb()
-                statusNote = "Deleted last 24 hours of events & snapshots (gap logged)."
-                onChanged()
+                statusNote = "Deleting last 24 hours…"
+                store.forgetLastDay {
+                    val updatedUsed = store.estimateSnapshotStorageMb()
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        usedMb = updatedUsed
+                        statusNote = "Deleted last 24 hours of events & snapshots (gap logged)."
+                        onChanged()
+                    }
+                }
             },
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -1415,9 +1426,12 @@ private fun Phase5PrivacyControlsCard(
             OutlinedButton(
                 onClick = {
                     val next = !biometricEnabled
-                    biometricEnabled = next
                     store.setBiometricLockEnabled(next)
-                    statusNote = if (next) "App lock enabled." else "App lock disabled."
+                    statusNote = if (next) {
+                        "App lock enabled. Mnemora will lock next time you leave and return, or reopen the app."
+                    } else {
+                        "App lock disabled."
+                    }
                 }
             ) {
                 Text(if (biometricEnabled) "On" else "Off")
@@ -1434,19 +1448,39 @@ private fun Phase5PrivacyControlsCard(
         )
         androidx.compose.material3.OutlinedTextField(
             value = excludedDraft,
-            onValueChange = { excludedDraft = it },
+            onValueChange = {
+                excludedDraft = it
+                exclusionsNote = null
+            },
             modifier = Modifier.fillMaxWidth(),
             label = { Text("Extra excluded packages") },
             singleLine = true,
         )
         OutlinedButton(
             onClick = {
-                val parsed = excludedDraft.split(',').map { it.trim() }.filter { it.isNotBlank() }.toSet()
-                store.setUserExcludedPackages(parsed)
-                statusNote = "Saved ${parsed.size} excluded app(s)."
+                val rawTokens = excludedDraft.split(',').map { it.trim().lowercase() }.filter { it.isNotBlank() }
+                val valid = rawTokens.filter { app.mnemora.capture.AppAdapterRegistry.isValidAndroidPackageName(it) }.toSet()
+                val invalid = rawTokens.filterNot { app.mnemora.capture.AppAdapterRegistry.isValidAndroidPackageName(it) }
+                store.setUserExcludedPackages(valid)
+                excludedDraft = valid.sorted().joinToString(", ")
+                exclusionsError = invalid.isNotEmpty()
+                exclusionsNote = buildString {
+                    append("Saved ${valid.size} excluded app(s).")
+                    if (invalid.isNotEmpty()) {
+                        append(" Skipped invalid: ${invalid.joinToString(", ")}")
+                    }
+                }
             }
         ) {
             Text("Save exclusions")
+        }
+        exclusionsNote?.let { note ->
+            Text(
+                text = note,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (exclusionsError) Weld else Verdigris,
+                fontWeight = FontWeight.Medium,
+            )
         }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
@@ -1478,13 +1512,15 @@ private fun Phase5PrivacyControlsCard(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = {
-                    val limit = storageLimitDraft.toIntOrNull() ?: store.getStorageLimitMb()
-                    val days = autoDeleteDraft.toIntOrNull() ?: store.getAutoDeleteDays()
-                    store.setStorageLimitMb(limit)
-                    store.setAutoDeleteDays(days)
-                    storageLimitDraft = store.getStorageLimitMb().toString()
-                    autoDeleteDraft = store.getAutoDeleteDays().toString()
-                    statusNote = "Retention saved ($limit MB max, $days days)."
+                    val requestedLimit = storageLimitDraft.toIntOrNull() ?: store.getStorageLimitMb()
+                    val requestedDays = autoDeleteDraft.toIntOrNull() ?: store.getAutoDeleteDays()
+                    store.setStorageLimitMb(requestedLimit)
+                    store.setAutoDeleteDays(requestedDays)
+                    val savedLimit = store.getStorageLimitMb()
+                    val savedDays = store.getAutoDeleteDays()
+                    storageLimitDraft = savedLimit.toString()
+                    autoDeleteDraft = savedDays.toString()
+                    statusNote = "Retention saved ($savedLimit MB max, $savedDays days)."
                 }
             ) {
                 Text("Save retention")
@@ -1571,6 +1607,95 @@ private fun CaptureCheckCard(store: AppSwitchStore) {
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
             )
+        }
+    }
+}
+
+@Composable
+private fun CaptureMissesCard(store: AppSwitchStore) {
+    val misses by store.captureMisses.collectAsState()
+    val todayCount = remember(misses) {
+        app.mnemora.domain.CaptureMissRules.countForDate(misses, LocalDate.now())
+    }
+    val grouped = remember(misses) {
+        misses
+            .groupingBy { "${it.packageName} · ${it.className}" }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .take(6)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+            .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Missed screens (zero usable nodes)",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "Today: $todayCount",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = if (todayCount > 0) Weld else Verdigris,
+            )
+        }
+        Text(
+            text = "Counts every non-excluded accessibility pass that returned zero readable nodes, logging the window package and class name so gaps can be measured accurately.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.76f),
+        )
+        if (misses.isEmpty()) {
+            Text(
+                text = "No zero-node misses recorded yet (${misses.size} total).",
+                style = MaterialTheme.typography.labelSmall,
+                color = Verdigris,
+            )
+        } else {
+            Text(
+                text = "Top missed windows (${misses.size} total logged):",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            grouped.forEach { (key, count) ->
+                Text(
+                    text = "• $count×  $key",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+            Text(
+                text = "Most recent:",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+            )
+            misses.take(4).forEach { m ->
+                Text(
+                    text = "${AppSwitchFormatter.formatClockTime(m.timestampMs)} · ${m.packageName} (${m.className})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            OutlinedButton(onClick = { store.clearCaptureMisses() }) {
+                Text("Clear miss log")
+            }
         }
     }
 }

@@ -518,5 +518,68 @@ class MnemoraDomainTest {
         assertEquals("https://www.instagram.com/stories/alice_creates/", storyWithHandle.urlOrDeepLink)
         assertEquals("profile_handle", storyWithHandle.linkOrigin)
     }
+
+    @Test
+    fun v6MissCountingStoryDetectionHandleStrictnessAndFlowGroupingWork() {
+        val utc = ZoneId.of("UTC")
+        val day = LocalDate.of(2026, 12, 31)
+        val t0 = ZonedDateTime.of(2026, 12, 31, 10, 0, 0, 0, utc).toInstant().toEpochMilli()
+        val prevDay = ZonedDateTime.of(2026, 12, 30, 23, 55, 0, 0, utc).toInstant().toEpochMilli()
+
+        // Zero-node miss daily counter
+        val misses = listOf(
+            app.mnemora.domain.CaptureMissRecord(prevDay, "com.example.game", "GameActivity"),
+            app.mnemora.domain.CaptureMissRecord(t0, "com.example.app", "WebActivity"),
+            app.mnemora.domain.CaptureMissRecord(t0 + 5_000L, "com.example.app", "WebActivity"),
+        )
+        assertEquals(2, app.mnemora.domain.CaptureMissRules.countForDate(misses, day, utc))
+
+        // Package name validator
+        assertTrue(AppAdapterRegistry.isValidAndroidPackageName("com.whatsapp"))
+        assertTrue(AppAdapterRegistry.isValidAndroidPackageName("org.telegram.messenger"))
+        assertFalse(AppAdapterRegistry.isValidAndroidPackageName("bad package name"))
+        assertFalse(AppAdapterRegistry.isValidAndroidPackageName("singleword"))
+
+        // Strict handle-only URL builder rejects display names & unknown chars across ALL apps
+        assertEquals(null, BrowserAndLinkRules.buildOpenAccountUrl("Instagram", "POLO FOREST"))
+        assertEquals(null, BrowserAndLinkRules.buildOpenAccountUrl("Pinterest", "Design Studio"))
+        assertEquals(null, BrowserAndLinkRules.buildOpenAccountUrl("YouTube", "My Channel!"))
+        assertEquals(null, BrowserAndLinkRules.buildOpenAccountUrl("X", "hello world"))
+        assertEquals("https://www.pinterest.com/craft_lab/", BrowserAndLinkRules.buildOpenAccountUrl("Pinterest", "@craft_lab"))
+
+        // Instagram Story via reply_composer / "Reply to "
+        val ig = AppAdapterRegistry.forPackage("com.instagram.android")
+        val igStory = ig.extract(
+            visibleTexts = listOf("Reply to bob.studio", "Your story"),
+            viewIds = mapOf("com.instagram.android:id/reply_composer" to "Reply to bob.studio"),
+        )
+        assertEquals("story", igStory.contentType)
+
+        // Pinterest Story / Idea Pin detection (never guesses a URL)
+        val pin = AppAdapterRegistry.forPackage("com.pinterest")
+        val pinStory = pin.extract(
+            visibleTexts = listOf("Idea Pin", "Cozy pottery studio", "@clay_notes"),
+            viewIds = mapOf("com.pinterest:id/story_pin_title" to "Cozy pottery studio"),
+        )
+        assertEquals("story", pinStory.contentType)
+        assertEquals(null, pinStory.urlOrDeepLink)
+        assertEquals("not_captured", pinStory.linkOrigin)
+
+        // Flow consecutive short-switch grouping (< 10s runs collapse into one group)
+        val switches = listOf(
+            AppSwitchRecord("a", 1, "com.android.chrome", "Chrome", t0, t0 + 60_000L, "UTC", "accessibility"),
+            AppSwitchRecord("b", 2, "com.whatsapp", "WhatsApp", t0 + 60_000L, t0 + 64_000L, "UTC", "accessibility"),
+            AppSwitchRecord("c", 3, "com.instagram.android", "Instagram", t0 + 64_000L, t0 + 69_000L, "UTC", "accessibility"),
+            AppSwitchRecord("d", 4, "com.google.android.youtube", "YouTube", t0 + 69_000L, t0 + 189_000L, "UTC", "accessibility"),
+        )
+        val grouped = DayBookBuilder.groupConsecutiveShortSwitches(switches, shortThresholdMs = 10_000L)
+        assertEquals(3, grouped.size)
+        assertTrue(grouped[0] is app.mnemora.domain.FlowEntry.Single)
+        assertTrue(grouped[1] is app.mnemora.domain.FlowEntry.ShortGroup)
+        val g = grouped[1] as app.mnemora.domain.FlowEntry.ShortGroup
+        assertEquals(2, g.sessions.size)
+        assertEquals(9_000L, g.totalDurationMs)
+        assertTrue(grouped[2] is app.mnemora.domain.FlowEntry.Single)
+    }
 }
 

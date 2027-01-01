@@ -215,4 +215,68 @@ object DayBookBuilder {
             relatedLinks = related,
         )
     }
+
+    /**
+     * Groups 2+ consecutive short app switches (duration strictly under [shortThresholdMs])
+     * into a compact expandable group so busy days scroll much faster without dropping data.
+     */
+    fun groupConsecutiveShortSwitches(
+        sessions: List<AppSwitchRecord>,
+        shortThresholdMs: Long = 10_000L,
+    ): List<FlowEntry> {
+        if (sessions.isEmpty()) return emptyList()
+        val result = mutableListOf<FlowEntry>()
+        val buffer = mutableListOf<AppSwitchRecord>()
+
+        fun flushBuffer() {
+            if (buffer.isEmpty()) return
+            if (buffer.size == 1) {
+                result.add(FlowEntry.Single(buffer.first()))
+            } else {
+                val items = buffer.toList()
+                val totalDur = items.sumOf { it.durationMs() ?: 0L }
+                result.add(
+                    FlowEntry.ShortGroup(
+                        id = "grp-${items.first().id}-${items.last().stepNumber}",
+                        sessions = items,
+                        totalDurationMs = totalDur,
+                        anchorStartMs = items.first().startTimeMs,
+                    )
+                )
+            }
+            buffer.clear()
+        }
+
+        for (session in sessions) {
+            val dur = session.durationMs()
+            val isShort = dur != null && dur < shortThresholdMs
+            if (isShort) {
+                buffer.add(session)
+            } else {
+                flushBuffer()
+                result.add(FlowEntry.Single(session))
+            }
+        }
+        flushBuffer()
+        return result
+    }
+}
+
+sealed class FlowEntry {
+    abstract val anchorStartMs: Long
+    abstract val key: String
+
+    data class Single(val session: AppSwitchRecord) : FlowEntry() {
+        override val anchorStartMs: Long get() = session.startTimeMs
+        override val key: String get() = "flow-${session.id}-${session.stepNumber}"
+    }
+
+    data class ShortGroup(
+        val id: String,
+        val sessions: List<AppSwitchRecord>,
+        val totalDurationMs: Long,
+        override val anchorStartMs: Long,
+    ) : FlowEntry() {
+        override val key: String get() = id
+    }
 }

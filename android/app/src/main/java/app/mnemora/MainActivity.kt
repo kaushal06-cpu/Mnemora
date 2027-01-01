@@ -32,13 +32,14 @@ import app.mnemora.ui.MnemoraApp
 import app.mnemora.widget.MnemoraWidgetProvider
 
 class MainActivity : FragmentActivity() {
-    private var unlocked by mutableStateOf(true)
+    private var unlocked by mutableStateOf(false)
     private var lockStatus by mutableStateOf<String?>(null)
+    private var initialLockResolved by mutableStateOf(false)
+    private var promptActive: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val store = AppSwitchStore.get(this)
-        unlocked = !store.isBiometricLockEnabled()
 
         UsageAndMediaImporter(this).syncRecentUsageSwitches(store, hoursBack = 24)
         RecognitionWorker.scheduleWhileCharging(this)
@@ -51,12 +52,27 @@ class MainActivity : FragmentActivity() {
 
         setContent {
             val themeMode by store.themeMode.collectAsState()
+            val vaultReady by store.vaultReady.collectAsState()
+            val biometricEnabled by store.biometricLockEnabledState.collectAsState()
             val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
             val resolvedDark = when (themeMode) {
                 "light" -> false
                 "dark" -> true
                 else -> systemDark
             }
+
+            androidx.compose.runtime.LaunchedEffect(vaultReady, biometricEnabled) {
+                if (vaultReady && !initialLockResolved) {
+                    initialLockResolved = true
+                    if (biometricEnabled) {
+                        unlocked = false
+                        promptBiometricUnlock()
+                    } else {
+                        unlocked = true
+                    }
+                }
+            }
+
             androidx.compose.runtime.SideEffect {
                 val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
                 controller.isAppearanceLightStatusBars = !resolvedDark
@@ -67,67 +83,96 @@ class MainActivity : FragmentActivity() {
                 window.navigationBarColor = if (resolvedDark) 0xFF172040.toInt() else 0xFFFFFFFF.toInt()
             }
             LoomTheme(mode = themeMode) {
-                if (unlocked) {
-                    MnemoraApp()
-                } else {
-                    Surface(
-                        modifier = Modifier.fillMaxSize(),
-                        color = MaterialTheme.colorScheme.background,
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(32.dp),
-                            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
-                            horizontalAlignment = Alignment.CenterHorizontally,
+                when {
+                    !vaultReady -> {
+                        Surface(
+                            modifier = Modifier.fillMaxSize(),
+                            color = MaterialTheme.colorScheme.background,
                         ) {
-                            FingerKnotLogo(size = 56.dp)
-                            Text(
-                                text = "Mnemora is locked",
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = MaterialTheme.colorScheme.onBackground,
-                            )
-                            Text(
-                                text = lockStatus ?: "Unlock with your fingerprint, face, or device PIN to open your Day Book.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
-                            )
-                            Button(onClick = { promptBiometricUnlock() }) {
-                                Text("Unlock")
+                            Column(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.Center,
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                FingerKnotLogo(size = 52.dp)
+                            }
+                        }
+                    }
+                    unlocked || !biometricEnabled -> {
+                        MnemoraApp()
+                    }
+                    else -> {
+                        Surface(
+                            modifier = Modifier.fillMaxSize(),
+                            color = MaterialTheme.colorScheme.background,
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(32.dp),
+                                verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                FingerKnotLogo(size = 56.dp)
+                                Text(
+                                    text = "Mnemora is locked",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                )
+                                Text(
+                                    text = lockStatus ?: "Unlock with your fingerprint, face, or device PIN to open your Day Book.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
+                                )
+                                Button(onClick = { promptBiometricUnlock() }) {
+                                    Text("Unlock")
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
 
-        if (!unlocked) {
-            promptBiometricUnlock()
+    override fun onStop() {
+        super.onStop()
+        val store = AppSwitchStore.get(this)
+        if (!isChangingConfigurations && !promptActive && store.isBiometricLockEnabled()) {
+            unlocked = false
         }
     }
 
     override fun onResume() {
         super.onResume()
         MnemoraWidgetProvider.requestUpdate(this)
+        val store = AppSwitchStore.get(this)
+        if (initialLockResolved && !unlocked && !promptActive && store.isBiometricLockEnabled()) {
+            promptBiometricUnlock()
+        }
     }
 
     private fun promptBiometricUnlock() {
+        if (promptActive) return
         val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
             BiometricManager.Authenticators.DEVICE_CREDENTIAL
         val manager = BiometricManager.from(this)
         when (manager.canAuthenticate(authenticators)) {
             BiometricManager.BIOMETRIC_SUCCESS -> {
+                promptActive = true
                 val executor = ContextCompat.getMainExecutor(this)
                 val prompt = BiometricPrompt(
                     this,
                     executor,
                     object : BiometricPrompt.AuthenticationCallback() {
                         override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                            promptActive = false
                             unlocked = true
                             lockStatus = null
                         }
 
                         override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                            promptActive = false
                             lockStatus = errString.toString()
                         }
 

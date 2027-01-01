@@ -151,14 +151,14 @@ fun AppTotalsCard(
                         Text(
                             text = "Day",
                             fontWeight = if (!showWeek) FontWeight.Bold else FontWeight.Normal,
-                            color = if (!showWeek) Madder else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                            color = if (!showWeek) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
                         )
                     }
                     TextButton(onClick = { showWeek = true }) {
                         Text(
                             text = "Week",
                             fontWeight = if (showWeek) FontWeight.Bold else FontWeight.Normal,
-                            color = if (showWeek) Madder else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                            color = if (showWeek) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
                         )
                     }
                 }
@@ -327,7 +327,7 @@ fun RewindSliderCard(
     if (entries.size < 2) return
 
     var position by remember(entries.size) { mutableStateOf((entries.size - 1).toFloat()) }
-    val index = position.toInt().coerceIn(0, entries.lastIndex)
+    val index = kotlin.math.round(position).toInt().coerceIn(0, entries.lastIndex)
     val active = entries[index]
 
     Column(
@@ -388,7 +388,7 @@ fun RewindSliderCard(
             value = position,
             onValueChange = { position = it },
             valueRange = 0f..entries.lastIndex.toFloat(),
-            steps = (entries.size - 2).coerceAtLeast(0),
+            steps = 0,
         )
     }
 }

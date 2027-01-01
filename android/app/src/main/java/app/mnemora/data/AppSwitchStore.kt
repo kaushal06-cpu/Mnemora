@@ -70,6 +70,12 @@ class AppSwitchStore private constructor(private val appContext: Context) {
     private val _captureCheckArmed = MutableStateFlow(false)
     val captureCheckArmed: StateFlow<Boolean> = _captureCheckArmed.asStateFlow()
 
+    private val _biometricLockEnabled = MutableStateFlow(false)
+    val biometricLockEnabledState: StateFlow<Boolean> = _biometricLockEnabled.asStateFlow()
+
+    private val _captureMisses = MutableStateFlow<List<app.mnemora.domain.CaptureMissRecord>>(emptyList())
+    val captureMisses: StateFlow<List<app.mnemora.domain.CaptureMissRecord>> = _captureMisses.asStateFlow()
+
     private val _health = MutableStateFlow(CaptureHealthState())
     val health: StateFlow<CaptureHealthState> = _health.asStateFlow()
 
@@ -136,6 +142,8 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                     val gapStart = pausedAtMs
                     paused = false
                     pausedAtMs = null
+                    pauseUntilMs = null
+                    runCatching { dao?.setMeta(CaptureMetaEntity(META_PAUSE_UNTIL_MS, "")) }
                     if (gapStart != null && nowMs > gapStart + 1_000L) {
                         appendGapLocked(
                             CaptureGapRecord(
@@ -222,6 +230,44 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         dbExecutor.execute {
             synchronized(lock) {
                 runCatching { dao?.setMeta(CaptureMetaEntity(META_CAPTURE_CHECK, "")) }
+            }
+        }
+    }
+
+    fun recordCaptureMiss(
+        packageName: String,
+        className: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        val safePkg = packageName.trim().ifBlank { "unknown" }
+        val safeClass = className.trim().ifBlank { "unknown" }
+        val entry = app.mnemora.domain.CaptureMissRecord(nowMs, safePkg, safeClass)
+        val updated = (listOf(entry) + _captureMisses.value).take(MAX_CAPTURE_MISSES)
+        _captureMisses.value = updated
+        dbExecutor.execute {
+            synchronized(lock) {
+                runCatching {
+                    val arr = JSONArray()
+                    updated.forEach { m ->
+                        arr.put(
+                            JSONObject().apply {
+                                put("t", m.timestampMs)
+                                put("p", m.packageName)
+                                put("c", m.className)
+                            }
+                        )
+                    }
+                    dao?.setMeta(CaptureMetaEntity(META_CAPTURE_MISSES, arr.toString()))
+                }
+            }
+        }
+    }
+
+    fun clearCaptureMisses() {
+        _captureMisses.value = emptyList()
+        dbExecutor.execute {
+            synchronized(lock) {
+                runCatching { dao?.setMeta(CaptureMetaEntity(META_CAPTURE_MISSES, "")) }
             }
         }
     }
@@ -489,13 +535,16 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         setPaused(true, nowMs)
     }
 
-    fun forgetLast15Minutes(nowMs: Long = System.currentTimeMillis()) = forgetRange(nowMs - 15 * 60_000L, nowMs)
+    fun forgetLast15Minutes(nowMs: Long = System.currentTimeMillis(), onComplete: (() -> Unit)? = null) =
+        forgetRange(nowMs - 15 * 60_000L, nowMs, onComplete)
 
-    fun forgetLastHour(nowMs: Long = System.currentTimeMillis()) = forgetRange(nowMs - 60 * 60_000L, nowMs)
+    fun forgetLastHour(nowMs: Long = System.currentTimeMillis(), onComplete: (() -> Unit)? = null) =
+        forgetRange(nowMs - 60 * 60_000L, nowMs, onComplete)
 
-    fun forgetLastDay(nowMs: Long = System.currentTimeMillis()) = forgetRange(nowMs - 24 * 60 * 60_000L, nowMs)
+    fun forgetLastDay(nowMs: Long = System.currentTimeMillis(), onComplete: (() -> Unit)? = null) =
+        forgetRange(nowMs - 24 * 60 * 60_000L, nowMs, onComplete)
 
-    private fun forgetRange(startMs: Long, endMs: Long) {
+    private fun forgetRange(startMs: Long, endMs: Long, onComplete: (() -> Unit)? = null) {
         dbExecutor.execute {
             synchronized(lock) {
                 val activeDao = dao ?: return@execute
@@ -520,6 +569,7 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                     .getOrDefault(emptyList())
                 emitHealthLocked()
             }
+            onComplete?.invoke()
         }
     }
 
@@ -582,6 +632,7 @@ class AppSwitchStore private constructor(private val appContext: Context) {
 
     fun setBiometricLockEnabled(enabled: Boolean) {
         biometricLockEnabled = enabled
+        _biometricLockEnabled.value = enabled
         dbExecutor.execute {
             synchronized(lock) {
                 runCatching { dao?.setMeta(CaptureMetaEntity(META_BIOMETRIC_LOCK, if (enabled) "1" else "0")) }
@@ -772,11 +823,32 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                 storageLimitMb = activeDao.getMeta(META_STORAGE_LIMIT_MB)?.toIntOrNull()?.coerceIn(50, 10_000) ?: 500
                 autoDeleteDays = activeDao.getMeta(META_AUTO_DELETE_DAYS)?.toIntOrNull()?.coerceIn(7, 3_650) ?: 90
                 biometricLockEnabled = activeDao.getMeta(META_BIOMETRIC_LOCK) == "1"
+                _biometricLockEnabled.value = biometricLockEnabled
                 _themeMode.value = activeDao.getMeta(META_THEME_MODE)?.takeIf { it in setOf("system", "light", "dark") } ?: "system"
                 _onboardingSeen.value = activeDao.getMeta(META_ONBOARDING_SEEN) == "1"
                 firstRunExclusionsCompleted = activeDao.getMeta(META_FIRST_RUN_DONE) == "1"
                 _firstRunExclusionsDone.value = firstRunExclusionsCompleted
                 _captureCheckReport.value = activeDao.getMeta(META_CAPTURE_CHECK)?.takeIf { it.isNotBlank() }
+                val rawMisses = activeDao.getMeta(META_CAPTURE_MISSES)?.takeIf { it.isNotBlank() }
+                _captureMisses.value = if (rawMisses != null) {
+                    runCatching {
+                        val arr = JSONArray(rawMisses)
+                        buildList {
+                            for (i in 0 until arr.length()) {
+                                val o = arr.getJSONObject(i)
+                                add(
+                                    app.mnemora.domain.CaptureMissRecord(
+                                        timestampMs = o.optLong("t", 0L),
+                                        packageName = o.optString("p", "unknown"),
+                                        className = o.optString("c", "unknown"),
+                                    )
+                                )
+                            }
+                        }
+                    }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
 
                 val switchEntities = activeDao.getAllAppSwitches()
                 _switches.value = AppSwitchSequence.normalizeAndNumber(switchEntities.map { it.toSwitchDomain() })
@@ -1113,6 +1185,8 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         private const val META_ONBOARDING_SEEN = "onboarding_seen"
         private const val META_FIRST_RUN_DONE = "first_run_exclusions_done"
         private const val META_CAPTURE_CHECK = "capture_check_last"
+        private const val META_CAPTURE_MISSES = "capture_misses_log"
+        private const val MAX_CAPTURE_MISSES = 200
 
         @Volatile
         private var instance: AppSwitchStore? = null
