@@ -163,10 +163,20 @@ object BrowserAndLinkRules {
         return top.candidate to top.note
     }
 
+    /**
+     * Fix: a captured "account" can be the app's own stylized display name (e.g. Instagram
+     * showing "POLO FOREST" instead of the real @handle), not the literal handle. The old code
+     * silently deleted the space and guessed "POLOFOREST" as a URL - a profile that is very
+     * likely someone else's, or no one's. That breaks "never guess a link" for accounts even
+     * though it was already followed for posts. Now: if the captured text contains anything
+     * outside what a real handle can contain (spaces included), it is not trustworthy enough to
+     * build a link from, so this returns null instead of fabricating one.
+     */
     fun buildOpenAccountUrl(appLabel: String, accountOrChannel: String?): String? {
         val raw = accountOrChannel?.trim()?.removePrefix("@")?.takeIf { it.isNotBlank() } ?: return null
         val safeHandle = raw.replace(Regex("""[^A-Za-z0-9._-]"""), "")
         if (safeHandle.isBlank()) return null
+        if (safeHandle != raw) return null
         return when (appLabel) {
             "Instagram" -> "https://www.instagram.com/$safeHandle/"
             "Pinterest" -> "https://www.pinterest.com/$safeHandle/"
