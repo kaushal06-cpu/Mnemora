@@ -186,15 +186,29 @@ object IntentLaunchers {
         }
 
         if (pkg != null && isInstalled(context, pkg)) {
+            // Copy the exact captured words for apps where pasted search locates the exact post/chat instantly.
             val supportsDirectSearchUrl = appLabel in setOf(
                 "YouTube", "Pinterest", "LinkedIn", "Reddit", "X", "Facebook", "Threads", "TikTok", "Spotify",
             )
             if (supportsDirectSearchUrl && !fallbackUrl.isNullOrBlank()) {
+                if (cleanQuery.isNotBlank()) {
+                    copyToClipboard(context, "Mnemora exact search", cleanQuery, toastMessage = null)
+                }
                 val urlSearch = Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl)).apply {
                     setPackage(pkg)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 if (runCatching { context.startActivity(urlSearch) }.isSuccess) return
+            }
+
+            // Generic native ACTION_SEARCH attempt for any other installed app before opening app home.
+            if (cleanQuery.isNotBlank() && appLabel !in setOf("WhatsApp", "Instagram")) {
+                val genericSearch = Intent(Intent.ACTION_SEARCH).apply {
+                    setPackage(pkg)
+                    putExtra(SearchManager.QUERY, cleanQuery)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (runCatching { context.startActivity(genericSearch) }.isSuccess) return
             }
 
             if (cleanQuery.isNotBlank()) {

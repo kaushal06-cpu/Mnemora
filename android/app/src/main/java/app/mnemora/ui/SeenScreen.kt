@@ -795,12 +795,12 @@ fun ScreenItemDetailDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            SelectionContainer {
+            MnemoraSelectionContainer {
                 Text("${activeItem.appLabel} · ${activeItem.contentType}")
             }
         },
         text = {
-            SelectionContainer {
+            MnemoraSelectionContainer {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -973,19 +973,32 @@ fun ScreenItemDetailDialog(
                                 ) {
                                     Text(findLabel)
                                 }
-                                OutlinedButton(
-                                    onClick = {
-                                        IntentLaunchers.copyToClipboard(
-                                            context = context,
-                                            label = "Mnemora captured text",
-                                            text = exactQueryText,
-                                            toastMessage = "Copied: ${exactQueryText.take(40)}",
-                                        )
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text("Copy exact text")
-                                }
+                                Text(
+                                    text = "Exact match: $exactQueryText",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    val summary = BrowserAndLinkRules.formatCopyableSummary(
+                                        appLabel = activeItem.appLabel,
+                                        accountOrChannel = activeItem.accountOrChannel,
+                                        title = activeItem.title,
+                                        caption = activeItem.caption,
+                                        url = activeItem.urlOrDeepLink,
+                                    )
+                                    IntentLaunchers.copyToClipboard(
+                                        context = context,
+                                        label = "Mnemora exact item",
+                                        text = summary,
+                                        toastMessage = "Copied exact details!",
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Copy exact info")
                             }
 
                             OutlinedButton(

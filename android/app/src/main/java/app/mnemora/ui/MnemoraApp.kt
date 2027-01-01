@@ -74,6 +74,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import app.mnemora.capture.AppUpdateManager
 import app.mnemora.capture.CaptureKeepAliveService
 import app.mnemora.capture.InstallLaunchResult
+import app.mnemora.capture.IntruderCameraCapture
 import app.mnemora.capture.PermissionHelpers
 import app.mnemora.capture.PermissionSnapshot
 import app.mnemora.capture.UpdateStatus
@@ -87,6 +88,8 @@ import app.mnemora.domain.CaptureHealthState
 import app.mnemora.domain.CapturedNotificationRecord
 import app.mnemora.domain.DayBookBuilder
 import app.mnemora.domain.DayBookPage
+import app.mnemora.domain.IntruderAlertRecord
+import app.mnemora.domain.IntruderAlertRules
 import app.mnemora.domain.NotificationCaptureRules
 import app.mnemora.domain.Phase5Insights
 import app.mnemora.domain.ScreenItemRecord
@@ -217,16 +220,24 @@ fun MnemoraApp(vm: MnemoraViewModel = viewModel()) {
         contract = ActivityResultContracts.RequestMultiplePermissions(),
     ) { _ ->
         permissions = PermissionHelpers.checkAll(context)
-        UsageAndMediaImporter(context).syncRecentCreatedMediaFiles(store, lookbackHours = 24)
+        val appCtx = context.applicationContext
+        Thread {
+            runCatching { UsageAndMediaImporter(appCtx).syncRecentCreatedMediaFiles(store, lookbackHours = 24) }
+        }.apply { isDaemon = true; name = "mnemora-media-sync" }.start()
     }
 
-    fun refreshState() {
+    var lastResumeSyncMs by remember { mutableStateOf(0L) }
+
+    fun refreshState(forceSync: Boolean = true) {
         permissions = PermissionHelpers.checkAll(context)
+        val now = System.currentTimeMillis()
+        if (!forceSync && (now - lastResumeSyncMs) < 20_000L) return
+        lastResumeSyncMs = now
         val appCtx = context.applicationContext
         Thread {
             val importer = UsageAndMediaImporter(appCtx)
-            importer.syncRecentUsageSwitches(store, hoursBack = 24)
-            importer.syncRecentCreatedMediaFiles(store, lookbackHours = 24)
+            runCatching { importer.syncRecentUsageSwitches(store, hoursBack = 24) }
+            runCatching { importer.syncRecentCreatedMediaFiles(store, lookbackHours = 24) }
         }.apply { isDaemon = true; name = "mnemora-resume-sync" }.start()
         CaptureKeepAliveService.ensureRunning(context)
     }
@@ -234,7 +245,7 @@ fun MnemoraApp(vm: MnemoraViewModel = viewModel()) {
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                refreshState()
+                refreshState(forceSync = false)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -297,7 +308,7 @@ fun MnemoraApp(vm: MnemoraViewModel = viewModel()) {
                 .consumeWindowInsets(padding),
             color = MaterialTheme.colorScheme.background,
         ) {
-            SelectionContainer {
+            MnemoraSelectionContainer {
                 Crossfade(
                     targetState = currentTab,
                     animationSpec = tween(durationMillis = 160),
@@ -317,7 +328,7 @@ fun MnemoraApp(vm: MnemoraViewModel = viewModel()) {
                             permissions = permissions,
                             onSelectDate = vm::selectDate,
                             onOpenSession = { selectedSession = it },
-                            onRefresh = ::refreshState,
+                            onRefresh = { refreshState(forceSync = true) },
                             onTogglePause = {
                                 CaptureKeepAliveService.setPaused(context, !health.isPaused)
                             },
@@ -354,7 +365,7 @@ fun MnemoraApp(vm: MnemoraViewModel = viewModel()) {
                             store = store,
                             health = health,
                             permissions = permissions,
-                            onRefresh = ::refreshState,
+                            onRefresh = { refreshState(forceSync = true) },
                             onTogglePause = {
                                 CaptureKeepAliveService.setPaused(context, !health.isPaused)
                             },
@@ -1414,6 +1425,9 @@ private fun Phase1SettingsScreen(
             Phase5PrivacyControlsCard(context = context, store = store, onChanged = onRefresh)
         }
         item {
+            SecurityAlertsCard(context = context, store = store)
+        }
+        item {
             CaptureCheckCard(store = store)
         }
         item {
@@ -1520,31 +1534,119 @@ private fun Phase5PrivacyControlsCard(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Biometric / PIN app lock", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                Text(
-                    "Locks Mnemora on launch using fingerprint, face, or device PIN.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
-                )
+        val hostActivity = context as? app.mnemora.MainActivity
+        val biometricReadiness = remember(context) {
+            hostActivity?.getBiometricReadinessLabel() ?: "Biometric status unavailable outside main screen."
+        }
+        val intruderSelfieEnabled by store.intruderSelfieEnabled.collectAsState()
+        var hasCamPerm by remember { mutableStateOf(IntruderCameraCapture.hasCameraPermission(context)) }
+        val cameraPermLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.RequestPermission(),
+        ) { granted ->
+            hasCamPerm = granted
+            if (granted) {
+                store.setIntruderSelfieEnabled(true)
+                statusNote = "Intruder selfie alert enabled."
+            } else {
+                store.setIntruderSelfieEnabled(false)
+                statusNote = "Camera permission denied — intruder selfie remains off."
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Biometric / PIN app lock", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Locks Mnemora on launch using fingerprint, face, or device PIN. Status: $biometricReadiness",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        val next = !biometricEnabled
+                        store.setBiometricLockEnabled(next)
+                        statusNote = if (next) {
+                            "App lock enabled. Tap Test lock now to confirm your sensor/PIN works."
+                        } else {
+                            "App lock disabled."
+                        }
+                    }
+                ) {
+                    Text(if (biometricEnabled) "On" else "Off")
+                }
             }
             OutlinedButton(
                 onClick = {
-                    val next = !biometricEnabled
-                    store.setBiometricLockEnabled(next)
-                    statusNote = if (next) {
-                        "App lock enabled. Mnemora will lock next time you leave and return, or reopen the app."
+                    val act = hostActivity
+                    if (act == null) {
+                        statusNote = "Could not launch biometric prompt from this screen."
                     } else {
-                        "App lock disabled."
+                        act.runBiometricTest { _, msg ->
+                            statusNote = msg
+                        }
                     }
-                }
+                },
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(if (biometricEnabled) "On" else "Off")
+                Text("Test biometric / PIN lock now")
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Intruder selfie alert (opt-in)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "If someone fails Mnemora's lock screen twice (or triggers lockout), saves one encrypted front-camera photo locally. Note: Android does not let apps silently wake the camera while the phone's own lock screen is off.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                    )
+                }
+                Switch(
+                    checked = intruderSelfieEnabled && hasCamPerm,
+                    onCheckedChange = { wantOn ->
+                        if (!wantOn) {
+                            store.setIntruderSelfieEnabled(false)
+                            statusNote = "Intruder selfie alert disabled."
+                        } else if (IntruderCameraCapture.hasCameraPermission(context)) {
+                            hasCamPerm = true
+                            store.setIntruderSelfieEnabled(true)
+                            statusNote = "Intruder selfie alert enabled."
+                        } else {
+                            cameraPermLauncher.launch(Manifest.permission.CAMERA)
+                        }
+                    },
+                )
+            }
+            if (intruderSelfieEnabled && hasCamPerm) {
+                OutlinedButton(
+                    onClick = {
+                        statusNote = "Taking encrypted test selfie…"
+                        IntruderCameraCapture.captureEncryptedSelfieAsync(context) { path, err ->
+                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                if (path != null) {
+                                    store.recordIntruderAlert(reason = "test", failedAttempts = 1, encryptedPhotoPath = path)
+                                    statusNote = "Encrypted test alert saved under Security alerts below."
+                                } else {
+                                    statusNote = "Test capture failed: ${err ?: "unknown error"}"
+                                }
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Test intruder selfie")
+                }
             }
         }
 
@@ -2261,4 +2363,128 @@ private fun handleInstallClick(context: Context) {
         }
     }
 }
+
+@Composable
+private fun SecurityAlertsCard(
+    context: Context,
+    store: AppSwitchStore,
+) {
+    val alerts by store.intruderAlerts.collectAsState()
+    var viewingAlert by remember { mutableStateOf<IntruderAlertRecord?>(null) }
+
+    viewingAlert?.let { alert ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { viewingAlert = null },
+            title = { Text("Security alert") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = IntruderAlertRules.formatReasonLabel(alert.reason, alert.failedAttempts),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = AppSwitchFormatter.formatFullTimestamp(alert.timestampMs, alert.timezoneId),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                    val path = alert.encryptedPhotoPath
+                    if (!path.isNullOrBlank()) {
+                        EncryptedSnapshotImage(
+                            store = store,
+                            encryptedPath = path,
+                            maxDimPx = 640,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(240.dp),
+                        )
+                    } else {
+                        Text(
+                            text = "No photo saved for this alert.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { viewingAlert = null }) { Text("Close") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        store.deleteIntruderAlert(alert.id)
+                        viewingAlert = null
+                        Toast.makeText(context, "Alert deleted.", Toast.LENGTH_SHORT).show()
+                    }
+                ) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+            .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Security alerts (${alerts.size})",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (alerts.isNotEmpty()) {
+                TextButton(onClick = { store.clearIntruderAlerts() }) {
+                    Text("Clear all")
+                }
+            }
+        }
+        if (alerts.isEmpty()) {
+            Text(
+                text = "No failed-unlock alerts recorded. Photos are stored encrypted on this device only.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+            )
+        } else {
+            alerts.take(8).forEach { alert ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { viewingAlert = alert }
+                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = IntruderAlertRules.formatReasonLabel(alert.reason, alert.failedAttempts),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = AppSwitchFormatter.formatFullTimestamp(alert.timestampMs, alert.timezoneId),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f),
+                        )
+                    }
+                    Text(
+                        text = if (alert.encryptedPhotoPath != null) "View" else "Log",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Woad,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+    }
+}
+
 

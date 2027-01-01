@@ -207,8 +207,8 @@ fun OnboardingScreen(onDone: () -> Unit) {
                     label = "onboarding-page",
                 ) { idx ->
                     val page = ONBOARDING_PAGES[idx]
-                    // Wrap ONLY the static text block so SelectionContainer can never affect Scaffold measurement.
-                    SelectionContainer {
+                    // Wrap ONLY the static text block so selection can never affect Scaffold measurement and clears on Cancel.
+                    MnemoraSelectionContainer {
                         Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                             Text(
                                 text = page.title,

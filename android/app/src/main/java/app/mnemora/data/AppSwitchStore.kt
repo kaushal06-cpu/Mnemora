@@ -85,6 +85,12 @@ class AppSwitchStore private constructor(private val appContext: Context) {
     private val _autoDownloadOnWifi = MutableStateFlow(true)
     val autoDownloadOnWifi: StateFlow<Boolean> = _autoDownloadOnWifi.asStateFlow()
 
+    private val _intruderSelfieEnabled = MutableStateFlow(false)
+    val intruderSelfieEnabled: StateFlow<Boolean> = _intruderSelfieEnabled.asStateFlow()
+
+    private val _intruderAlerts = MutableStateFlow<List<app.mnemora.domain.IntruderAlertRecord>>(emptyList())
+    val intruderAlerts: StateFlow<List<app.mnemora.domain.IntruderAlertRecord>> = _intruderAlerts.asStateFlow()
+
     private val _health = MutableStateFlow(CaptureHealthState())
     val health: StateFlow<CaptureHealthState> = _health.asStateFlow()
 
@@ -126,6 +132,10 @@ class AppSwitchStore private constructor(private val appContext: Context) {
     private var autoDownloadWifiFlag: Boolean = true
     @Volatile
     private var lastNotifiedUpdateBuild: Int = 0
+    @Volatile
+    private var intruderSelfieFlag: Boolean = false
+    @Volatile
+    private var lastHealthCostEmitMs: Long = 0L
 
     private var dao: MemoryVaultDao? = null
 
@@ -225,6 +235,78 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         }
     }
 
+    fun isIntruderSelfieEnabled(): Boolean = intruderSelfieFlag
+
+    fun setIntruderSelfieEnabled(enabled: Boolean) {
+        intruderSelfieFlag = enabled
+        _intruderSelfieEnabled.value = enabled
+        dbExecutor.execute {
+            synchronized(lock) {
+                runCatching { dao?.setMeta(CaptureMetaEntity(META_INTRUDER_SELFIE_ENABLED, if (enabled) "1" else "0")) }
+            }
+        }
+    }
+
+    fun recordIntruderAlert(
+        reason: String,
+        failedAttempts: Int,
+        encryptedPhotoPath: String?,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        val entry = app.mnemora.domain.IntruderAlertRecord(
+            id = "alert-$nowMs-${UUID.randomUUID().toString().take(6)}",
+            timestampMs = nowMs,
+            timezoneId = ZoneId.systemDefault().id,
+            reason = reason,
+            failedAttempts = failedAttempts.coerceAtLeast(1),
+            encryptedPhotoPath = encryptedPhotoPath,
+        )
+        val combined = app.mnemora.domain.IntruderAlertRules.pruneAlerts(listOf(entry) + _intruderAlerts.value)
+        val dropped = (_intruderAlerts.value - combined.toSet())
+        dropped.forEach { old -> old.encryptedPhotoPath?.let { EncryptedImageStore.deleteEncryptedFile(it) } }
+        _intruderAlerts.value = combined
+        persistIntruderAlerts(combined)
+    }
+
+    fun deleteIntruderAlert(alertId: String) {
+        val existing = _intruderAlerts.value.firstOrNull { it.id == alertId }
+        existing?.encryptedPhotoPath?.let { EncryptedImageStore.deleteEncryptedFile(it) }
+        val remaining = _intruderAlerts.value.filterNot { it.id == alertId }
+        _intruderAlerts.value = remaining
+        persistIntruderAlerts(remaining)
+    }
+
+    fun clearIntruderAlerts() {
+        _intruderAlerts.value.forEach { old ->
+            old.encryptedPhotoPath?.let { EncryptedImageStore.deleteEncryptedFile(it) }
+        }
+        _intruderAlerts.value = emptyList()
+        persistIntruderAlerts(emptyList())
+    }
+
+    private fun persistIntruderAlerts(alerts: List<app.mnemora.domain.IntruderAlertRecord>) {
+        dbExecutor.execute {
+            synchronized(lock) {
+                runCatching {
+                    val arr = JSONArray()
+                    alerts.forEach { a ->
+                        arr.put(
+                            JSONObject().apply {
+                                put("id", a.id)
+                                put("t", a.timestampMs)
+                                put("tz", a.timezoneId)
+                                put("r", a.reason)
+                                put("f", a.failedAttempts)
+                                if (!a.encryptedPhotoPath.isNullOrBlank()) put("p", a.encryptedPhotoPath)
+                            }
+                        )
+                    }
+                    dao?.setMeta(CaptureMetaEntity(META_INTRUDER_ALERTS, arr.toString()))
+                }
+            }
+        }
+    }
+
     fun completeFirstRunExclusions(selectedPackages: Set<String>) {
         val normalized = selectedPackages.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
         userExcludedPackages = normalized
@@ -253,6 +335,10 @@ class AppSwitchStore private constructor(private val appContext: Context) {
     fun recordInspectionCost(nodesVisited: Int, elapsedMs: Long) {
         lastPassNodes = nodesVisited
         lastPassMs = elapsedMs.coerceAtLeast(0L)
+        // Throttle UI health StateFlow updates to avoid triggering recompositions during scrolling.
+        val now = System.currentTimeMillis()
+        if (now - lastHealthCostEmitMs < 2_500L) return
+        lastHealthCostEmitMs = now
         val current = _health.value
         _health.value = current.copy(lastPassNodes = lastPassNodes, lastPassMs = lastPassMs)
     }
@@ -918,6 +1004,33 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                 autoDownloadWifiFlag = activeDao.getMeta(META_AUTO_UPDATE_WIFI_DL) != "0"
                 _autoDownloadOnWifi.value = autoDownloadWifiFlag
                 lastNotifiedUpdateBuild = activeDao.getMeta(META_LAST_NOTIFIED_UPDATE_BUILD)?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+                intruderSelfieFlag = activeDao.getMeta(META_INTRUDER_SELFIE_ENABLED) == "1"
+                _intruderSelfieEnabled.value = intruderSelfieFlag
+                val rawAlerts = activeDao.getMeta(META_INTRUDER_ALERTS)?.takeIf { it.isNotBlank() }
+                _intruderAlerts.value = if (rawAlerts != null) {
+                    runCatching {
+                        val arr = JSONArray(rawAlerts)
+                        app.mnemora.domain.IntruderAlertRules.pruneAlerts(
+                            buildList {
+                                for (i in 0 until arr.length()) {
+                                    val o = arr.getJSONObject(i)
+                                    add(
+                                        app.mnemora.domain.IntruderAlertRecord(
+                                            id = o.optString("id", "alert-$i"),
+                                            timestampMs = o.optLong("t", 0L),
+                                            timezoneId = o.optString("tz", ZoneId.systemDefault().id),
+                                            reason = o.optString("r", "failed_auth"),
+                                            failedAttempts = o.optInt("f", 1),
+                                            encryptedPhotoPath = o.optString("p").takeIf { it.isNotBlank() },
+                                        )
+                                    )
+                                }
+                            }
+                        )
+                    }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
                 _captureCheckReport.value = activeDao.getMeta(META_CAPTURE_CHECK)?.takeIf { it.isNotBlank() }
                 val rawMisses = activeDao.getMeta(META_CAPTURE_MISSES)?.takeIf { it.isNotBlank() }
                 _captureMisses.value = if (rawMisses != null) {
@@ -1318,6 +1431,8 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         private const val META_AUTO_UPDATE_CHECK = "auto_update_check_enabled"
         private const val META_AUTO_UPDATE_WIFI_DL = "auto_update_wifi_download"
         private const val META_LAST_NOTIFIED_UPDATE_BUILD = "last_notified_update_build"
+        private const val META_INTRUDER_SELFIE_ENABLED = "intruder_selfie_enabled"
+        private const val META_INTRUDER_ALERTS = "intruder_alerts_log"
         private const val MAX_CAPTURE_MISSES = 200
         private const val MAX_NOTIFICATIONS = 500
 

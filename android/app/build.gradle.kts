@@ -21,7 +21,15 @@ android {
         }
     }
 
+    androidResources {
+        // Drops dozens of unused foreign locale string tables from bundled libraries without removing features.
+        localeFilters += listOf("en")
+    }
+
     packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
         resources {
             excludes += setOf(
                 "META-INF/LICENSE*",

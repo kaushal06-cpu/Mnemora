@@ -168,7 +168,11 @@ object EncryptedImageStore {
                 while (largest / sampleSize > maxDimPx) {
                     sampleSize *= 2
                 }
-                val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                // RGB_565 halves memory per decoded thumbnail with no visible quality loss on photos.
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = if (maxDimPx <= 512) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+                }
                 BitmapFactory.decodeByteArray(plaintext, 0, plaintext.size, decodeOpts)
             } else {
                 BitmapFactory.decodeByteArray(plaintext, 0, plaintext.size)
@@ -179,6 +183,39 @@ object EncryptedImageStore {
             decoded
         }.getOrNull()
     }
+
+    /**
+     * Encrypts and stores a standalone bitmap (e.g., an optional intruder-alert selfie)
+     * inside noBackupFilesDir/security/ using the same Android Keystore AES-256-GCM key.
+     */
+    fun encryptAndSaveStandaloneBitmap(
+        context: Context,
+        sourceBitmap: Bitmap,
+        prefix: String = "intruder",
+    ): String? = runCatching {
+        val scaled = scaleDownIfNeeded(sourceBitmap, 720)
+        val compressedBytes = ByteArrayOutputStream().use { out ->
+            scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+            out.toByteArray()
+        }
+        if (scaled !== sourceBitmap && !scaled.isRecycled) scaled.recycle()
+
+        val safePrefix = prefix.replace(Regex("[^a-zA-Z0-9_-]"), "").ifBlank { "alert" }
+        val dir = File(context.noBackupFilesDir, "security").apply { mkdirs() }
+        val targetFile = File(dir, "$safePrefix-${UUID.randomUUID()}.enc")
+        val tmp = File(dir, "${targetFile.name}.tmp")
+        val encrypted = encryptBytes(compressedBytes)
+        FileOutputStream(tmp).use { fos ->
+            fos.write(encrypted)
+            fos.flush()
+            fos.fd.sync()
+        }
+        if (!tmp.renameTo(targetFile)) {
+            tmp.copyTo(targetFile, overwrite = true)
+            tmp.delete()
+        }
+        targetFile.absolutePath
+    }.getOrNull()
 
     fun evictCacheForFile(encryptedFilePath: String) {
         val snapshot = bitmapCache.snapshot()

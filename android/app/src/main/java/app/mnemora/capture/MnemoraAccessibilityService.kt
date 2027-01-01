@@ -40,6 +40,7 @@ class MnemoraAccessibilityService : AccessibilityService() {
     private var activeSignature: String? = null
     private var lastContentInspectMs: Long = 0L
     private var lastScreenshotMs: Long = 0L
+    private var lastMediaRefreshMs: Long = 0L
     private var receiverRegistered: Boolean = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingScreenshotRunnable: Runnable? = null
@@ -247,9 +248,20 @@ class MnemoraAccessibilityService : AccessibilityService() {
                 return
             }
 
-            // Enrich video/audio apps with active MediaSession metadata (title, channel, duration, position).
-            MnemoraMediaListenerService.refreshActiveSessions(this)
-            val mediaSnap = MnemoraMediaListenerService.latestForPackage(windowPkg)
+            // Enrich video/audio apps with active MediaSession metadata without spamming binder IPC on every scroll.
+            val wantsMediaSession = windowPkg == "com.google.android.youtube" ||
+                windowPkg == "com.spotify.music" ||
+                extracted.contentType == "video" ||
+                extracted.contentType == "reel"
+            val mediaSnap = if (wantsMediaSession) {
+                if (nowMs - lastMediaRefreshMs >= MEDIA_REFRESH_THROTTLE_MS) {
+                    lastMediaRefreshMs = nowMs
+                    MnemoraMediaListenerService.refreshActiveSessions(this)
+                }
+                MnemoraMediaListenerService.latestForPackage(windowPkg)
+            } else {
+                null
+            }
             if (mediaSnap != null && (windowPkg == "com.google.android.youtube" || extracted.contentType == "video")) {
                 extracted = extracted.copy(
                     title = mediaSnap.title ?: extracted.title,
@@ -552,9 +564,10 @@ class MnemoraAccessibilityService : AccessibilityService() {
     }
 
     companion object {
-        private const val CONTENT_THROTTLE_MS = 450L
-        private const val SCREENSHOT_THROTTLE_MS = 1_200L
-        private const val SCREENSHOT_SETTLE_DELAY_MS = 280L
-        private const val MAX_NODES_PER_PASS = 450
+        private const val CONTENT_THROTTLE_MS = 750L
+        private const val MEDIA_REFRESH_THROTTLE_MS = 1_500L
+        private const val SCREENSHOT_THROTTLE_MS = 1_800L
+        private const val SCREENSHOT_SETTLE_DELAY_MS = 320L
+        private const val MAX_NODES_PER_PASS = 300
     }
 }

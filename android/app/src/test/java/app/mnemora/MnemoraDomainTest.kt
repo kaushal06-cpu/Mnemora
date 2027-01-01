@@ -11,6 +11,8 @@ import app.mnemora.domain.DayBookBuilder
 import app.mnemora.domain.GitHubReleaseAsset
 import app.mnemora.domain.HashingAndSafety
 import app.mnemora.domain.ImageAnalysisResult
+import app.mnemora.domain.IntruderAlertRecord
+import app.mnemora.domain.IntruderAlertRules
 import app.mnemora.domain.MemoryQueryAnswer
 import app.mnemora.domain.MemoryQueryEngine
 import app.mnemora.domain.Phase5Insights
@@ -152,7 +154,7 @@ class MnemoraDomainTest {
     }
 
     @Test
-    fun browserAndLinkRulesWorkWithoutYouTubeV3() {
+    fun browserAndLinkRulesOpenExactContentAcrossApps() {
         assertEquals("reel", BrowserAndLinkRules.classifyVisitedUrlContentType("https://www.youtube.com/shorts/abc123"))
         assertEquals("reel", BrowserAndLinkRules.classifyVisitedUrlContentType("https://www.instagram.com/reel/xyz/"))
         assertEquals("video", BrowserAndLinkRules.classifyVisitedUrlContentType("https://www.youtube.com/watch?v=123"))
@@ -934,6 +936,99 @@ class MnemoraDomainTest {
         assertTrue(AppUpdateRules.verifySha256Hex(validHash, validHash.uppercase()))
         assertFalse(AppUpdateRules.verifySha256Hex(validHash, "0".repeat(64)))
         assertFalse(AppUpdateRules.verifySha256Hex("short", validHash))
+    }
+
+    @Test
+    fun exactContentQueriesCopySummaryAndIntruderAlertRulesWork() {
+        // WhatsApp includes BOTH profile/group name AND exact written chat snippet.
+        val waQ = BrowserAndLinkRules.buildExactContentQuery(
+            appLabel = "WhatsApp",
+            contentType = "chat",
+            title = "Family Group",
+            accountOrChannel = "Family Group",
+            caption = "Meet at 7pm near station gate 2",
+            searchWords = null,
+        )
+        assertEquals("Family Group Meet at 7pm near station gate 2", waQ)
+
+        // Instagram ad/reel/story/post include author + written caption/title (never generic "Ad by" prefix).
+        val igAdQ = BrowserAndLinkRules.buildExactContentQuery(
+            appLabel = "Instagram",
+            contentType = "ad",
+            title = "Ad by @stride_lab",
+            accountOrChannel = "@stride_lab",
+            caption = "New running shoes drop today",
+            searchWords = null,
+        )
+        assertEquals("stride_lab New running shoes drop today", igAdQ)
+
+        val igStoryQ = BrowserAndLinkRules.buildExactContentQuery(
+            appLabel = "Instagram",
+            contentType = "story",
+            title = "Story by @alice",
+            accountOrChannel = "@alice",
+            caption = "Morning coffee view",
+            searchWords = null,
+        )
+        assertEquals("alice Morning coffee view", igStoryQ)
+
+        // Facebook & LinkedIn include author name + written post text.
+        val fbQ = BrowserAndLinkRules.buildExactContentQuery(
+            appLabel = "Facebook",
+            contentType = "post",
+            title = "Alice",
+            accountOrChannel = "Alice",
+            caption = "Great weekend hike up the ridge",
+            searchWords = null,
+        )
+        assertEquals("Alice Great weekend hike up the ridge", fbQ)
+
+        val liQ = BrowserAndLinkRules.buildExactContentQuery(
+            appLabel = "LinkedIn",
+            contentType = "post",
+            title = "Excited to share Android 15 notes",
+            accountOrChannel = "Priya Nair",
+            caption = "Excited to share Android 15 notes",
+            searchWords = null,
+        )
+        assertEquals("Priya Nair Excited to share Android 15 notes", liQ)
+
+        // Copyable summary includes safe URL and skips unsafe schemes.
+        val summarySafe = BrowserAndLinkRules.formatCopyableSummary(
+            appLabel = "YouTube",
+            accountOrChannel = "@AndroidDevelopers",
+            title = "Compose tips",
+            caption = "Compose tips",
+            url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        )
+        assertEquals(
+            "YouTube — @AndroidDevelopers — Compose tips — https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            summarySafe,
+        )
+        val summaryUnsafe = BrowserAndLinkRules.formatCopyableSummary(
+            appLabel = "YouTube",
+            accountOrChannel = null,
+            title = "Compose tips",
+            caption = null,
+            url = "javascript:alert(1)",
+        )
+        assertEquals("YouTube — Compose tips", summaryUnsafe)
+
+        // Intruder alert rules: explicit opt-in, permission check, threshold, cooldown, pruning.
+        assertFalse(IntruderAlertRules.shouldCaptureAlert(false, true, 5, null, 100_000L))
+        assertFalse(IntruderAlertRules.shouldCaptureAlert(true, false, 5, null, 100_000L))
+        assertFalse(IntruderAlertRules.shouldCaptureAlert(true, true, 1, null, 100_000L))
+        assertTrue(IntruderAlertRules.shouldCaptureAlert(true, true, 2, null, 100_000L))
+        assertFalse(IntruderAlertRules.shouldCaptureAlert(true, true, 3, 95_000L, 100_000L))
+        assertTrue(IntruderAlertRules.shouldCaptureAlert(true, true, 3, 70_000L, 100_000L))
+
+        val many = (1..40).map { idx ->
+            IntruderAlertRecord("a-$idx", idx * 1_000L, "UTC", "failed_auth", 2, null)
+        }
+        val pruned = IntruderAlertRules.pruneAlerts(many, maxCount = 30)
+        assertEquals(30, pruned.size)
+        assertEquals("a-40", pruned.first().id)
+        assertEquals("Biometric locked out (3 failed)", IntruderAlertRules.formatReasonLabel("lockout", 3))
     }
 }
 

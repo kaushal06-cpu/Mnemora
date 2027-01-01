@@ -259,24 +259,32 @@ object BrowserAndLinkRules {
                 val base = listOfNotNull(cleanTitle, cleanAccount?.removePrefix("@"))
                 if (base.isEmpty()) listOfNotNull(cleanCaption?.take(80)) else base
             }
-            "WhatsApp" -> listOfNotNull(cleanAccount ?: cleanTitle)
+            "WhatsApp" -> {
+                // Include profile/group name AND exact written message snippet so the exact chat is unmistakable.
+                listOfNotNull(cleanAccount ?: cleanTitle, cleanCaption?.take(70))
+            }
             "LinkedIn" -> {
-                val snippet = cleanCaption?.take(70) ?: cleanTitle?.take(70)
+                val snippet = cleanCaption?.take(85) ?: cleanTitle?.take(85)
                 listOfNotNull(cleanAccount, snippet).distinct()
             }
             "Instagram", "Threads" -> {
                 val author = cleanAccount?.removePrefix("@")
-                val snippet = if (contentType == "story" || contentType == "profile") null else cleanCaption?.take(70)
-                listOfNotNull(
-                    author,
-                    snippet ?: cleanTitle?.takeIf { !it.startsWith("Story by ", true) && !it.endsWith(" profile", true) },
-                )
+                val snippet = if (contentType == "profile") null else cleanCaption?.take(80)
+                val titleFallback = cleanTitle?.takeIf {
+                    !it.startsWith("Story by ", true) &&
+                        !it.startsWith("Ad by ", true) &&
+                        !it.startsWith("Post by ", true) &&
+                        !it.startsWith("Reel by ", true) &&
+                        !it.endsWith(" profile", true)
+                }?.take(80)
+                listOfNotNull(author, snippet ?: titleFallback)
             }
-            "Facebook" -> listOfNotNull(cleanAccount, (cleanCaption ?: cleanTitle)?.take(80))
+            "Facebook" -> listOfNotNull(cleanAccount, (cleanCaption ?: cleanTitle)?.take(85))
             "Reddit" -> listOfNotNull(cleanTitle?.take(90), cleanAccount)
-            "TikTok" -> listOfNotNull(cleanAccount?.removePrefix("@"), (cleanCaption ?: cleanTitle)?.take(70))
+            "TikTok" -> listOfNotNull(cleanAccount?.removePrefix("@"), (cleanCaption ?: cleanTitle)?.take(75))
             "Spotify" -> listOfNotNull(cleanTitle, cleanAccount)
-            else -> listOfNotNull(cleanTitle?.take(90), cleanAccount?.removePrefix("@")).distinct()
+            "Pinterest" -> listOfNotNull(cleanTitle?.take(85), cleanAccount?.removePrefix("@"), cleanCaption?.take(55))
+            else -> listOfNotNull(cleanTitle?.take(90), cleanAccount?.removePrefix("@"), cleanCaption?.take(60)).distinct()
         }
 
         val joined = parts
@@ -284,8 +292,26 @@ object BrowserAndLinkRules {
             .joinToString(" ")
             .replace(Regex("""\s+"""), " ")
             .trim()
-        return joined.takeIf { it.isNotBlank() }?.take(140)
+        return joined.takeIf { it.isNotBlank() }?.take(160)
     }
+
+    /**
+     * Builds a clean copyable summary containing exact app, author/channel/contact, title/caption,
+     * and verified URL (when captured) for one-tap clipboard sharing or searching.
+     */
+    fun formatCopyableSummary(
+        appLabel: String,
+        accountOrChannel: String?,
+        title: String?,
+        caption: String?,
+        url: String?,
+    ): String = listOfNotNull(
+        appLabel.trim().takeIf { it.isNotBlank() },
+        accountOrChannel?.trim()?.takeIf { it.isNotBlank() },
+        title?.trim()?.takeIf { it.isNotBlank() },
+        caption?.trim()?.takeIf { it.isNotBlank() && it != title?.trim() },
+        url?.trim()?.takeIf { it.isNotBlank() && isSafeWebUrl(it) },
+    ).joinToString(" — ")
 
     /**
      * Honest search URL for apps that support URL-based search routes (or web search fallback).

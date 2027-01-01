@@ -30,13 +30,17 @@ import androidx.fragment.app.FragmentActivity
 import app.mnemora.capture.AppUpdateManager
 import app.mnemora.capture.CaptureKeepAliveService
 import app.mnemora.capture.EveningSummaryWorker
+import app.mnemora.capture.IntruderCameraCapture
 import app.mnemora.capture.RecognitionWorker
 import app.mnemora.capture.UpdateCheckWorker
 import app.mnemora.capture.UsageAndMediaImporter
 import app.mnemora.data.AppSwitchStore
+import app.mnemora.domain.IntruderAlertRules
+import app.mnemora.ui.CancelableSelectionHost
 import app.mnemora.ui.FingerKnotLogo
 import app.mnemora.ui.LoomTheme
 import app.mnemora.ui.MnemoraApp
+import app.mnemora.ui.MnemoraSelectionContainer
 import app.mnemora.widget.MnemoraWidgetProvider
 
 class MainActivity : FragmentActivity() {
@@ -44,22 +48,25 @@ class MainActivity : FragmentActivity() {
     private var lockStatus by mutableStateOf<String?>(null)
     private var initialLockResolved by mutableStateOf(false)
     private var promptActive: Boolean = false
+    private var consecutiveAuthFailures: Int = 0
+    private var lastIntruderCaptureMs: Long? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val store = AppSwitchStore.get(this)
 
-        UsageAndMediaImporter(this).syncRecentUsageSwitches(store, hoursBack = 24)
         RecognitionWorker.scheduleWhileCharging(this)
         EveningSummaryWorker.scheduleDaily(this)
         CaptureKeepAliveService.ensureRunning(this)
         AppUpdateManager.cleanupOldUpdates(this)
         UpdateCheckWorker.schedule(this)
+        // Run initial UsageStats sync & retention strictly off the main thread so startup stays instant.
         Thread {
-            store.enforceRetentionPolicySync()
-            MnemoraWidgetProvider.requestUpdate(this)
-        }.apply { isDaemon = true }.start()
+            runCatching { UsageAndMediaImporter(this).syncRecentUsageSwitches(store, hoursBack = 24) }
+            runCatching { store.enforceRetentionPolicySync() }
+            runCatching { MnemoraWidgetProvider.requestUpdate(this) }
+        }.apply { isDaemon = true; name = "mnemora-startup-sync" }.start()
 
         setContent {
             val themeMode by store.themeMode.collectAsState()
@@ -101,54 +108,56 @@ class MainActivity : FragmentActivity() {
                 controller.isAppearanceLightNavigationBars = !resolvedDark
             }
             LoomTheme(mode = themeMode) {
-                when {
-                    !vaultReady -> {
-                        Surface(
-                            modifier = Modifier.fillMaxSize(),
-                            color = MaterialTheme.colorScheme.background,
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .safeDrawingPadding(),
-                                verticalArrangement = Arrangement.Center,
-                                horizontalAlignment = Alignment.CenterHorizontally,
+                CancelableSelectionHost {
+                    when {
+                        !vaultReady -> {
+                            Surface(
+                                modifier = Modifier.fillMaxSize(),
+                                color = MaterialTheme.colorScheme.background,
                             ) {
-                                FingerKnotLogo(size = 52.dp)
-                            }
-                        }
-                    }
-                    unlocked || !biometricEnabled -> {
-                        MnemoraApp()
-                    }
-                    else -> {
-                        Surface(
-                            modifier = Modifier.fillMaxSize(),
-                            color = MaterialTheme.colorScheme.background,
-                        ) {
-                            SelectionContainer {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .safeDrawingPadding()
-                                        .padding(32.dp),
-                                    verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+                                        .safeDrawingPadding(),
+                                    verticalArrangement = Arrangement.Center,
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                 ) {
-                                    FingerKnotLogo(size = 56.dp)
-                                    Text(
-                                        text = "Mnemora is locked",
-                                        style = MaterialTheme.typography.headlineSmall,
-                                        color = MaterialTheme.colorScheme.onBackground,
-                                    )
-                                    Text(
-                                        text = lockStatus ?: "Unlock with your fingerprint, face, or device PIN to open your Day Book.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
-                                    )
-                                    DisableSelection {
-                                        Button(onClick = { promptBiometricUnlock() }) {
-                                            Text("Unlock")
+                                    FingerKnotLogo(size = 52.dp)
+                                }
+                            }
+                        }
+                        unlocked || !biometricEnabled -> {
+                            MnemoraApp()
+                        }
+                        else -> {
+                            Surface(
+                                modifier = Modifier.fillMaxSize(),
+                                color = MaterialTheme.colorScheme.background,
+                            ) {
+                                MnemoraSelectionContainer {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .safeDrawingPadding()
+                                            .padding(32.dp),
+                                        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        FingerKnotLogo(size = 56.dp)
+                                        Text(
+                                            text = "Mnemora is locked",
+                                            style = MaterialTheme.typography.headlineSmall,
+                                            color = MaterialTheme.colorScheme.onBackground,
+                                        )
+                                        Text(
+                                            text = lockStatus ?: "Unlock with your fingerprint, face, or device PIN to open your Day Book.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
+                                        )
+                                        DisableSelection {
+                                            Button(onClick = { promptBiometricUnlock() }) {
+                                                Text("Unlock")
+                                            }
                                         }
                                     }
                                 }
@@ -177,12 +186,111 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private fun resolveBestAuthenticators(): Pair<Int, Int> {
+        val manager = BiometricManager.from(this)
+        val candidates = listOf(
+            BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                BiometricManager.Authenticators.DEVICE_CREDENTIAL,
+            BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                BiometricManager.Authenticators.DEVICE_CREDENTIAL,
+            BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                BiometricManager.Authenticators.DEVICE_CREDENTIAL,
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL,
+        )
+        for (mask in candidates) {
+            if (manager.canAuthenticate(mask) == BiometricManager.BIOMETRIC_SUCCESS) {
+                return mask to BiometricManager.BIOMETRIC_SUCCESS
+            }
+        }
+        return candidates.first() to manager.canAuthenticate(candidates.first())
+    }
+
+    fun getBiometricReadinessLabel(): String {
+        val (_, status) = resolveBestAuthenticators()
+        return when (status) {
+            BiometricManager.BIOMETRIC_SUCCESS -> "Ready (biometric / device PIN available)"
+            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> "No fingerprint, face, or screen lock enrolled in Android Settings."
+            BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE -> "No biometric sensor found (use device PIN/pattern lock)."
+            BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE -> "Biometric sensor temporarily unavailable."
+            BiometricManager.BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED -> "Security update required for biometric unlock."
+            else -> "Biometric status unavailable (code $status)."
+        }
+    }
+
+    fun runBiometricTest(onResult: (ok: Boolean, message: String) -> Unit) {
+        if (promptActive) {
+            onResult(false, "Biometric prompt is already open.")
+            return
+        }
+        val (mask, status) = resolveBestAuthenticators()
+        if (status != BiometricManager.BIOMETRIC_SUCCESS) {
+            onResult(false, getBiometricReadinessLabel())
+            return
+        }
+        promptActive = true
+        val executor = ContextCompat.getMainExecutor(this)
+        val prompt = BiometricPrompt(
+            this,
+            executor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    promptActive = false
+                    consecutiveAuthFailures = 0
+                    onResult(true, "Biometric test passed — unlock works properly.")
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    promptActive = false
+                    if (errorCode == BiometricPrompt.ERROR_LOCKOUT || errorCode == BiometricPrompt.ERROR_LOCKOUT_PERMANENT) {
+                        maybeCaptureIntruderAlert(reason = "lockout")
+                    }
+                    onResult(false, "Biometric test ended: $errString")
+                }
+
+                override fun onAuthenticationFailed() {
+                    consecutiveAuthFailures += 1
+                    maybeCaptureIntruderAlert(reason = "failed_auth")
+                }
+            },
+        )
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Test Mnemora Lock")
+            .setSubtitle("Verify your fingerprint, face, or device PIN")
+            .setAllowedAuthenticators(mask)
+            .build()
+        prompt.authenticate(info)
+    }
+
+    private fun maybeCaptureIntruderAlert(reason: String) {
+        val store = AppSwitchStore.get(this)
+        val nowMs = System.currentTimeMillis()
+        val effectiveThreshold = if (reason == "lockout") 1 else IntruderAlertRules.DEFAULT_FAILURE_THRESHOLD
+        val shouldCapture = IntruderAlertRules.shouldCaptureAlert(
+            featureEnabled = store.isIntruderSelfieEnabled(),
+            hasCameraPermission = IntruderCameraCapture.hasCameraPermission(this),
+            consecutiveFailures = consecutiveAuthFailures.coerceAtLeast(if (reason == "lockout") 1 else 0),
+            lastCaptureMs = lastIntruderCaptureMs,
+            nowMs = nowMs,
+            threshold = effectiveThreshold,
+        )
+        if (!shouldCapture) return
+        lastIntruderCaptureMs = nowMs
+        val attempts = consecutiveAuthFailures.coerceAtLeast(1)
+        IntruderCameraCapture.captureEncryptedSelfieAsync(this) { encryptedPath, _ ->
+            store.recordIntruderAlert(
+                reason = reason,
+                failedAttempts = attempts,
+                encryptedPhotoPath = encryptedPath,
+                nowMs = nowMs,
+            )
+        }
+    }
+
     private fun promptBiometricUnlock() {
         if (promptActive) return
-        val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
-            BiometricManager.Authenticators.DEVICE_CREDENTIAL
-        val manager = BiometricManager.from(this)
-        when (manager.canAuthenticate(authenticators)) {
+        val (mask, status) = resolveBestAuthenticators()
+        when (status) {
             BiometricManager.BIOMETRIC_SUCCESS -> {
                 promptActive = true
                 val executor = ContextCompat.getMainExecutor(this)
@@ -192,6 +300,7 @@ class MainActivity : FragmentActivity() {
                     object : BiometricPrompt.AuthenticationCallback() {
                         override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                             promptActive = false
+                            consecutiveAuthFailures = 0
                             unlocked = true
                             lockStatus = null
                         }
@@ -199,23 +308,28 @@ class MainActivity : FragmentActivity() {
                         override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                             promptActive = false
                             lockStatus = errString.toString()
+                            if (errorCode == BiometricPrompt.ERROR_LOCKOUT || errorCode == BiometricPrompt.ERROR_LOCKOUT_PERMANENT) {
+                                maybeCaptureIntruderAlert(reason = "lockout")
+                            }
                         }
 
                         override fun onAuthenticationFailed() {
+                            consecutiveAuthFailures += 1
                             lockStatus = "Not recognised — try again."
+                            maybeCaptureIntruderAlert(reason = "failed_auth")
                         }
                     },
                 )
                 val info = BiometricPrompt.PromptInfo.Builder()
                     .setTitle("Unlock Mnemora")
                     .setSubtitle("Verify your identity to view your local memory vault")
-                    .setAllowedAuthenticators(authenticators)
+                    .setAllowedAuthenticators(mask)
                     .build()
                 prompt.authenticate(info)
             }
             else -> {
                 // Never lock the user out permanently if the phone has no screen lock configured.
-                lockStatus = "No device screen lock or biometric enrolled; opening vault."
+                lockStatus = getBiometricReadinessLabel()
                 unlocked = true
             }
         }

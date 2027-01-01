@@ -428,12 +428,12 @@ fun SessionDetailDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            SelectionContainer {
+            MnemoraSelectionContainer {
                 Text("#${record.stepNumber}  ${record.appLabel}")
             }
         },
         text = {
-            SelectionContainer {
+            MnemoraSelectionContainer {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
