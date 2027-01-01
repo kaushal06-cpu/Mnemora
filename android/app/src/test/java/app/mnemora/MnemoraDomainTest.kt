@@ -1178,7 +1178,9 @@ class MnemoraDomainTest {
         assertEquals("4.1K", ytMetrics.repostsRaw)
 
         val igLikedBy = EngagementMetricsRules.extractFromLines(listOf("Liked by alice and 1,200 others", "12.5K likes"))
-        assertEquals(1200L, igLikedBy.likes)
+        // "Alice and 1,200 others" means Alice + 1,200 other accounts.
+        assertEquals(1201L, igLikedBy.likes)
+        assertEquals("1,201", igLikedBy.likesRaw)
 
         val compact = EngagementMetricsRules.extractFromLines(listOf("12.5K likes"))
         assertEquals(12500L, compact.likes)
