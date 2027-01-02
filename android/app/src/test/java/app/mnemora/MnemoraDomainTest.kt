@@ -1805,7 +1805,7 @@ class MnemoraDomainTest {
             AutoFindMatcher.isMatchingContentListItem(
                 target = ytTarget,
                 rowText = "Build fast Compose UI animations - Android Developers - 120K views",
-                rowDesc = null,
+                rowDesc = "",
             ),
         )
         assertFalse(
@@ -1819,7 +1819,7 @@ class MnemoraDomainTest {
             AutoFindMatcher.isMatchingContentListItem(
                 target = ytTarget,
                 rowText = "How to bake sourdough bread at home",
-                rowDesc = null,
+                rowDesc = "",
             ),
         )
 
