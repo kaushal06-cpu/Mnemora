@@ -120,7 +120,9 @@ class MainActivity : FragmentActivity() {
                 else -> systemDark
             }
 
-            androidx.compose.runtime.LaunchedEffect(vaultReady, biometricEnabled, hasAppPin) {
+            val lockRequired = biometricEnabled || hasAppPin
+
+            androidx.compose.runtime.LaunchedEffect(vaultReady, lockRequired) {
                 if (vaultReady && !initialLockResolved) {
                     initialLockResolved = true
                     AppUpdateManager.checkForUpdateAsync(
@@ -129,7 +131,7 @@ class MainActivity : FragmentActivity() {
                         autoDownloadOnWifi = store.isAutoDownloadUpdatesEnabled(),
                         autoInstallWhenReady = store.isAutoDownloadUpdatesEnabled(),
                     )
-                    if (biometricEnabled) {
+                    if (lockRequired) {
                         unlocked = false
                         if (hasAnyAndroidLock()) {
                             promptBiometricUnlock()
@@ -172,7 +174,7 @@ class MainActivity : FragmentActivity() {
                                 }
                             }
                         }
-                        unlocked || !biometricEnabled -> {
+                        unlocked || !lockRequired -> {
                             MnemoraApp()
                         }
                         else -> {
@@ -308,11 +310,19 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    fun lockNow() {
+        unlocked = false
+        lockStatus = "Locked — verify your face, fingerprint, or PIN to unlock."
+        if (hasAnyAndroidLock() && !promptActive) {
+            promptBiometricUnlock()
+        }
+    }
+
     override fun onStop() {
         super.onStop()
         AppUpdateManager.isAppInForeground = false
         val store = AppSwitchStore.get(this)
-        if (!isChangingConfigurations && !promptActive && store.isBiometricLockEnabled()) {
+        if (!isChangingConfigurations && !promptActive && (store.isBiometricLockEnabled() || store.hasAppPinConfigured())) {
             unlocked = false
         }
     }
@@ -330,7 +340,8 @@ class MainActivity : FragmentActivity() {
                 autoInstallWhenReady = store.isAutoDownloadUpdatesEnabled(),
             )
         }
-        if (initialLockResolved && !unlocked && !promptActive && store.isBiometricLockEnabled() && hasAnyAndroidLock()) {
+        val lockRequired = store.isBiometricLockEnabled() || store.hasAppPinConfigured()
+        if (initialLockResolved && !unlocked && !promptActive && lockRequired && hasAnyAndroidLock()) {
             promptBiometricUnlock()
         }
     }
@@ -360,15 +371,15 @@ class MainActivity : FragmentActivity() {
 
     private fun resolveBestAuthenticators(): Pair<Int, Int> {
         val manager = BiometricManager.from(this)
-        // Check BIOMETRIC_WEAK first so Class 2 Face Unlock (when exposed by the OEM)
-        // is offered instead of being skipped when only fingerprint is Class 3.
+        // Prioritize biometric-only (BIOMETRIC_WEAK includes Class 2 Face Unlock when OEM exposes it)
+        // so Android invokes the face/fingerprint scanner directly instead of skipping straight to PIN.
         val candidates = listOf(
+            BiometricManager.Authenticators.BIOMETRIC_WEAK,
+            BiometricManager.Authenticators.BIOMETRIC_STRONG,
             BiometricManager.Authenticators.BIOMETRIC_WEAK or
                 BiometricManager.Authenticators.DEVICE_CREDENTIAL,
             BiometricManager.Authenticators.BIOMETRIC_STRONG or
                 BiometricManager.Authenticators.DEVICE_CREDENTIAL,
-            BiometricManager.Authenticators.BIOMETRIC_WEAK,
-            BiometricManager.Authenticators.BIOMETRIC_STRONG,
             BiometricManager.Authenticators.DEVICE_CREDENTIAL,
         )
         for (mask in candidates) {

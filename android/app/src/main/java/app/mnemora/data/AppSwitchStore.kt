@@ -509,8 +509,8 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                 val current = _switches.value
                 val lastBefore = current.lastOrNull()
                 val normalized: List<AppSwitchRecord>
-                if (lastBefore != null && startTimeMs > lastBefore.startTimeMs + 2_000L && lastBefore.packageName != packageName) {
-                    // O(1) fast path for strictly forward app switches to eliminate UI/DB stalls on busy days.
+                if (lastBefore != null && startTimeMs > lastBefore.startTimeMs + 50L && lastBefore.packageName != packageName) {
+                    // O(1) fast path for strictly forward cross-app switches (even sub-second/millisecond opens).
                     val closedPrev = if (lastBefore.endTimeMs == null || lastBefore.endTimeMs > startTimeMs) {
                         lastBefore.copy(endTimeMs = startTimeMs)
                     } else lastBefore
@@ -921,11 +921,15 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         appPinSalt = cred.saltBase64
         appPinHash = cred.hashBase64
         _hasAppPin.value = true
+        // Automatically engage app lock when the user sets a Mnemora PIN so the app never opens unlocked.
+        biometricLockEnabled = true
+        _biometricLockEnabled.value = true
         dbExecutor.execute {
             synchronized(lock) {
                 runCatching {
                     dao?.setMeta(CaptureMetaEntity(META_APP_PIN_SALT, cred.saltBase64))
                     dao?.setMeta(CaptureMetaEntity(META_APP_PIN_HASH, cred.hashBase64))
+                    dao?.setMeta(CaptureMetaEntity(META_BIOMETRIC_LOCK, "1"))
                 }
             }
         }
@@ -1224,10 +1228,23 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         }
     }
 
+    private val appLabelCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     fun resolveAppLabel(packageName: String): String {
-        app.mnemora.domain.GoogleAppNameResolver.labelForPackage(packageName)?.let { return it }
+        appLabelCache[packageName]?.let { return it }
+        app.mnemora.domain.GoogleAppNameResolver.labelForPackage(packageName)?.let {
+            appLabelCache[packageName] = it
+            return it
+        }
+        if (app.mnemora.capture.AppAdapterRegistry.hasCuratedAdapter(packageName)) {
+            val curated = app.mnemora.capture.AppAdapterRegistry.forPackage(packageName).appLabel
+            if (curated.isNotBlank()) {
+                appLabelCache[packageName] = curated
+                return curated
+            }
+        }
         val pm = appContext.packageManager
-        return try {
+        val resolved = try {
             val info = pm.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(0))
             pm.getApplicationLabel(info).toString().ifBlank { packageName }
         } catch (_: NoSuchMethodError) {
@@ -1239,6 +1256,10 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         } catch (_: Throwable) {
             packageName
         }
+        if (resolved.isNotBlank() && resolved != packageName) {
+            appLabelCache[packageName] = resolved
+        }
+        return resolved
     }
 
     private fun initializeVault() {

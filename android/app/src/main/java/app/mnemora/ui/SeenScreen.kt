@@ -74,6 +74,29 @@ private enum class SeenSection { ITEMS, NOTIFICATIONS }
 
 private val QUICK_TAGS = listOf("Watch later", "Important", "Study", "Ideas", "Shopping")
 
+private val PINNED_SEEN_APPS = listOf(
+    "WhatsApp",
+    "Instagram",
+    "LinkedIn",
+    "Pinterest",
+    "Reddit",
+    "YouTube",
+)
+
+private fun matchesSelectedApp(appLabel: String, packageName: String, selectedApp: String?): Boolean {
+    if (selectedApp.isNullOrBlank()) return true
+    val target = selectedApp.lowercase()
+    val labelLower = appLabel.lowercase()
+    val pkgLower = packageName.lowercase()
+    return labelLower == target ||
+        (target == "whatsapp" && pkgLower in setOf("com.whatsapp", "com.whatsapp.w4b")) ||
+        (target == "instagram" && pkgLower == "com.instagram.android") ||
+        (target == "linkedin" && pkgLower == "com.linkedin.android") ||
+        (target == "pinterest" && pkgLower == "com.pinterest") ||
+        (target == "reddit" && pkgLower == "com.reddit.frontpage") ||
+        (target == "youtube" && pkgLower == "com.google.android.youtube")
+}
+
 private enum class SeenItemFilter(val label: String) {
     ALL("All"),
     STARRED("Starred"),
@@ -213,6 +236,7 @@ fun SeenScreen(
     var selectedNotification by remember { mutableStateOf<CapturedNotificationRecord?>(null) }
     var itemQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(SeenItemFilter.ALL) }
+    var activeApp by remember { mutableStateOf<String?>(null) }
     var activeTag by remember { mutableStateOf<String?>(null) }
     var notificationQuery by remember { mutableStateOf("") }
 
@@ -244,9 +268,22 @@ fun SeenScreen(
         }
     }
 
-    val filteredItems = remember(visibleItems, itemQuery, activeFilter, activeTag, starredIds, itemNotes, itemTags) {
+    val availableApps = remember(visibleItems, notifications, section) {
+        val discovered = if (section == SeenSection.ITEMS) {
+            visibleItems.map { it.appLabel.trim() }
+        } else {
+            notifications.map { it.appLabel.trim() }
+        }.filter { it.isNotBlank() && !it.contains('.') }
+            .distinctBy { it.lowercase() }
+            .filter { cand -> PINNED_SEEN_APPS.none { it.equals(cand, ignoreCase = true) } }
+            .sortedBy { it.lowercase() }
+        PINNED_SEEN_APPS + discovered
+    }
+
+    val filteredItems = remember(visibleItems, itemQuery, activeFilter, activeApp, activeTag, starredIds, itemNotes, itemTags) {
         val q = itemQuery.trim().lowercase()
         visibleItems.filter { item ->
+            if (!matchesSelectedApp(item.appLabel, item.packageName, activeApp)) return@filter false
             val tags = itemTags[item.id].orEmpty()
             val matchesFilter = when (activeFilter) {
                 SeenItemFilter.ALL -> true
@@ -276,8 +313,11 @@ fun SeenScreen(
         }
     }
 
-    val filteredNotifications = remember(notifications, notificationQuery) {
-        NotificationCaptureRules.filterNotifications(notifications, notificationQuery)
+    val filteredNotifications = remember(notifications, notificationQuery, activeApp) {
+        NotificationCaptureRules.filterNotifications(
+            notifications = notifications.filter { matchesSelectedApp(it.appLabel, it.packageName, activeApp) },
+            query = notificationQuery,
+        )
     }
 
     LazyColumn(
@@ -287,10 +327,41 @@ fun SeenScreen(
     ) {
         item(key = "seen-header", contentType = "header") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Seen",
-                    style = MaterialTheme.typography.headlineMedium,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Seen",
+                        style = MaterialTheme.typography.headlineMedium,
+                    )
+                    if (section == SeenSection.ITEMS && filteredItems.isNotEmpty()) {
+                        DisableSelection {
+                            OutlinedButton(
+                                onClick = {
+                                    val header = buildString {
+                                        append("Mnemora Report")
+                                        activeApp?.let { append(" · $it") }
+                                        if (activeFilter != SeenItemFilter.ALL) append(" · ${activeFilter.label}")
+                                        append(" (${filteredItems.size} items)")
+                                    }
+                                    val body = filteredItems.take(25).joinToString("\n\n") { it ->
+                                        val who = it.accountOrChannel?.takeIf { s -> s.isNotBlank() }?.let { " · $it" }.orEmpty()
+                                        val title = it.title?.takeIf { s -> s.isNotBlank() } ?: it.caption?.take(80) ?: it.contentType
+                                        val stats = it.engagement?.formatSummary()?.takeIf { s -> s.isNotBlank() }?.let { "\n   $it" }.orEmpty()
+                                        val link = it.urlOrDeepLink?.takeIf { s -> s.isNotBlank() }?.let { "\n   $it" }.orEmpty()
+                                        "• [${it.appLabel} ${it.contentType}]$who\n   $title$stats$link"
+                                    }
+                                    IntentLaunchers.shareText(context, "$header\n\n$body", "Mnemora Seen Report")
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Text("Share list", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
                 DisableSelection {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -340,6 +411,49 @@ fun SeenScreen(
                             }
                         }
                     }
+                    // Always-visible top bar of individual apps (WhatsApp, Instagram, LinkedIn, Pinterest, Reddit, YouTube + others).
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item(key = "app-chip-all") {
+                            val totalCount = if (section == SeenSection.ITEMS) visibleItems.size else notifications.size
+                            FilterChip(
+                                selected = activeApp == null,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    activeApp = null
+                                },
+                                label = {
+                                    Text(
+                                        text = "All apps ($totalCount)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                    )
+                                },
+                            )
+                        }
+                        items(availableApps, key = { "app-chip-$it" }) { appName ->
+                            val count = remember(visibleItems, notifications, section, appName) {
+                                if (section == SeenSection.ITEMS) {
+                                    visibleItems.count { matchesSelectedApp(it.appLabel, it.packageName, appName) }
+                                } else {
+                                    notifications.count { matchesSelectedApp(it.appLabel, it.packageName, appName) }
+                                }
+                            }
+                            FilterChip(
+                                selected = activeApp.equals(appName, ignoreCase = true),
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    activeApp = if (activeApp.equals(appName, ignoreCase = true)) null else appName
+                                },
+                                label = {
+                                    Text(
+                                        text = if (count > 0) "$appName ($count)" else appName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                    )
+                                },
+                            )
+                        }
+                    }
                 }
                 if (autoFindRunning) {
                     AutoFindStatusBanner(
@@ -356,7 +470,7 @@ fun SeenScreen(
                 }
                 Text(
                     text = if (section == SeenSection.ITEMS) {
-                        "Videos, reels, posts, stories, ads, chats, and photos saved permanently on-device. Tap any card to star, tag, add a note, share, or auto-find."
+                        "Videos, reels, posts, stories, ads, chats, and photos saved permanently on-device. Filter by app above or tap any card to star, tag, share, or auto-find."
                     } else {
                         "Incoming notifications saved locally with exact app, sender, text, conversation, channel, and time. OTP/verification codes are hidden automatically."
                     },
@@ -1287,6 +1401,7 @@ fun ScreenItemDetailDialog(
                                                 contactName = waContact,
                                                 messageSnippet = activeItem.caption,
                                                 packageName = activeItem.packageName,
+                                                contentType = activeItem.contentType,
                                             )
                                         } else {
                                             IntentLaunchers.searchInApp(
@@ -1313,6 +1428,11 @@ fun ScreenItemDetailDialog(
                                 !activeItem.title.isNullOrBlank() ||
                                 !activeItem.caption.isNullOrBlank()
                             ) {
+                                Text(
+                                    text = "Will compare: ${app.mnemora.domain.EngagementMetricsRules.formatTargetChecklist(activeItem.engagement)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                                )
                                 Button(
                                     onClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)

@@ -38,6 +38,7 @@ class MnemoraAccessibilityService : AccessibilityService() {
 
     private var activeItem: ScreenItemRecord? = null
     private var activeSignature: String? = null
+    private var lastRecordedPackage: String? = null
     private var lastContentInspectMs: Long = 0L
     private var lastScreenshotMs: Long = 0L
     private var lastMediaRefreshMs: Long = 0L
@@ -53,6 +54,7 @@ class MnemoraAccessibilityService : AccessibilityService() {
             val nowMs = System.currentTimeMillis()
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
+                    lastRecordedPackage = null
                     closeActiveItem(nowMs)
                     if (::store.isInitialized) {
                         store.closeOpenAppSession(nowMs)
@@ -127,14 +129,16 @@ class MnemoraAccessibilityService : AccessibilityService() {
         val userExcluded = store.getUserExcludedPackages()
 
         // Close the current item on EVERY app change (including excluded apps & Mnemora itself).
-        if (ev.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+        val packageChanged = eventPkg != lastRecordedPackage
+        if ((ev.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || packageChanged) &&
             ScreenItemRules.shouldCloseActiveItemOnAppChange(activeItem?.packageName, eventPkg, keyboardPkg)
         ) {
             closeActiveItem(nowMs)
         }
 
         if (eventPkg == packageName) {
-            if (ev.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            if (ev.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || packageChanged) {
+                lastRecordedPackage = eventPkg
                 store.closeOpenAppSession(nowMs)
             }
             return
@@ -143,14 +147,16 @@ class MnemoraAccessibilityService : AccessibilityService() {
         if (keyboardPkg != null && eventPkg == keyboardPkg) return
 
         if (AppAdapterRegistry.isExcludedPackage(eventPkg, userExcluded)) {
-            if (ev.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            if (ev.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || packageChanged) {
+                lastRecordedPackage = eventPkg
                 closeActiveItem(nowMs)
                 store.closeOpenAppSession(nowMs)
             }
             return
         }
 
-        if (ev.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+        if (ev.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || packageChanged) {
+            lastRecordedPackage = eventPkg
             val recorded = store.recordAppSwitch(
                 packageName = eventPkg,
                 startTimeMs = nowMs,
@@ -161,10 +167,11 @@ class MnemoraAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Fast throttling so even millisecond-brief app opens, reels, stories, and swipes are caught.
+        // Ultra-fast throttling so millisecond-brief app opens, reels, stories, and swipes are caught.
         val autoFindOn = AutoFindController.isActive()
         val minThrottleMs = if (autoFindOn) AUTO_FIND_THROTTLE_MS else CONTENT_THROTTLE_MS
-        if (ev.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+        if (!packageChanged &&
+            ev.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
             ev.eventType != AccessibilityEvent.TYPE_VIEW_CLICKED &&
             nowMs - lastContentInspectMs < minThrottleMs
         ) {
@@ -245,11 +252,16 @@ class MnemoraAccessibilityService : AccessibilityService() {
             }
 
             val adapter = AppAdapterRegistry.forPackage(windowPkg)
+            val resolvedAppLabel = if (AppAdapterRegistry.hasCuratedAdapter(windowPkg)) {
+                adapter.appLabel
+            } else {
+                store.resolveAppLabel(windowPkg)
+            }
             if (store.isCaptureCheckArmed()) {
                 val report = org.json.JSONObject().apply {
                     put("eventPkg", eventPkg)
                     put("windowPkg", windowPkg)
-                    put("appLabel", adapter.appLabel)
+                    put("appLabel", resolvedAppLabel)
                     put("nodesVisited", inspectedCount)
                     put("elapsedMs", elapsedMs)
                     put("mediaBoundsCount", mediaBounds.size)
@@ -260,6 +272,13 @@ class MnemoraAccessibilityService : AccessibilityService() {
                 store.saveCaptureCheckReport(report)
             }
             var extracted = adapter.extract(texts, viewIds)
+            if (!AppAdapterRegistry.hasCuratedAdapter(windowPkg) &&
+                resolvedAppLabel.isNotBlank() &&
+                resolvedAppLabel != windowPkg &&
+                extracted.appLabel == adapter.appLabel
+            ) {
+                extracted = extracted.copy(appLabel = resolvedAppLabel)
+            }
             if (extracted.isIncognito) {
                 closeActiveItem(nowMs)
                 return
@@ -658,12 +677,12 @@ class MnemoraAccessibilityService : AccessibilityService() {
     }
 
     companion object {
-        private const val CONTENT_THROTTLE_MS = 100L
-        private const val AUTO_FIND_THROTTLE_MS = 60L
-        private const val MEDIA_REFRESH_THROTTLE_MS = 800L
-        private const val SCREENSHOT_THROTTLE_MS = 350L
-        private const val SCREENSHOT_SETTLE_DELAY_MS = 80L
+        private const val CONTENT_THROTTLE_MS = 35L
+        private const val AUTO_FIND_THROTTLE_MS = 35L
+        private const val MEDIA_REFRESH_THROTTLE_MS = 700L
+        private const val SCREENSHOT_THROTTLE_MS = 300L
+        private const val SCREENSHOT_SETTLE_DELAY_MS = 65L
         private const val MAX_NODES_PER_PASS = 500
-        private const val AUTO_FIND_MAX_NODES = 650
+        private const val AUTO_FIND_MAX_NODES = 700
     }
 }

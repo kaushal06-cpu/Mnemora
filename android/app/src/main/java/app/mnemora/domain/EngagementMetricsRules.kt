@@ -256,7 +256,14 @@ object EngagementMetricsRules {
             val prev = cleaned.getOrNull(i - 1)
 
             val kind = classifyMetricKeyword(curLower) ?: continue
-            val count = extractBareCount(next) ?: extractBareCount(prev) ?: continue
+            val count = extractBareCount(next)
+                ?: extractBareCount(prev)
+                ?: run {
+                    val mid = next?.lowercase(Locale.US)?.trim().orEmpty()
+                    val isConnector = mid.isEmpty() || mid in setOf("button", "icon", "count", "number", "tab", "item")
+                    if (isConnector) extractBareCount(cleaned.getOrNull(i + 2)) else null
+                }
+                ?: continue
             when (kind) {
                 "likes" -> if (likes == null) likes = count
                 "comments" -> if (comments == null) comments = count
@@ -319,6 +326,7 @@ object EngagementMetricsRules {
 
             if (likes == null && (
                     id.contains("like_count") || id.contains("likes_count") || id.contains("like_button") ||
+                        id.contains("clips_like") || id.contains("reel_like") || id.contains("like_text") ||
                         id.contains("reaction_count") || id.contains("upvote") || id.contains("digg_count") ||
                         id.contains("reel_player_like") || id.contains("text_like") || id.contains("row_feed_button_like") ||
                         id.contains("inline_like") || id.contains("feedback_like") || id.contains("vote_count")
@@ -328,6 +336,7 @@ object EngagementMetricsRules {
             }
             if (comments == null && (
                     id.contains("comment_count") || id.contains("comments_count") || id.contains("comment_button") ||
+                        id.contains("clips_comment") || id.contains("reel_comment") || id.contains("row_feed_button_comment") ||
                         id.contains("reply_count") || id.contains("reel_player_comment") || id.contains("inline_reply") ||
                         id.contains("row_feed_comment") || id.contains("comment_text")
                     )
@@ -336,16 +345,18 @@ object EngagementMetricsRules {
             }
             if (shares == null && (
                     id.contains("share_count") || id.contains("shares_count") || id.contains("direct_share") ||
-                        id.contains("send_count") || id.contains("share_button") || id.contains("reel_player_share") ||
-                        id.contains("inline_share")
+                        id.contains("clips_share") || id.contains("reel_share") || id.contains("share_text") ||
+                        id.contains("row_feed_button_share") || id.contains("send_count") || id.contains("share_button") ||
+                        id.contains("reel_player_share") || id.contains("inline_share")
                     )
             ) {
                 shares = extractBareCount(value) ?: matchFirst(value, sharesPatterns)
             }
             if (reposts == null && (
                     id.contains("repost_count") || id.contains("reposts_count") || id.contains("reshare_count") ||
-                        id.contains("retweet_count") || id.contains("repost_button") || id.contains("inline_retweet") ||
-                        id.contains("repost_text")
+                        id.contains("clips_repost") || id.contains("reel_repost") || id.contains("row_feed_button_repost") ||
+                        id.contains("reshare_button") || id.contains("retweet_count") || id.contains("repost_button") ||
+                        id.contains("inline_retweet") || id.contains("repost_text")
                     )
             ) {
                 reposts = extractBareCount(value) ?: matchFirst(value, repostsPatterns)
@@ -385,6 +396,17 @@ object EngagementMetricsRules {
         addOne("S", target?.shares, target?.sharesRaw, live?.shares, live?.sharesRaw)
         addOne("R", target?.reposts, target?.repostsRaw, live?.reposts, live?.repostsRaw)
         return parts.joinToString(" · ")
+    }
+
+    /** Formats a concise checklist of saved engagement numbers Auto-Find will compare. */
+    fun formatTargetChecklist(target: EngagementMetrics?): String {
+        if (target == null || target.isEmpty()) return "No likes/comments/shares/reposts captured yet"
+        return buildList {
+            target.likes?.let { add("Likes: ${target.likesRaw ?: it}") }
+            target.comments?.let { add("Comments: ${target.commentsRaw ?: it}") }
+            target.shares?.let { add("Shares: ${target.sharesRaw ?: it}") }
+            target.reposts?.let { add("Reposts: ${target.repostsRaw ?: it}") }
+        }.joinToString(" · ")
     }
 
     fun isAbbreviatedRaw(raw: String?): Boolean {

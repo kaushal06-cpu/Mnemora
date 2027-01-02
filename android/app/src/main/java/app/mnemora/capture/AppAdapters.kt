@@ -143,7 +143,16 @@ object AppAdapterRegistry {
         xAdapter("X", setOf("com.twitter.android")),
         tiktokAdapter("TikTok", setOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill")),
         spotifyAdapter("Spotify", setOf("com.spotify.music")),
+        chatAdapter("Messenger", setOf("com.facebook.orca")),
+        generalAdapter("Snapchat", setOf("com.snapchat.android")),
+        generalAdapter("Discord", setOf("com.discord")),
+        generalAdapter("GitHub", setOf("com.github.android")),
+        generalAdapter("Notion", setOf("notion.id")),
+        generalAdapter("Quora", setOf("com.quora.android")),
     )
+
+    fun hasCuratedAdapter(packageName: String): Boolean =
+        adapters.any { packageName in it.packageNames }
 
     fun forPackage(packageName: String): AppAdapter =
         adapters.firstOrNull { packageName in it.packageNames }

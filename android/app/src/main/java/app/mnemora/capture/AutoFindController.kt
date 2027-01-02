@@ -62,6 +62,11 @@ object AutoFindController {
         var returnBackAttempts: Int = 0,
         var waSearchClicked: Boolean = false,
         var waQueryTyped: Boolean = false,
+        var waCheckedUpdatesTab: Boolean = false,
+        var waUpdatesTabTapped: Boolean = false,
+        var waPreferUpdatesTab: Boolean = false,
+        var waSearchMisses: Int = 0,
+        var waUpdatesScrolls: Int = 0,
         var waAttempts: Int = 0,
         var inTargetAccountSession: Boolean = false,
         var lastFingerprint: String? = null,
@@ -78,9 +83,9 @@ object AutoFindController {
     private const val LAUNCH_GRACE_MS = 4_000L
     private const val ACTION_PACE_MS = 850L
     private const val SETTLE_RECHECK_MS = 680L
-    private const val MAX_SCROLLS_PER_TAB = 10
-    private const val MAX_TOTAL_SCROLLS = 24
-    private const val MAX_NODES = 650
+    private const val MAX_SCROLLS_PER_TAB = 12
+    private const val MAX_TOTAL_SCROLLS = 28
+    private const val MAX_NODES = 750
 
     private val lock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -113,6 +118,7 @@ object AutoFindController {
         contactName: String,
         messageSnippet: String? = null,
         packageName: String? = null,
+        contentType: String = "chat",
     ): Boolean {
         val cleanContact = contactName.trim()
         if (cleanContact.isBlank()) {
@@ -128,11 +134,18 @@ object AutoFindController {
             return IntentLaunchers.openApp(context, pkg, "WhatsApp")
         }
 
+        val lowerType = contentType.lowercase()
+        val lowerHint = messageSnippet.orEmpty().lowercase()
+        val preferUpdatesTab = lowerType in setOf("story", "status", "channel", "update") ||
+            lowerHint.contains("channel") ||
+            lowerHint.contains("following") ||
+            lowerHint.contains("status update")
+
         val nowMs = System.currentTimeMillis()
         val target = AutoFindTarget(
             packageName = pkg,
             appLabel = "WhatsApp",
-            contentType = "chat",
+            contentType = contentType,
             accountOrChannel = cleanContact,
             title = cleanContact,
             caption = messageSnippet,
@@ -149,11 +162,16 @@ object AutoFindController {
                 startedAtMs = nowMs,
                 tabsToScan = emptyList(),
                 lastActionMs = nowMs,
+                waPreferUpdatesTab = preferUpdatesTab,
                 inTargetAccountSession = true,
             )
             _isRunning.value = true
             _lastBestCandidate.value = null
-            _statusMessage.value = "Opening WhatsApp chat with $cleanContact…"
+            _statusMessage.value = if (preferUpdatesTab) {
+                "Opening WhatsApp Updates for $cleanContact…"
+            } else {
+                "Opening WhatsApp chat with $cleanContact…"
+            }
         }
         val opened = IntentLaunchers.openApp(context, pkg, "WhatsApp")
         if (!opened) {
@@ -174,6 +192,7 @@ object AutoFindController {
                     contactName = contact,
                     messageSnippet = target.caption,
                     packageName = target.packageName,
+                    contentType = target.contentType,
                 )
             }
         }
@@ -425,59 +444,93 @@ object AutoFindController {
             return false
         }
 
-        // 1. Already inside the exact chat conversation!
+        // 1. If WhatsApp accidentally popped open the contact profile-photo preview, close it immediately!
+        if (AutoFindMatcher.isWhatsAppProfilePhotoDialog(visibleTexts, viewIds)) {
+            _statusMessage.value = "Closing profile photo preview…"
+            return service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+        }
+
+        // 2. Already inside the exact chat or channel conversation!
         if (AutoFindMatcher.isWhatsAppConversationOpen(contact, visibleTexts, viewIds)) {
+            val tabLabel = if (session.waCheckedUpdatesTab) "Updates" else "Chats"
             _lastBestCandidate.value = AutoFindCandidateSummary(
                 appLabel = "WhatsApp",
-                contentType = "chat",
-                tabName = "Chats",
+                contentType = session.target.contentType,
+                tabName = tabLabel,
                 matchedFields = listOf("contact"),
                 targetEngagement = null,
                 liveEngagement = null,
-                comparisonLine = "Opened chat: $contact",
+                comparisonLine = "Opened: $contact ($tabLabel)",
                 score = 10.0,
                 exactMatch = true,
             )
-            cancel(service, "Opened WhatsApp chat: $contact")
+            cancel(service, "Opened WhatsApp: $contact")
             return true
         }
 
         session.waAttempts++
-        if (session.waAttempts > 12) {
+        if (session.waAttempts > 18) {
             cancel(service, "Could not find \"$contact\" automatically — name copied, paste in WhatsApp search.")
             return false
         }
 
-        // 2. If a matching chat row is already visible in the Chats list or search results, tap it!
+        val dm = service.resources.displayMetrics
+        val rowRect = Rect()
+
+        // 3. For Status/Channel/Following items, jump to the Updates / Status tab FIRST.
+        if (session.waPreferUpdatesTab && !session.waCheckedUpdatesTab) {
+            session.waCheckedUpdatesTab = true
+            if (tryClickWhatsAppUpdatesTab(root)) {
+                session.waUpdatesTabTapped = true
+                session.waSearchClicked = false
+                session.waQueryTyped = false
+                _statusMessage.value = "Opening Updates / Status tab for $contact…"
+                return true
+            }
+        }
+
+        // 4. Find a matching chat/channel/status row while STRICTLY skipping avatars & profile photos!
         val chatRow = findFirstMatchingNode(root) { node ->
             if (!runCatching { node.isVisibleToUser }.getOrDefault(true)) return@findFirstMatchingNode false
             val isEditable = node.isEditable || node.className?.toString()?.contains("EditText", ignoreCase = true) == true
             if (isEditable) return@findFirstMatchingNode false
             val id = node.viewIdResourceName.orEmpty().lowercase()
+            val cls = node.className?.toString().orEmpty()
+            node.getBoundsInScreen(rowRect)
+            if (AutoFindMatcher.isWhatsAppAvatarOrPhotoNode(cls, id, rowRect.right, dm.widthPixels)) {
+                return@findFirstMatchingNode false
+            }
             val text = node.text?.toString()?.trim().orEmpty()
             val desc = node.contentDescription?.toString()?.trim().orEmpty()
             if (text.isEmpty() && desc.isEmpty()) return@findFirstMatchingNode false
             if (id.contains("search_src_text") || id.contains("toolbar_title")) return@findFirstMatchingNode false
+            val isHeaderTab = AutoFindMatcher.isWhatsAppUpdatesTabNode(text, desc, id) ||
+                text.lowercase() in setOf("chats", "calls", "communities", "channels", "following", "status", "updates")
+            if (isHeaderTab) return@findFirstMatchingNode false
+
             val isRowId = id.contains("conversations_row_contact_name") ||
                 id.contains("contact_name") ||
+                id.contains("newsletter_name") ||
+                id.contains("channel_name") ||
+                id.contains("title") ||
                 id.contains("result_list")
             val candidateHit = AutoFindMatcher.matchesWhatsAppChatName(contact, text) ||
                 AutoFindMatcher.matchesWhatsAppChatName(contact, desc)
-            candidateHit && (isRowId || session.waQueryTyped || !id.contains("menuitem"))
+            candidateHit && (isRowId || session.waQueryTyped || session.waCheckedUpdatesTab || !id.contains("menuitem"))
         }
         if (chatRow != null) {
             val clicked = try {
-                performClickOrParent(chatRow)
+                clickWhatsAppRowSafely(service, chatRow, dm.widthPixels)
             } finally {
                 if (chatRow !== root) runCatching { chatRow.recycle() }
             }
             if (clicked) {
-                _statusMessage.value = "Opening chat with $contact…"
+                _statusMessage.value = "Opening $contact…"
                 return true
             }
         }
 
-        // 3. Otherwise open WhatsApp Search and type the exact contact/group name.
+        // 5. Try WhatsApp Search (covers Chats + Channels). If search yields no match, fall through to Updates/Status tab.
         if (!session.waSearchClicked) {
             _statusMessage.value = "Opening WhatsApp search…"
             val searchNode = findFirstMatchingNode(root) { node ->
@@ -514,7 +567,7 @@ object AutoFindController {
             }
         }
 
-        if (!session.waQueryTyped) {
+        if (session.waSearchClicked && !session.waQueryTyped) {
             _statusMessage.value = "Typing \"$contact\" in WhatsApp…"
             val editNode = findFirstMatchingNode(root) { node ->
                 node.isEditable ||
@@ -534,12 +587,89 @@ object AutoFindController {
                 }
                 if (ok) {
                     session.waQueryTyped = true
+                    session.waSearchMisses = 0
                     return true
                 }
             }
         }
 
+        // 6. If Search didn't find the contact/channel after a couple of passes, close Search and check Updates / Status tab!
+        if (session.waQueryTyped && !session.waCheckedUpdatesTab) {
+            session.waSearchMisses++
+            if (session.waSearchMisses >= 2) {
+                session.waSearchClicked = false
+                session.waQueryTyped = false
+                session.waCheckedUpdatesTab = true
+                _statusMessage.value = "Checking Updates / Following tab for $contact…"
+                // Press back to exit Search bar, next pass will tap Updates/Status tab.
+                return service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+            }
+        }
+
+        // 7. Navigate to Updates / Status tab (once) and scroll down to locate Following/Channels rows.
+        if (session.waCheckedUpdatesTab) {
+            if (!session.waUpdatesTabTapped && tryClickWhatsAppUpdatesTab(root)) {
+                session.waUpdatesTabTapped = true
+                _statusMessage.value = "Switching to Updates / Status tab…"
+                return true
+            }
+            if (session.waUpdatesScrolls < 4) {
+                session.waUpdatesScrolls++
+                _statusMessage.value = "Scanning Updates / Following for $contact (${session.waUpdatesScrolls}/4)…"
+                return dispatchVerticalSwipeUp(service, dm.widthPixels, dm.heightPixels)
+            }
+        } else if (session.waAttempts >= 3 && !session.waUpdatesTabTapped && tryClickWhatsAppUpdatesTab(root)) {
+            session.waCheckedUpdatesTab = true
+            session.waUpdatesTabTapped = true
+            _statusMessage.value = "Checking Updates / Status tab for $contact…"
+            return true
+        }
+
         return false
+    }
+
+    private fun tryClickWhatsAppUpdatesTab(root: AccessibilityNodeInfo): Boolean {
+        val tabNode = findFirstMatchingNode(root) { node ->
+            if (!runCatching { node.isVisibleToUser }.getOrDefault(true)) return@findFirstMatchingNode false
+            val text = node.text?.toString().orEmpty()
+            val desc = node.contentDescription?.toString().orEmpty()
+            val id = node.viewIdResourceName.orEmpty()
+            AutoFindMatcher.isWhatsAppUpdatesTabNode(text, desc, id)
+        } ?: return false
+        return try {
+            if (runCatching { tabNode.isSelected }.getOrDefault(false)) {
+                false
+            } else {
+                performClickOrParent(tabNode)
+            }
+        } finally {
+            if (tabNode !== root) runCatching { tabNode.recycle() }
+        }
+    }
+
+    /**
+     * Opens a WhatsApp chat/channel row WITHOUT ever hitting the left avatar photo (which triggers
+     * the profile-photo preview popup). Uses a center-right tap fallback on the row's Y band.
+     */
+    private fun clickWhatsAppRowSafely(
+        service: AccessibilityService,
+        node: AccessibilityNodeInfo,
+        screenW: Int,
+    ): Boolean {
+        val rect = Rect()
+        runCatching { node.getBoundsInScreen(rect) }
+        val isSafeTextArea = rect.right > (screenW * 0.25f) && rect.centerY() > 0
+        if (isSafeTextArea && node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            return true
+        }
+        // Prefer tapping the text area (center-right) of the row via gesture so avatar ImageViews are avoided.
+        if (isSafeTextArea) {
+            val safeX = maxOf(rect.centerX().toFloat(), screenW * 0.42f)
+                .coerceAtMost(screenW * 0.85f)
+            val safeY = rect.centerY().toFloat()
+            if (dispatchTap(service, safeX, safeY)) return true
+        }
+        return performClickOrParent(node)
     }
 
     private fun handleOpenSearch(
@@ -1006,17 +1136,23 @@ object AutoFindController {
             visited++
             try {
                 if (runCatching { node.isPassword }.getOrDefault(false)) continue
+                var emitSelf = true
                 if (!isRoot) {
                     val visible = runCatching { node.isVisibleToUser }.getOrDefault(true)
                     if (!visible) continue
                     runCatching { node.getBoundsInScreen(rect) }
-                    val offScreen = rect.width() <= 0 || rect.height() <= 0 ||
+                    val hasBounds = rect.width() > 0 && rect.height() > 0
+                    val strictlyOffScreen = hasBounds && (
                         rect.bottom <= 0 || rect.top >= screenH ||
-                        rect.right <= 0 || rect.left >= screenW
-                    if (offScreen) continue
+                            rect.right <= 0 || rect.left >= screenW
+                        )
+                    // Only prune entire subtree when positive bounds sit strictly outside the viewport.
+                    // Wrapper ViewGroups reporting (0,0,0,0) on some OEM ROMs may still hold visible reel counters.
+                    if (strictlyOffScreen) continue
+                    if (!hasBounds) emitSelf = false
                 }
-                val text = runCatching { node.text?.toString()?.trim() }.getOrNull()
-                val desc = runCatching { node.contentDescription?.toString()?.trim() }.getOrNull()
+                val text = if (emitSelf) runCatching { node.text?.toString()?.trim() }.getOrNull() else null
+                val desc = if (emitSelf) runCatching { node.contentDescription?.toString()?.trim() }.getOrNull() else null
                 val id = runCatching { node.viewIdResourceName }.getOrNull()
                 if (!text.isNullOrEmpty()) {
                     texts.add(text)

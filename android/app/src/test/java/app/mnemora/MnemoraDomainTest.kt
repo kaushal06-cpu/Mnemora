@@ -1871,4 +1871,78 @@ class MnemoraDomainTest {
         assertEquals(release, AppUpdateRules.selectApkAsset(listOf(debug, release)))
         assertEquals(debug, AppUpdateRules.selectApkAsset(listOf(debug)))
     }
+
+    @Test
+    fun whatsappAvatarSafetyUpdatesTabAndReelPairLookaheadWork() {
+        assertTrue(
+            AutoFindMatcher.isWhatsAppAvatarOrPhotoNode(
+                className = "android.widget.ImageView",
+                viewId = "com.whatsapp:id/contact_photo",
+                rightPx = 180,
+                screenWidthPx = 1080,
+            ),
+        )
+        assertTrue(
+            AutoFindMatcher.isWhatsAppAvatarOrPhotoNode(
+                className = "android.view.View",
+                viewId = "com.whatsapp:id/row_content",
+                rightPx = 160,
+                screenWidthPx = 1080,
+            ),
+        )
+        assertFalse(
+            AutoFindMatcher.isWhatsAppAvatarOrPhotoNode(
+                className = "android.widget.TextView",
+                viewId = "com.whatsapp:id/conversations_row_contact_name",
+                rightPx = 720,
+                screenWidthPx = 1080,
+            ),
+        )
+
+        assertTrue(
+            AutoFindMatcher.isWhatsAppProfilePhotoDialog(
+                visibleTexts = listOf("Alice", "Message", "Voice call", "Video call", "Info"),
+                viewIds = emptyMap(),
+            ),
+        )
+        assertFalse(
+            AutoFindMatcher.isWhatsAppProfilePhotoDialog(
+                visibleTexts = listOf("Alice", "Message", "Voice call", "Video call", "Info"),
+                viewIds = mapOf("com.whatsapp:id/entry" to ""),
+            ),
+        )
+
+        assertTrue(AutoFindMatcher.isWhatsAppUpdatesTabNode("Updates", "", ""))
+        assertTrue(AutoFindMatcher.isWhatsAppUpdatesTabNode("", "Status tab", ""))
+        assertTrue(AutoFindMatcher.isWhatsAppUpdatesTabNode("", "", "com.whatsapp:id/updates_tab"))
+        assertFalse(AutoFindMatcher.isWhatsAppUpdatesTabNode("Chats", "Chats tab", ""))
+
+        val withConnector = EngagementMetricsRules.extractFromOrderedPairs(
+            listOf("Like", "button", "14.2K", "Comment", "icon", "512", "Share", "button", "99", "Repost", "count", "21"),
+        )
+        assertEquals(14_200L, withConnector.likes)
+        assertEquals(512L, withConnector.comments)
+        assertEquals(99L, withConnector.shares)
+        assertEquals(21L, withConnector.reposts)
+        assertTrue(EngagementMetricsRules.formatTargetChecklist(withConnector).contains("Likes: 14.2K"))
+
+        val target = AutoFindTarget(
+            packageName = "com.instagram.android",
+            appLabel = "Instagram",
+            contentType = "reel",
+            accountOrChannel = "@chef_maya",
+            title = null,
+            caption = "Crispy tofu bowl",
+            targetEngagement = withConnector,
+            searchQuery = null,
+        )
+        val compactMatched = AutoFindMatcher.scoreCandidate(
+            target = target,
+            visibleTexts = listOf("Chef Maya", "Crispy tofu bowl"),
+            liveEngagement = withConnector,
+            allowEngagementOnlyInAccount = false,
+        )
+        assertTrue(compactMatched.isExactMatch)
+        assertTrue("account" in compactMatched.matchedFields)
+    }
 }

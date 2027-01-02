@@ -1823,6 +1823,14 @@ private fun Phase5PrivacyControlsCard(
                     color = if (ok) Verdigris else MaterialTheme.colorScheme.error,
                 )
             }
+            if (biometricEnabled || hasAppPin) {
+                Button(
+                    onClick = { hostActivity?.lockNow() },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Lock Mnemora now")
+                }
+            }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
 
@@ -2629,12 +2637,19 @@ private fun AppUpdatesCard(
                         AppUpdateManager.checkForUpdateAsync(
                             context = context,
                             force = true,
-                            autoDownloadOnWifi = false,
-                            autoInstallWhenReady = false,
+                            autoDownloadOnWifi = true,
+                            autoDownloadOnAnyNetwork = true,
+                            autoInstallWhenReady = true,
                         )
                     },
                 ) {
-                    Text(if (updateState.status == UpdateStatus.CHECKING) "Checking…" else "Check now")
+                    Text(
+                        when (updateState.status) {
+                            UpdateStatus.CHECKING -> "Checking…"
+                            UpdateStatus.DOWNLOADING -> "Updating…"
+                            else -> "Check & update"
+                        },
+                    )
                 }
                 if (updateState.status == UpdateStatus.READY_TO_INSTALL) {
                     Button(onClick = { handleInstallClick(context) }) {

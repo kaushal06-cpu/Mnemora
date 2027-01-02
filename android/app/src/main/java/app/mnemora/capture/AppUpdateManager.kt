@@ -147,6 +147,7 @@ object AppUpdateManager {
         context: Context,
         force: Boolean = false,
         autoDownloadOnWifi: Boolean = false,
+        autoDownloadOnAnyNetwork: Boolean = false,
         autoInstallWhenReady: Boolean = false,
     ) {
         val appCtx = context.applicationContext
@@ -155,6 +156,7 @@ object AppUpdateManager {
                 context = appCtx,
                 force = force,
                 autoDownloadOnWifi = autoDownloadOnWifi,
+                autoDownloadOnAnyNetwork = autoDownloadOnAnyNetwork,
                 autoInstallWhenReady = autoInstallWhenReady,
             )
         }.apply {
@@ -167,6 +169,7 @@ object AppUpdateManager {
         context: Context,
         force: Boolean = false,
         autoDownloadOnWifi: Boolean = false,
+        autoDownloadOnAnyNetwork: Boolean = false,
         autoInstallWhenReady: Boolean = false,
     ): AppUpdateInfo? {
         val appCtx = context.applicationContext
@@ -242,8 +245,12 @@ object AppUpdateManager {
                         "Build #${info.buildNumber} uses a different signing key. Configure the repo keystore secret in GitHub Actions for seamless updates, or reinstall once."
                     },
                 )
-                if (signatureOk && autoInstallWhenReady && canSilentSelfUpdate(appCtx)) {
-                    installReadyApk(appCtx, silentAttempt = true)
+                if (signatureOk && autoInstallWhenReady) {
+                    if (canSilentSelfUpdate(appCtx)) {
+                        installReadyApk(appCtx, silentAttempt = true)
+                    } else if (isAppInForeground) {
+                        installReadyApk(appCtx, silentAttempt = false)
+                    }
                 }
             } else {
                 _state.value = _state.value.copy(
@@ -256,7 +263,8 @@ object AppUpdateManager {
                     lastCheckedMs = nowMs,
                     statusMessage = "New Build #${info.buildNumber} available on GitHub.",
                 )
-                if (autoDownloadOnWifi && isOnUnmeteredWifi(appCtx)) {
+                val shouldDownloadNow = autoDownloadOnAnyNetwork || (autoDownloadOnWifi && isOnUnmeteredWifi(appCtx))
+                if (shouldDownloadNow) {
                     downloadUpdateInternal(
                         context = appCtx,
                         info = info,

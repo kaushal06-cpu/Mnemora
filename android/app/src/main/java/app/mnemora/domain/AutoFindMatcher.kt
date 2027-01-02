@@ -237,10 +237,13 @@ object AutoFindMatcher {
         var accountMatched = false
         if (targetAccount != null) {
             val bare = targetAccount.removePrefix("@")
+            val compactBare = bare.replace(Regex("""[^a-z0-9]"""), "")
             val compactJoined = joined.replace(" ", "")
+            val compactAlphaNum = joined.replace(Regex("""[^a-z0-9]"""), "")
             if (joined.contains(targetAccount) ||
                 joined.contains(bare) ||
-                (bare.length >= 4 && compactJoined.contains(bare))
+                (bare.length >= 4 && compactJoined.contains(bare)) ||
+                (compactBare.length >= 4 && compactAlphaNum.contains(compactBare))
             ) {
                 accountMatched = true
                 score += 4.0
@@ -496,5 +499,66 @@ object AutoFindMatcher {
             l == "message" || l == "type a message" || l == "voice message"
         }
         return hasComposer && visibleTexts.take(8).any { matchesWhatsAppChatName(targetContact, it) }
+    }
+
+    /**
+     * Rejects WhatsApp avatar / profile photo views so Auto-Find NEVER opens the contact photo
+     * popup instead of opening the actual chat or channel.
+     */
+    fun isWhatsAppAvatarOrPhotoNode(
+        className: String,
+        viewId: String,
+        rightPx: Int,
+        screenWidthPx: Int,
+    ): Boolean {
+        val lowerClass = className.lowercase(Locale.US)
+        if (lowerClass.contains("imageview") || lowerClass.contains("imagebutton")) return true
+        val lowerId = viewId.lowercase(Locale.US)
+        if (lowerId.contains("contact_photo") ||
+            lowerId.contains("profile_pic") ||
+            lowerId.contains("avatar") ||
+            lowerId.contains("thumbnail") ||
+            lowerId.contains("row_photo") ||
+            lowerId.contains("chat_photo") ||
+            lowerId.contains("picture")
+        ) {
+            return true
+        }
+        // On WhatsApp lists, the avatar column sits in the leftmost ~22% of the screen.
+        return screenWidthPx > 0 && rightPx > 0 && rightPx < (screenWidthPx * 0.22f).toInt()
+    }
+
+    /**
+     * True when WhatsApp is showing a quick contact profile-photo preview dialog instead of a chat.
+     */
+    fun isWhatsAppProfilePhotoDialog(
+        visibleTexts: List<String>,
+        viewIds: Map<String, String>,
+    ): Boolean {
+        val hasPopupId = viewIds.keys.any { raw ->
+            val id = raw.lowercase(Locale.US)
+            id.contains("quick_contact") || id.contains("profile_photo_view") || id.contains("picture_preview")
+        }
+        if (hasPopupId) return true
+        val lower = visibleTexts.map { it.trim().lowercase(Locale.US) }.toSet()
+        val hasChatActions = listOf("message", "voice call", "video call", "info").count { it in lower } >= 3
+        val hasComposer = viewIds.keys.any { it.lowercase(Locale.US).contains("entry") }
+        return hasChatActions && !hasComposer && visibleTexts.size <= 14
+    }
+
+    /**
+     * True when a node represents WhatsApp's Updates / Status / Channels bottom tab.
+     */
+    fun isWhatsAppUpdatesTabNode(text: String, desc: String, viewId: String): Boolean {
+        val t = text.trim().lowercase(Locale.US)
+        val d = desc.trim().lowercase(Locale.US)
+        val id = viewId.lowercase(Locale.US)
+        if (id.contains("updates_tab") || id.contains("status_tab") || id.contains("tab_updates") || id.contains("tab_status")) {
+            return true
+        }
+        return t == "updates" || t == "status" ||
+            d == "updates" || d == "status" ||
+            d.startsWith("updates,") || d.startsWith("status,") ||
+            d.contains("updates tab") || d.contains("status tab")
     }
 }
