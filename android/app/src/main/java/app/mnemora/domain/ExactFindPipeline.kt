@@ -221,6 +221,57 @@ object ExactFindActionSafety {
         if (forbiddenTextPrefixes.any { p -> t.startsWith(p) || d.startsWith(p) }) return true
         return false
     }
+
+    private val storyRingIdHints = listOf(
+        "profile_header_avatar",
+        "row_profile_header_imageview",
+        "story_ring",
+        "stories_ring",
+        "profile_story_ring",
+    )
+
+    private val blockedPhotoIdHints = listOf(
+        "contact_photo",
+        "quick_contact",
+        "photo_preview",
+        "profile_pic_preview",
+    )
+
+    /**
+     * Allows tapping an explicit active Story ring on non-conversation apps (e.g. Instagram /
+     * Facebook profile page) ONLY when seeking a saved Story. Strictly blocks conversation apps
+     * (WhatsApp/Telegram/Messenger), profile-photo previews, and all social/mutation actions.
+     */
+    fun isAllowedStoryRingNode(
+        text: String,
+        desc: String,
+        viewId: String,
+        isConversationApp: Boolean,
+    ): Boolean {
+        if (isConversationApp) return false
+        val t = text.trim().lowercase(Locale.US)
+        val d = desc.trim().lowercase(Locale.US)
+        val id = viewId.trim().lowercase(Locale.US)
+
+        if (blockedPhotoIdHints.any { id.contains(it) }) return false
+        if (d.contains("profile photo") || d.contains("profile picture") || t.contains("profile photo")) return false
+        if (t in forbiddenExactLabels || d in forbiddenExactLabels) return false
+        if (forbiddenTextPrefixes.any { p -> t.startsWith(p) || d.startsWith(p) }) return false
+        if (forbiddenIdFragments.any { frag -> frag != "avatar" && frag != "profile_pic" && id.contains(frag) }) {
+            return false
+        }
+
+        val combined = "$t $d"
+        val explicitStoryLabel = combined.contains("view story") ||
+            combined.contains("'s story") ||
+            combined.contains("’s story") ||
+            combined.contains("story ring") ||
+            combined.contains("active story") ||
+            t == "your story" ||
+            d == "your story"
+        val explicitStoryRingId = storyRingIdHints.any { id.contains(it) }
+        return explicitStoryLabel || explicitStoryRingId
+    }
 }
 
 /**
@@ -364,7 +415,8 @@ object InstagramExactAdapter : ExactFindAppAdapter {
     override val appLabel = "Instagram"
     override val packageNames = setOf("com.instagram.android")
     override val knownLimits = listOf(
-        "Stories are ephemeral and have no profile archive section to reopen reliably.",
+        "Active stories can be reopened while live (within 24 hours); expired stories disappear unless saved as a Highlight.",
+        "Stories do not expose public likes, shares, comments, or reposts counts to viewers, so caption/account verify active frames.",
         "Some creators hide like counts, and share/repost counts may be hidden depending on app version.",
         "Posts grid shows thumbnails without view counts; Reels grid may show views depending on Instagram build.",
         "View IDs should be re-verified against live adb uiautomator dumps for your installed Instagram version.",
@@ -373,7 +425,7 @@ object InstagramExactAdapter : ExactFindAppAdapter {
     override fun strictSectionFor(contentType: String): String? = when (contentType.lowercase(Locale.US)) {
         "reel", "video", "short" -> "Reels"
         "post", "photo", "carousel" -> "Posts"
-        "story" -> null
+        "story" -> "Story"
         else -> null
     }
 
@@ -396,6 +448,9 @@ object InstagramExactAdapter : ExactFindAppAdapter {
         )
 
     override fun isSectionTabNode(sectionName: String, text: String, desc: String, viewId: String): Boolean {
+        if (sectionName.equals("Story", ignoreCase = true)) {
+            return ExactFindActionSafety.isAllowedStoryRingNode(text, desc, viewId, isConversationApp = false)
+        }
         val aliases = if (sectionName.equals("Reels", ignoreCase = true)) listOf("Clips") else emptyList()
         return sectionAliasMatch(sectionName, text, desc, viewId, aliases)
     }
@@ -409,6 +464,17 @@ object InstagramExactAdapter : ExactFindAppAdapter {
         if (snapshot.isProfileGrid) return false
         val keys = snapshot.viewIds.keys.map { it.lowercase(Locale.US) }
         return when (contentType.lowercase(Locale.US)) {
+            "story" -> keys.any {
+                it.contains("reel_viewer") ||
+                    it.contains("story_viewer") ||
+                    it.contains("story_") ||
+                    it.contains("reply_composer") ||
+                    it.contains("direct_reply")
+            } || snapshot.visibleTexts.any {
+                it.contains("Send message", ignoreCase = true) ||
+                    it.startsWith("Reply to ", ignoreCase = true) ||
+                    it.equals("Your story", ignoreCase = true)
+            }
             "reel", "video", "short" -> keys.any { it.contains("clips") || it.contains("reel_player") } ||
                 (snapshot.liveEngagement != null && !snapshot.liveEngagement.isEmpty())
             "post", "photo", "carousel" -> keys.any { it.contains("row_feed") || it.contains("caption") } ||
@@ -423,7 +489,7 @@ object FacebookExactAdapter : ExactFindAppAdapter {
     override val appLabel = "Facebook"
     override val packageNames = setOf("com.facebook.katana", "com.facebook.lite")
     override val knownLimits = listOf(
-        "Facebook Stories are ephemeral and cannot be reopened from a permanent section.",
+        "Active Facebook Stories can be reopened while live (within 24 hours); expired stories disappear.",
         "Page/profile tab order and visibility vary by Page type and Facebook Lite vs full app.",
         "Share and view counts are often hidden on non-video posts.",
         "View IDs should be verified via live adb uiautomator dumps for your installed Facebook version.",
@@ -433,7 +499,7 @@ object FacebookExactAdapter : ExactFindAppAdapter {
         "reel", "short" -> "Reels"
         "video" -> "Videos"
         "post", "photo", "carousel" -> "Posts"
-        "story" -> null
+        "story" -> "Story"
         else -> null
     }
 
@@ -447,6 +513,9 @@ object FacebookExactAdapter : ExactFindAppAdapter {
         )
 
     override fun isSectionTabNode(sectionName: String, text: String, desc: String, viewId: String): Boolean {
+        if (sectionName.equals("Story", ignoreCase = true)) {
+            return ExactFindActionSafety.isAllowedStoryRingNode(text, desc, viewId, isConversationApp = false)
+        }
         if (ExactFindActionSafety.isForbiddenInteraction(text, desc, viewId)) return false
         return AutoFindMatcher.isTabNodeMatchingName(sectionName, text, desc, viewId)
     }
@@ -458,6 +527,16 @@ object FacebookExactAdapter : ExactFindAppAdapter {
 
     override fun isOpenContentScreen(contentType: String, snapshot: ExactFindScreenSnapshot): Boolean {
         if (snapshot.isProfileGrid) return false
+        if (contentType.equals("story", ignoreCase = true)) {
+            return snapshot.viewIds.keys.any {
+                val id = it.lowercase(Locale.US)
+                id.contains("story_viewer") || id.contains("stories_viewer") || id.contains("story_message")
+            } || snapshot.visibleTexts.any {
+                it.contains("Send message", ignoreCase = true) ||
+                    it.startsWith("Reply to ", ignoreCase = true) ||
+                    it.equals("Your story", ignoreCase = true)
+            }
+        }
         return snapshot.liveEngagement != null && !snapshot.liveEngagement.isEmpty() ||
             snapshot.viewIds.keys.any {
                 val id = it.lowercase(Locale.US)
@@ -947,7 +1026,7 @@ class GenericExactAdapter(
         "chat" -> "Chats"
         "channel", "status" -> "Updates"
         "community" -> "Communities"
-        "story" -> null
+        "story" -> "Story"
         else -> "Posts"
     }
 
@@ -957,6 +1036,9 @@ class GenericExactAdapter(
         defaultVerifyAccountHeader(targetAccount, snapshot, listOf("username", "profile_name", "author_name", "toolbar_title", "header", "title"))
 
     override fun isSectionTabNode(sectionName: String, text: String, desc: String, viewId: String): Boolean {
+        if (sectionName.equals("Story", ignoreCase = true)) {
+            return ExactFindActionSafety.isAllowedStoryRingNode(text, desc, viewId, isConversationApp = false)
+        }
         val aliases = when (sectionName.lowercase(Locale.US)) {
             "reels" -> listOf("Shorts", "Clips")
             "posts" -> listOf("Activity", "Feed")
@@ -970,8 +1052,20 @@ class GenericExactAdapter(
         return AutoFindMatcher.isGridThumbnailLabel(contentType, text, desc, viewId)
     }
 
-    override fun isOpenContentScreen(contentType: String, snapshot: ExactFindScreenSnapshot): Boolean =
-        !snapshot.isProfileGrid && (snapshot.liveEngagement != null && !snapshot.liveEngagement.isEmpty())
+    override fun isOpenContentScreen(contentType: String, snapshot: ExactFindScreenSnapshot): Boolean {
+        if (snapshot.isProfileGrid) return false
+        if (contentType.equals("story", ignoreCase = true)) {
+            return snapshot.viewIds.keys.any {
+                val id = it.lowercase(Locale.US)
+                id.contains("story_viewer") || id.contains("stories_viewer") || id.contains("reply_composer")
+            } || snapshot.visibleTexts.any {
+                it.contains("Send message", ignoreCase = true) ||
+                    it.startsWith("Reply to ", ignoreCase = true) ||
+                    it.equals("Your story", ignoreCase = true)
+            }
+        }
+        return snapshot.liveEngagement != null && !snapshot.liveEngagement.isEmpty()
+    }
 }
 
 object ExactFindPipeline {
@@ -983,6 +1077,26 @@ object ExactFindPipeline {
         """\b(\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*(?:\s+\d{4})?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{1,2}(?:,?\s+\d{4})?)\b""",
         RegexOption.IGNORE_CASE,
     )
+
+    private val storyUnavailablePhrases = listOf(
+        "story unavailable",
+        "this story is unavailable",
+        "story is no longer available",
+        "no longer available",
+        "story expired",
+        "couldn't load story",
+        "could not load story",
+        "this content isn't available",
+    )
+
+    fun isStoryContentType(contentType: String?): Boolean =
+        contentType?.trim().equals("story", ignoreCase = true)
+
+    fun isStoryUnavailableScreen(visibleTexts: List<String>): Boolean =
+        visibleTexts.any { line ->
+            val l = line.trim().lowercase(Locale.US)
+            l.isNotEmpty() && storyUnavailablePhrases.any { phrase -> l.contains(phrase) }
+        }
 
     /** Extracts a visible post/video date label without guessing or inventing one. */
     fun extractPostedDateText(lines: List<String>): String? {

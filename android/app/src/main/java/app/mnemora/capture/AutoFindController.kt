@@ -108,6 +108,8 @@ object AutoFindController {
     private const val ACTION_PACE_MS = 850L
     private const val SETTLE_RECHECK_MS = 680L
     private const val MAX_SCROLLS_IN_SECTION = 14
+    private const val MAX_STORY_FRAMES = 10
+    private const val STORY_TTL_MS = 24L * 60L * 60L * 1000L
     private const val MAX_NODES = 750
 
     private val lock = Any()
@@ -630,15 +632,42 @@ object AutoFindController {
 
         val isOpenContent = session.adapter?.isOpenContentScreen(session.target.contentType, snapshot)
             ?: (!isProfileGrid && liveEng != null && !liveEng.isEmpty())
+        val isStoryMode = ExactFindPipeline.isStoryContentType(session.target.contentType) &&
+            session.strictSection.equals("Story", ignoreCase = true)
 
-        // Step 6 safety: on an open reel/post screen, if a different creator's @handle clearly appears
-        // in the top header area, treat this screen as unverified so suggested reels never false-match.
+        // Honest early exit when a direct story link lands on an expired/unavailable screen.
+        if (isStoryMode && ExactFindPipeline.isStoryUnavailableScreen(combinedTexts)) {
+            finishWithOutcome(
+                service = service,
+                session = session,
+                failedStep = ExactFindStep.OPEN_SECTION,
+                failureReason = buildStoryExpiryMessage(session, "This story appears unavailable or expired"),
+            )
+            return false
+        }
+
+        // Step 6 safety: on an open reel/post/story screen, if a different creator's @handle clearly appears
+        // in the top header area, treat this screen as unverified so suggested items never false-match.
         val openScreenConflictingAuthor = isOpenContent && targetAccount != null && !headerMatchesNow &&
             hasConflictingTopHandle(targetAccount, snapshot.orderedLines)
         val effectiveAccountVerified = when {
             openScreenConflictingAuthor -> false
             targetAccount == null -> true
             else -> session.accountVerified
+        }
+
+        // If a direct stories/<handle>/ URL opened straight into the verified account's Story viewer,
+        // enter SCAN_AND_SCROLL immediately so frame #1 is verified on this same pass.
+        if (isStoryMode && isOpenContent && !session.sectionOpened &&
+            session.step == Step.SELECT_TAB && effectiveAccountVerified
+        ) {
+            session.sectionOpened = true
+            session.tabSelectAttempts = 0
+            session.totalScrollCount = 0
+            session.stuckScrollCount = 0
+            session.lastFingerprint = null
+            session.step = Step.SCAN_AND_SCROLL
+            logStep(ExactFindStep.OPEN_SECTION, "story_viewer_open", "account=${targetAccount ?: session.target.appLabel}")
         }
 
         val comparison = ExactFindPipeline.compareCandidate(
@@ -695,9 +724,17 @@ object AutoFindController {
             Step.OPEN_SEARCH -> handleOpenSearch(service, root, session)
             Step.TYPE_QUERY -> handleTypeQuery(service, root, session)
             Step.SELECT_ACCOUNT -> handleSelectAccount(service, root, session)
-            Step.SELECT_TAB -> handleSelectTab(service, root, session, isProfileGrid)
+            Step.SELECT_TAB -> handleSelectTab(service, root, session, isProfileGrid, isOpenContent)
             Step.OPEN_FIRST_ITEM -> handleOpenFirstItem(service, root, session, isProfileGrid, liveEng)
-            Step.SCAN_AND_SCROLL -> handleScanAndScroll(service, root, session, combinedTexts, liveEng, isProfileGrid)
+            Step.SCAN_AND_SCROLL -> handleScanAndScroll(
+                service = service,
+                root = root,
+                session = session,
+                texts = combinedTexts,
+                liveEng = liveEng,
+                isProfileGrid = isProfileGrid,
+                openScreenConflictingAuthor = openScreenConflictingAuthor,
+            )
             Step.RETURN_TO_PROFILE -> false
             Step.WHATSAPP_FIND_CHAT -> false
         }
@@ -1268,6 +1305,7 @@ object AutoFindController {
         root: AccessibilityNodeInfo,
         session: Session,
         isProfileGrid: Boolean,
+        isOpenContent: Boolean,
     ): Boolean {
         // Strict Step 1 gate: never enter a section unless account header was verified when an account was saved.
         val expectedAccount = session.target.primaryAccountQuery()
@@ -1296,6 +1334,63 @@ object AutoFindController {
             )
             return false
         }
+
+        // Dedicated Story flow: open active Story viewer directly or tap the account's Story ring
+        // (never touching WhatsApp/Telegram/Messenger avatars or action buttons).
+        if (wantedSection.equals("Story", ignoreCase = true)) {
+            if (isOpenContent) {
+                session.sectionOpened = true
+                session.tabSelectAttempts = 0
+                session.totalScrollCount = 0
+                session.stuckScrollCount = 0
+                session.lastFingerprint = null
+                session.step = Step.SCAN_AND_SCROLL
+                logStep(ExactFindStep.OPEN_SECTION, "story_viewer_open", "section=Story")
+                return true
+            }
+            _statusMessage.value = "Step 3: Opening active Story…"
+            val isConversationApp = session.adapter?.usesConversationNavigation == true
+            val storyRing = if (!isConversationApp) {
+                findFirstMatchingNode(root) { node ->
+                    if (!runCatching { node.isVisibleToUser }.getOrDefault(true)) return@findFirstMatchingNode false
+                    val t = node.text?.toString()?.trim().orEmpty()
+                    val d = node.contentDescription?.toString()?.trim().orEmpty()
+                    val id = node.viewIdResourceName.orEmpty()
+                    ExactFindActionSafety.isAllowedStoryRingNode(t, d, id, isConversationApp = false)
+                }
+            } else {
+                null
+            }
+            if (storyRing != null) {
+                val clicked = try {
+                    performStoryRingClick(storyRing, isConversationApp = isConversationApp)
+                } finally {
+                    if (storyRing !== root) runCatching { storyRing.recycle() }
+                }
+                if (clicked) {
+                    session.sectionOpened = true
+                    session.tabSelectAttempts = 0
+                    session.totalScrollCount = 0
+                    session.stuckScrollCount = 0
+                    session.lastFingerprint = null
+                    session.step = Step.SCAN_AND_SCROLL
+                    logStep(ExactFindStep.OPEN_SECTION, "opened_story_ring", "account=${expectedAccount ?: session.target.appLabel}")
+                    return true
+                }
+            }
+            session.tabSelectAttempts++
+            if (session.tabSelectAttempts >= 5) {
+                val who = expectedAccount ?: session.target.appLabel
+                finishWithOutcome(
+                    service,
+                    session,
+                    ExactFindStep.OPEN_SECTION,
+                    buildStoryExpiryMessage(session, "No active story found on $who"),
+                )
+            }
+            return false
+        }
+
         _statusMessage.value = "Step 3: Opening $wantedSection section only…"
 
         val tabNode = findFirstMatchingNode(root) { node ->
@@ -1468,10 +1563,14 @@ object AutoFindController {
         texts: List<String>,
         liveEng: EngagementMetrics?,
         isProfileGrid: Boolean,
+        openScreenConflictingAuthor: Boolean,
     ): Boolean {
+        val isStoryMode = ExactFindPipeline.isStoryContentType(session.target.contentType) &&
+            session.strictSection.equals("Story", ignoreCase = true)
         val comparison = EngagementMetricsRules.formatComparison(session.target.targetEngagement, liveEng)
         val tabLabel = session.strictSection ?: "section"
-        val stepLabel = "$tabLabel ${session.totalScrollCount + 1}/$MAX_SCROLLS_IN_SECTION"
+        val maxSteps = if (isStoryMode) MAX_STORY_FRAMES else MAX_SCROLLS_IN_SECTION
+        val stepLabel = "$tabLabel ${session.totalScrollCount + 1}/$maxSteps"
         _statusMessage.value = if (comparison.isNotBlank()) "$stepLabel · $comparison" else "$stepLabel…"
 
         val fingerprint = buildScreenFingerprint(texts, liveEng)
@@ -1483,23 +1582,61 @@ object AutoFindController {
             session.lastFingerprint = fingerprint
         }
 
-        val exhausted = session.totalScrollCount >= MAX_SCROLLS_IN_SECTION || session.stuckScrollCount >= 3
+        // Story safety: if advancing moved past the creator's last story onto another account, stop immediately.
+        if (isStoryMode && openScreenConflictingAuthor) {
+            val who = session.target.primaryAccountQuery() ?: session.target.appLabel
+            finishWithOutcome(
+                service = service,
+                session = session,
+                failedStep = ExactFindStep.OPEN_AND_VERIFY,
+                failureReason = "Reached the end of $who's active story without a verified frame match.",
+            )
+            return false
+        }
+
+        val maxStuck = if (isStoryMode) 2 else 3
+        val exhausted = session.totalScrollCount >= maxSteps || session.stuckScrollCount >= maxStuck
         if (exhausted) {
             val failedStep = if (session.verifiedCandidates.isNotEmpty()) {
                 ExactFindStep.OPEN_AND_VERIFY
             } else {
                 ExactFindStep.COMPARE_METRICS
             }
-            val reason = if (session.verifiedCandidates.size > 1) {
-                "${session.verifiedCandidates.size} candidates fit — choose the exact item."
-            } else {
-                "Scanned ${session.totalScrollCount} items in $tabLabel with no verified exact match."
+            val reason = when {
+                session.verifiedCandidates.size > 1 ->
+                    "${session.verifiedCandidates.size} candidates fit — choose the exact item."
+                isStoryMode -> {
+                    val who = session.target.primaryAccountQuery() ?: session.target.appLabel
+                    val hasCaption = AutoFindMatcher.extractMeaningfulTokens(
+                        listOfNotNull(session.target.title, session.target.caption).joinToString(" "),
+                    ).isNotEmpty()
+                    val hasMetrics = (session.target.targetEngagement?.metricCount() ?: 0) > 0
+                    if (!hasCaption && !hasMetrics) {
+                        "Opened $who's active story viewer, but no caption or public counts were saved to verify the exact frame."
+                    } else {
+                        buildStoryExpiryMessage(session, "Checked ${session.totalScrollCount + 1} active story frame(s) on $who with no verified exact match")
+                    }
+                }
+                else -> "Scanned ${session.totalScrollCount} items in $tabLabel with no verified exact match."
             }
             finishWithOutcome(service, session, failedStep, reason)
             return false
         }
 
         val dm = service.resources.displayMetrics
+
+        // Stories advance horizontally via a safe right-edge tap (NOT vertical swipe up, which closes
+        // the story or opens link stickers / reply drawers).
+        if (isStoryMode) {
+            val tapped = dispatchTap(service, dm.widthPixels * 0.85f, dm.heightPixels * 0.50f)
+            if (tapped) {
+                session.totalScrollCount++
+                logStep(ExactFindStep.SHORTLIST_ITEMS, "story_next_frame", "frame=${session.totalScrollCount}/$MAX_STORY_FRAMES")
+                return true
+            }
+            return false
+        }
+
         val isPlayerScreen = liveEng != null && liveEng.metricCount() >= 2 && !isProfileGrid
         if (!isPlayerScreen) {
             val directMatch = findBestMatchingContentCard(root, session.target, dm.widthPixels, dm.heightPixels)
@@ -1516,7 +1653,7 @@ object AutoFindController {
             }
         }
 
-        val isVerticalReelFeed = session.target.contentType.lowercase() in setOf("reel", "short", "video", "story")
+        val isVerticalReelFeed = session.target.contentType.lowercase() in setOf("reel", "short", "video")
         var scrolled = false
         if (isVerticalReelFeed || stuck || isProfileGrid) {
             scrolled = dispatchVerticalSwipeUp(service, dm.widthPixels, dm.heightPixels)
@@ -1541,6 +1678,16 @@ object AutoFindController {
             return true
         }
         return false
+    }
+
+    private fun buildStoryExpiryMessage(session: Session, prefix: String): String {
+        val capturedAt = session.target.capturedAtMs
+        val isOlderThan24h = capturedAt != null && capturedAt > 0L && (System.currentTimeMillis() - capturedAt) > STORY_TTL_MS
+        return if (isOlderThan24h) {
+            "$prefix — it was captured more than 24 hours ago, and stories expire after 24 hours unless saved as a Highlight."
+        } else {
+            "$prefix — stories expire after 24 hours unless saved as a Highlight."
+        }
     }
 
     private fun formatBestSummary(session: Session): String {
@@ -1915,6 +2062,48 @@ object AutoFindController {
                 val pDesc = current.contentDescription?.toString().orEmpty()
                 val pId = current.viewIdResourceName.orEmpty()
                 if (ExactFindActionSafety.isForbiddenInteraction(pText, pDesc, pId, allowNavigationTabLabel)) {
+                    next?.recycle()
+                    return false
+                }
+                if (current.isClickable && current.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    next?.recycle()
+                    return true
+                }
+            } finally {
+                runCatching { current.recycle() }
+            }
+            current = next
+            depth++
+        }
+        current?.recycle()
+        return false
+    }
+
+    private fun performStoryRingClick(
+        node: AccessibilityNodeInfo,
+        isConversationApp: Boolean,
+    ): Boolean {
+        val selfText = node.text?.toString().orEmpty()
+        val selfDesc = node.contentDescription?.toString().orEmpty()
+        val selfId = node.viewIdResourceName.orEmpty()
+        if (!ExactFindActionSafety.isAllowedStoryRingNode(selfText, selfDesc, selfId, isConversationApp)) {
+            Log.w(TAG, "Blocked unsafe story-ring click on text='$selfText' desc='$selfDesc' id='$selfId'")
+            return false
+        }
+        if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            return true
+        }
+        var current = runCatching { node.parent }.getOrNull()
+        var depth = 0
+        while (current != null && depth < 3) {
+            val next = runCatching { current.parent }.getOrNull()
+            try {
+                val pText = current.text?.toString().orEmpty()
+                val pDesc = current.contentDescription?.toString().orEmpty()
+                val pId = current.viewIdResourceName.orEmpty()
+                if (ExactFindActionSafety.isForbiddenInteraction(pText, pDesc, pId) &&
+                    !ExactFindActionSafety.isAllowedStoryRingNode(pText, pDesc, pId, isConversationApp)
+                ) {
                     next?.recycle()
                     return false
                 }

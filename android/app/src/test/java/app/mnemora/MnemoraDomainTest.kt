@@ -2327,15 +2327,15 @@ class MnemoraDomainTest {
             assertTrue("${adapter.appLabel} must disclose limits", adapter.knownLimits.isNotEmpty())
         }
 
-        // Strict single-section mapping (no fallback list; ephemeral stories return null).
+        // Strict single-section mapping (active stories map to "Story" for direct viewer or Story ring reopening).
         assertEquals("Reels", ExactFindAdapterRegistry.instagram.strictSectionFor("reel"))
         assertEquals("Posts", ExactFindAdapterRegistry.instagram.strictSectionFor("post"))
-        assertNull(ExactFindAdapterRegistry.instagram.strictSectionFor("story"))
+        assertEquals("Story", ExactFindAdapterRegistry.instagram.strictSectionFor("story"))
 
         assertEquals("Reels", ExactFindAdapterRegistry.facebook.strictSectionFor("reel"))
         assertEquals("Videos", ExactFindAdapterRegistry.facebook.strictSectionFor("video"))
         assertEquals("Posts", ExactFindAdapterRegistry.facebook.strictSectionFor("post"))
-        assertNull(ExactFindAdapterRegistry.facebook.strictSectionFor("story"))
+        assertEquals("Story", ExactFindAdapterRegistry.facebook.strictSectionFor("story"))
 
         assertEquals("Shorts", ExactFindAdapterRegistry.youtube.strictSectionFor("short"))
         assertEquals("Shorts", ExactFindAdapterRegistry.youtube.strictSectionFor("reel"))
@@ -2438,5 +2438,56 @@ class MnemoraDomainTest {
             orderedLines = listOf("Back", "More", "Share", "120", "posts", "14K", "followers", "300", "following", "Follow", "Message", "creator_one"),
         )
         assertTrue(ExactFindAdapterRegistry.instagram.verifyAccountHeader("@creator_one", deepHeader))
+    }
+
+    @Test
+    fun storySectionViewerRingSafetyAndExpiryWork() {
+        // 1. Instagram, Facebook, and Generic apps map "story" to "Story" instead of aborting.
+        assertEquals("Story", ExactFindAdapterRegistry.instagram.strictSectionFor("story"))
+        assertEquals("Story", ExactFindAdapterRegistry.facebook.strictSectionFor("story"))
+        assertEquals("Story", ExactFindAdapterRegistry.forAppOrDefault("com.example.someapp", "SomeApp").strictSectionFor("story"))
+        assertTrue(ExactFindPipeline.isStoryContentType("story"))
+        assertTrue(ExactFindPipeline.isStoryContentType("Story"))
+        assertFalse(ExactFindPipeline.isStoryContentType("reel"))
+
+        // 2. Story viewer detection recognizes active IG/FB stories and rejects profile grids.
+        val igStoryViewer = ExactFindScreenSnapshot(
+            visibleTexts = listOf("creator_one", "2h", "Send message"),
+            orderedLines = listOf("creator_one", "2h", "Send message"),
+            viewIds = mapOf("com.instagram.android:id/reply_composer" to "Send message"),
+            isProfileGrid = false,
+        )
+        assertTrue(ExactFindAdapterRegistry.instagram.isOpenContentScreen("story", igStoryViewer))
+        assertFalse(ExactFindAdapterRegistry.instagram.isOpenContentScreen("story", igStoryViewer.copy(isProfileGrid = true)))
+
+        val igStoryByReplyText = ExactFindScreenSnapshot(
+            visibleTexts = listOf("creator_one", "Reply to creator_one..."),
+            orderedLines = listOf("creator_one", "Reply to creator_one..."),
+            isProfileGrid = false,
+        )
+        assertTrue(ExactFindAdapterRegistry.instagram.isOpenContentScreen("story", igStoryByReplyText))
+
+        val fbStoryViewer = ExactFindScreenSnapshot(
+            visibleTexts = listOf("Creator Page", "Send message"),
+            viewIds = mapOf("com.facebook.katana:id/story_viewer_root" to ""),
+            isProfileGrid = false,
+        )
+        assertTrue(ExactFindAdapterRegistry.facebook.isOpenContentScreen("story", fbStoryViewer))
+
+        // 3. Story unavailable / expired detection.
+        assertTrue(ExactFindPipeline.isStoryUnavailableScreen(listOf("This story is unavailable.")))
+        assertTrue(ExactFindPipeline.isStoryUnavailableScreen(listOf("Story unavailable")))
+        assertTrue(ExactFindPipeline.isStoryUnavailableScreen(listOf("This story is no longer available")))
+        assertFalse(ExactFindPipeline.isStoryUnavailableScreen(listOf("creator_one", "Sunset coffee", "2h")))
+
+        // 4. Story ring opening allowed ONLY on non-conversation apps; WhatsApp/photos/actions remain blocked.
+        assertTrue(ExactFindActionSafety.isAllowedStoryRingNode("", "creator_one's story", "com.instagram.android:id/row_profile_header_imageview", isConversationApp = false))
+        assertTrue(ExactFindActionSafety.isAllowedStoryRingNode("", "View story", "", isConversationApp = false))
+        assertTrue(ExactFindAdapterRegistry.instagram.isSectionTabNode("Story", "", "creator_one's story", ""))
+        assertFalse(ExactFindActionSafety.isAllowedStoryRingNode("", "creator_one's story", "", isConversationApp = true))
+        assertFalse(ExactFindActionSafety.isAllowedStoryRingNode("", "Profile photo", "com.whatsapp:id/contact_photo", isConversationApp = false))
+        assertFalse(ExactFindActionSafety.isAllowedStoryRingNode("Follow", "", "", isConversationApp = false))
+        assertFalse(ExactFindActionSafety.isAllowedStoryRingNode("Send message", "", "com.instagram.android:id/reply_composer", isConversationApp = false))
+        assertTrue(ExactFindActionSafety.isForbiddenInteraction("", "Profile photo", "com.whatsapp:id/contact_photo"))
     }
 }
