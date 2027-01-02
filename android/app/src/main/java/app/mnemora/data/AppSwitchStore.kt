@@ -805,33 +805,6 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         return true
     }
 
-    fun attachExactLinkToRecentAnyPage(
-        url: String,
-        nowMs: Long = System.currentTimeMillis(),
-        windowMs: Long = 2 * 60 * 60_000L,
-    ): Boolean {
-        val windowStart = nowMs - windowMs
-        val browserLabels = setOf(
-            "Chrome", "Brave", "Firefox", "Edge", "Samsung Internet", "Opera", "DuckDuckGo",
-            "Google", "Google Go", "Google AI Studio", "Gemini", "Google Slides", "Google Docs",
-            "Google Sheets", "Google Forms", "Google Drive", "Google Drive Folder", "NotebookLM",
-            "Google Colab", "Files by Google",
-        )
-        val recent = _screenItems.value
-            .filter { it.startTimeMs >= windowStart }
-            .sortedByDescending { it.startTimeMs }
-        val target = recent.firstOrNull {
-            (it.urlOrDeepLink.isNullOrBlank() || it.linkOrigin == "not_captured") &&
-                (it.contentType == "page" || it.appLabel in browserLabels)
-        }
-            ?: recent.firstOrNull { it.contentType == "page" || it.appLabel in browserLabels }
-            ?: recent.firstOrNull { it.urlOrDeepLink.isNullOrBlank() || it.linkOrigin == "not_captured" }
-            ?: return false
-        val cleanUrl = app.mnemora.domain.BrowserAndLinkRules.cleanCanonicalUrl(url) ?: url
-        updateItemLink(target.id, cleanUrl, "exact_share", "exact link attached")
-        return true
-    }
-
     fun pauseFor15Minutes(nowMs: Long = System.currentTimeMillis()) = pauseForDuration(15 * 60_000L, nowMs)
 
     fun pauseFor1Hour(nowMs: Long = System.currentTimeMillis()) = pauseForDuration(60 * 60_000L, nowMs)

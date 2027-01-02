@@ -312,44 +312,6 @@ object AutoFindController {
 
     fun start(context: Context, target: AutoFindTarget): Boolean {
         val adapter = ExactFindAdapterRegistry.forAppOrDefault(target.packageName, target.appLabel)
-        // Strict rule: if a verified direct URL for the exact page/reel/post/video was captured,
-        // open THAT exact link immediately instead of searching by title.
-        val direct = target.directUrl?.trim()?.takeIf {
-            app.mnemora.domain.BrowserAndLinkRules.isDirectContentUrl(it)
-        }
-        if (direct != null) {
-            logRecorder.clear()
-            logStep(
-                ExactFindStep.OPEN_ITEM_AND_REVERIFY,
-                "direct_url_open",
-                "Opened saved exact link directly: $direct",
-            )
-            _lastBestCandidate.value = AutoFindCandidateSummary(
-                appLabel = target.appLabel,
-                contentType = target.contentType,
-                tabName = "Direct link",
-                matchedFields = listOf("exact saved link"),
-                targetEngagement = target.targetEngagement,
-                liveEngagement = null,
-                comparisonLine = EngagementMetricsRules.formatTargetChecklist(target.targetEngagement),
-                score = 100.0,
-                exactMatch = true,
-                adapterLimits = adapter.knownLimits,
-            )
-            _statusMessage.value = "Opening exact saved ${target.contentType} link…"
-            val opened = IntentLaunchers.openLink(
-                context = context,
-                appLabel = target.appLabel,
-                url = direct,
-                packageName = target.packageName,
-            )
-            if (!opened) {
-                showToast(context, "Could not open saved link directly. Trying in-app finder…")
-            } else {
-                showToast(context, "Opened exact saved link in ${target.appLabel}.")
-                return true
-            }
-        }
         if (adapter.usesConversationNavigation) {
             val contact = target.primaryAccountQuery() ?: target.title ?: target.effectiveSearchQuery()
             if (!contact.isNullOrBlank()) {

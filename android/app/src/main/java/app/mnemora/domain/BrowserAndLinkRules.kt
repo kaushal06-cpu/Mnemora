@@ -25,14 +25,6 @@ object BrowserAndLinkRules {
         """(?<![@\w])(?:www\.|m\.)?(youtube\.com|youtu\.be|instagram\.com|facebook\.com|fb\.watch|linkedin\.com|lnkd\.in|pinterest\.[a-z.]+|pin\.it|reddit\.com|redd\.it|x\.com|twitter\.com|threads\.net|tiktok\.com|open\.spotify\.com)/[^\s"'<>]+""",
         RegexOption.IGNORE_CASE,
     )
-    private val genericBareHostRegex = Regex(
-        """^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|org|net|edu|gov|io|ai|dev|app|co|in|uk|de|fr|jp|me|tv|gg|new|so|sh|xyz|info|biz|studio|google|cloud|pages|site)(?:/[^\s"'<>]*)?$""",
-        RegexOption.IGNORE_CASE,
-    )
-    private val genericBareHostInTextRegex = Regex(
-        """(?<![@\w/])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|org|net|edu|gov|io|ai|dev|app|co|in|uk|de|fr|jp|me|tv|gg|new|so|sh|xyz|info|biz|studio|google|cloud|pages|site)/[^\s"'<>]+""",
-        RegexOption.IGNORE_CASE,
-    )
     private val ytWatchIdRegex = Regex("""[?&]v=([A-Za-z0-9_-]{11})""")
     private val ytShortIdRegex = Regex("""youtu\.be/([A-Za-z0-9_-]{11})""", RegexOption.IGNORE_CASE)
     private val ytShortsPathRegex = Regex("""youtube\.com/(?:shorts|live|embed)/([A-Za-z0-9_-]{11})""", RegexOption.IGNORE_CASE)
@@ -140,65 +132,14 @@ object BrowserAndLinkRules {
     }
 
     /**
-     * True when [url] points directly to a specific post, reel, Short, video, pin, story,
-     * document, prompt, or web page — NOT a bare homepage, search results page, or profile root.
-     */
-    fun isDirectContentUrl(url: String?): Boolean {
-        val clean = url?.trim()?.takeIf { it.isNotBlank() && isSafeWebUrl(it) } ?: return false
-        if (clean.contains("…") || clean.endsWith("...")) return false
-        val uri = runCatching { URI(clean) }.getOrNull() ?: return false
-        val host = uri.host?.lowercase()?.removePrefix("www.") ?: return false
-        val path = uri.rawPath.orEmpty().lowercase()
-        val query = uri.rawQuery.orEmpty().lowercase()
-        val segments = path.split('/').filter { it.isNotBlank() }
-
-        // Never treat search engine / in-app search result pages as exact content destinations.
-        if (path.contains("/search") && (query.contains("q=") || query.contains("search_query=") || query.contains("keywords="))) {
-            return false
-        }
-        if (path == "/results" && query.contains("search_query=")) return false
-
-        // Social/video platform exact content patterns.
-        return when {
-            hostMatches(host, "youtube.com") ->
-                path.startsWith("/shorts/") || path.startsWith("/live/") ||
-                    (path.startsWith("/watch") && query.contains("v="))
-            hostMatches(host, "youtu.be") -> segments.isNotEmpty()
-            hostMatches(host, "instagram.com") ->
-                path.startsWith("/reel/") || path.startsWith("/reels/") ||
-                    path.startsWith("/p/") || path.startsWith("/stories/")
-            hostMatches(host, "facebook.com") ->
-                path.startsWith("/reel/") || path.contains("/videos/") ||
-                    path.contains("/posts/") || path.contains("/permalink/") ||
-                    query.contains("story_fbid=") || (path.startsWith("/watch") && query.contains("v="))
-            hostMatches(host, "fb.watch") -> segments.isNotEmpty()
-            hostMatches(host, "linkedin.com") ->
-                path.startsWith("/posts/") || path.startsWith("/feed/update/") || path.startsWith("/pulse/")
-            hostMatches(host, "lnkd.in") -> segments.isNotEmpty()
-            hostMatches(host, "pinterest.com") || host.startsWith("pinterest.") -> path.contains("/pin/")
-            hostMatches(host, "pin.it") -> segments.isNotEmpty()
-            hostMatches(host, "reddit.com") -> path.contains("/comments/")
-            hostMatches(host, "redd.it") -> segments.isNotEmpty()
-            hostMatches(host, "x.com") || hostMatches(host, "twitter.com") -> path.contains("/status/")
-            hostMatches(host, "threads.net") -> path.contains("/post/")
-            hostMatches(host, "tiktok.com") -> path.contains("/video/")
-            hostMatches(host, "open.spotify.com") -> segments.size >= 2
-            // Google Docs/Slides/Sheets/Forms/Drive/AI Studio/Gemini specific items & generic deep web pages.
-            else -> segments.isNotEmpty() || (query.isNotBlank() && query.contains("="))
-        }
-    }
-
-    /**
      * Normalizes a safe http/https URL into its canonical deep-linkable form while stripping
      * noisy tracking parameters and preserving all content IDs (v, list, t, story_fbid, fbid, id).
      */
     fun cleanCanonicalUrl(rawUrl: String?): String? {
         val trimmed = rawUrl?.trim()?.trimEnd('.', ',', ';', ')', ']', '!')?.takeIf { it.isNotBlank() } ?: return null
-        if (trimmed.contains("…") || trimmed.endsWith("...")) return null
         val withScheme = when {
             isSafeWebUrl(trimmed) -> trimmed
             bareDomainUrlRegex.matches(trimmed) -> "https://$trimmed"
-            !trimmed.contains(' ') && genericBareHostRegex.matches(trimmed) -> "https://$trimmed"
             else -> return null
         }
         val uri = runCatching { URI(withScheme) }.getOrNull() ?: return withScheme
@@ -251,10 +192,7 @@ object BrowserAndLinkRules {
         val hint = requiredDomainHint?.lowercase()
         for (raw in texts) {
             val httpMatch = httpUrlRegex.find(raw)?.value
-            val candidate = httpMatch
-                ?: bareDomainUrlRegex.find(raw)?.value?.let { "https://$it" }
-                ?: genericBareHostInTextRegex.find(raw)?.value?.let { "https://$it" }
-                ?: continue
+            val candidate = httpMatch ?: bareDomainUrlRegex.find(raw)?.value?.let { "https://$it" } ?: continue
             val lower = candidate.lowercase()
             if (hint != null && !lower.contains(hint)) continue
             if (lower.contains("…") || lower.endsWith("...")) continue
@@ -271,22 +209,8 @@ object BrowserAndLinkRules {
         if (rawText.isNullOrBlank()) return null
         val match = httpUrlRegex.find(rawText)?.value
             ?: bareDomainUrlRegex.find(rawText)?.value?.let { "https://$it" }
-            ?: genericBareHostInTextRegex.find(rawText)?.value?.let { "https://$it" }
             ?: return null
         return cleanCanonicalUrl(match)
-    }
-
-    /**
-     * Extracts ANY safe web URL and maps known social/Google hosts to their exact app label.
-     * For general websites (blogs, docs, GitHub, etc.), the returned label is null so callers
-     * can attach it to the most recent browser/page item.
-     */
-    fun extractShareableAnyUrl(rawText: String?): Pair<String, String?>? {
-        val url = extractExactAttachableUrl(rawText) ?: return null
-        val social = extractShareableSocialUrl(url)
-        if (social != null) return social.first to social.second
-        val googleLabel = GoogleAppNameResolver.resolveFromUrl(url)
-        return url to googleLabel
     }
 
     /**

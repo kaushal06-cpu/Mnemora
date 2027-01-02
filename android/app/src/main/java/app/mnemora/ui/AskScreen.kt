@@ -333,10 +333,6 @@ fun AskScreen(
                                             contentType = match.contentType,
                                         )
                                     },
-                                    directUrl = match.urlOrDeepLink?.takeIf {
-                                        match.linkOrigin != "profile_handle" &&
-                                            BrowserAndLinkRules.isDirectContentUrl(it)
-                                    },
                                     capturedAtMs = sourceItem?.startTimeMs,
                                     postedDateText = sourceItem?.postedDateText,
                                 ),
@@ -510,14 +506,8 @@ private fun QueryMatchRow(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (!match.urlOrDeepLink.isNullOrBlank() && BrowserAndLinkRules.isSafeWebUrl(match.urlOrDeepLink)) {
-                    val isDirect = match.linkOrigin != "profile_handle" && BrowserAndLinkRules.isDirectContentUrl(match.urlOrDeepLink)
                     OutlinedButton(onClick = { onOpenUrl(match.urlOrDeepLink) }) {
-                        Text(
-                            if (isDirect && match.contentType == "page") "Open exact page"
-                            else if (isDirect) "Open exact link"
-                            else "Open ($badge)",
-                            maxLines = 1,
-                        )
+                        Text("Open ($badge)")
                     }
                 }
                 OutlinedButton(onClick = onFindInApp) {

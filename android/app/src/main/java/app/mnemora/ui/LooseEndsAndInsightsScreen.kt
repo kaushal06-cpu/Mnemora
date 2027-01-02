@@ -75,29 +75,6 @@ fun LooseEndsAndInsightsScreen(
     val moments = remember(items, analyses) {
         Phase6Insights.buildMoments(items, analyses)
     }
-    val linkReadiness = remember(items) {
-        val total = items.size
-        val withDirectLink = items.count {
-            it.linkOrigin != "profile_handle" && BrowserAndLinkRules.isDirectContentUrl(it.urlOrDeepLink)
-        }
-        val withCounts = items.count { it.engagement?.isEmpty() == false }
-        val withAccount = items.count { !it.accountOrChannel.isNullOrBlank() }
-        val googleCounts = items
-            .map { it.appLabel }
-            .filter { label ->
-                label.startsWith("Google") || label in setOf(
-                    "Chrome", "Gemini", "Gmail", "NotebookLM", "Firebase", "Firebase Studio",
-                    "Files by Google", "YouTube", "YouTube Music", "YouTube Studio", "YouTube Kids",
-                    "Find My Device", "Digital Wellbeing", "Gboard", "Pixel Screenshots",
-                )
-            }
-            .groupingBy { it }
-            .eachCount()
-            .entries
-            .sortedByDescending { it.value }
-            .take(8)
-        Triple(Triple(total, withDirectLink, withCounts), withAccount, googleCounts)
-    }
 
     var detailItem by remember { mutableStateOf<ScreenItemRecord?>(null) }
     var compareLeftId by remember { mutableStateOf<String?>(null) }
@@ -146,42 +123,6 @@ fun LooseEndsAndInsightsScreen(
         if (onThisDay != null) {
             item {
                 InsightCard(title = onThisDay.title, detail = onThisDay.detail)
-            }
-        }
-        if (items.isNotEmpty()) {
-            item(key = "exact-link-readiness") {
-                val (triple, withAccount, googleCounts) = linkReadiness
-                val (total, withDirectLink, withCounts) = triple
-                val pctLink = if (total > 0) (withDirectLink * 100) / total else 0
-                val pctCounts = if (total > 0) (withCounts * 100) / total else 0
-                val pctAcc = if (total > 0) (withAccount * 100) / total else 0
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
-                        .border(1.dp, Verdigris.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = "Exact-link & engagement readiness",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = "Direct links: $withDirectLink/$total ($pctLink%) · Counts (V/L/S/C/R): $withCounts/$total ($pctCounts%) · Accounts: $withAccount/$total ($pctAcc%)",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f),
-                    )
-                    if (googleCounts.isNotEmpty()) {
-                        Text(
-                            text = "Google apps detected: " + googleCounts.joinToString(" · ") { "${it.key} (${it.value})" },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Woad,
-                        )
-                    }
-                }
             }
         }
 
