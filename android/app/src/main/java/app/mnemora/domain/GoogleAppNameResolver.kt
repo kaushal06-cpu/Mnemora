@@ -63,15 +63,6 @@ object GoogleAppNameResolver {
         "com.google.android.apps.wellbeing" to "Digital Wellbeing",
         "com.google.android.inputmethod.latin" to "Gboard",
         "com.google.android.apps.pixel.agent" to "Pixel Screenshots",
-        "com.google.ar.lens" to "Google Lens",
-        "com.google.android.apps.lens" to "Google Lens",
-        "com.google.android.apps.earth" to "Google Earth",
-        "com.google.android.apps.culturalinstitute" to "Google Arts & Culture",
-        "com.google.android.play.games" to "Google Play Games",
-        "com.google.android.apps.chromeremotedesktop" to "Chrome Remote Desktop",
-        "com.niksoftware.snapseed" to "Snapseed",
-        "com.google.android.apps.projection.gearhead" to "Android Auto",
-        "com.google.android.apps.subscriptions.backup" to "Google One",
         "com.android.vending" to "Google Play Store",
         "com.google.android.deskclock" to "Clock",
         "com.google.android.calculator" to "Calculator",
@@ -238,23 +229,7 @@ object GoogleAppNameResolver {
             url.contains("labs.google") -> "Google Labs"
             url.contains("music.youtube.com") -> "YouTube Music"
             url.contains("studio.youtube.com") -> "YouTube Studio"
-            url.contains("kids.youtube.com") -> "YouTube Kids"
             url.contains("one.google.com") -> "Google One"
-            url.contains("lens.google.") -> "Google Lens"
-            url.contains("earth.google.") -> "Google Earth"
-            url.contains("books.google.") -> "Google Play Books"
-            url.contains("podcasts.google.") -> "Google Podcasts"
-            url.contains("artsandculture.google.") -> "Google Arts & Culture"
-            url.contains("remotedesktop.google.") -> "Chrome Remote Desktop"
-            url.contains("passwords.google.") -> "Google Password Manager"
-            url.contains("contacts.google.") -> "Google Contacts"
-            url.contains("messages.google.") -> "Google Messages"
-            url.contains("tasks.google.") -> "Google Tasks"
-            url.contains("vids.google.") -> "Google Vids"
-            url.contains("projectidx.google.") -> "Firebase Studio"
-            url.contains("myaccount.google.") -> "Google Account"
-            url.contains("takeout.google.") -> "Google Takeout"
-            url.contains("tv.google") -> "Google TV"
             else -> null
         }
     }
@@ -331,40 +306,12 @@ object GoogleAppNameResolver {
                 t == "google finance" || t.endsWith(" - google finance") -> return "Google Finance"
                 t == "google stitch" || t.contains("stitch.withgoogle.com") -> return "Google Stitch"
                 t == "google labs" || t.contains("labs.google") -> return "Google Labs"
-                t == "google files" || t.startsWith("google files ") || t == "files by google" ||
-                    t.contains("files.google.com") -> return "Files by Google"
-                t == "google lens" || t.endsWith(" - google lens") -> return "Google Lens"
-                t == "google earth" || t.endsWith(" - google earth") -> return "Google Earth"
-                t == "google news" || t.endsWith(" - google news") -> return "Google News"
-                t == "google messages" || t.endsWith(" - google messages") -> return "Google Messages"
-                t == "google contacts" || t.endsWith(" - google contacts") -> return "Google Contacts"
-                t == "google wallet" || t.endsWith(" - google wallet") -> return "Google Wallet"
-                t == "google pay" || t == "gpay" -> return "Google Pay"
-                t == "google one" || t.endsWith(" - google one") -> return "Google One"
-                t == "google tasks" || t.endsWith(" - google tasks") -> return "Google Tasks"
-                t == "google authenticator" -> return "Google Authenticator"
-                t == "google play store" || t == "play store" -> return "Google Play Store"
-                t == "youtube music" || t.endsWith(" - youtube music") -> return "YouTube Music"
-                t == "youtube studio" || t.endsWith(" - youtube studio") -> return "YouTube Studio"
-                t == "youtube kids" || t.endsWith(" - youtube kids") -> return "YouTube Kids"
-                t == "ai studio" || t.endsWith(" - ai studio") -> return "Google AI Studio"
                 t == "google drive" && lowerPkg != "com.google.android.googlequicksearchbox" -> return "Google Drive"
                 t == "google folder" -> return "Google Drive Folder"
                 t == "google workspace" -> return "Google Workspace"
             }
         }
         return null
-    }
-
-    /** True when [label] represents one of Google's products or web apps. */
-    fun isGoogleFamilyLabel(label: String?): Boolean {
-        val l = label?.trim()?.lowercase(Locale.US) ?: return false
-        return l.startsWith("google") || l in setOf(
-            "chrome", "gemini", "gmail", "notebooklm", "firebase", "firebase studio",
-            "files by google", "youtube", "youtube music", "youtube studio", "youtube kids",
-            "phone by google", "gboard", "android auto", "snapseed", "pixel screenshots",
-            "find my device", "digital wellbeing",
-        )
     }
 
     /** Extracts a likely Drive folder name from visible toolbar lines when browsing a Google Drive folder. */

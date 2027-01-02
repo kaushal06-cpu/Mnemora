@@ -352,56 +352,6 @@ object AutoFindController {
                 return true
             }
         }
-        // Streaming apps (NetMirror, Netflix, Prime Video, Hotstar, JioCinema, etc.) do not have
-        // creator account headers or "Posts" tabs — jump straight to title search with IMDb fallback.
-        if (adapter.appId == "streaming" ||
-            target.contentType in setOf("movie", "series") ||
-            app.mnemora.domain.BrowserAndLinkRules.isStreamingPackageOrLabel(target.packageName, target.appLabel)
-        ) {
-            val cleanQuery = listOfNotNull(target.title, target.effectiveSearchQuery())
-                .map { it.trim() }
-                .firstOrNull { it.isNotBlank() }
-                .orEmpty()
-            val fallbackUrl = app.mnemora.domain.BrowserAndLinkRules.buildSearchUrl(
-                appLabel = target.appLabel,
-                queryText = cleanQuery,
-                contentType = target.contentType,
-            )
-            logRecorder.clear()
-            logStep(
-                ExactFindStep.OPEN_APP_AND_ACCOUNT,
-                "streaming_search",
-                "Launching ${target.appLabel} to find ${target.contentType}: $cleanQuery",
-            )
-            _lastBestCandidate.value = AutoFindCandidateSummary(
-                appLabel = target.appLabel,
-                contentType = target.contentType,
-                tabName = adapter.strictSectionFor(target.contentType) ?: "Search",
-                matchedFields = listOfNotNull(
-                    target.title?.takeIf { it.isNotBlank() }?.let { "title" },
-                    target.caption?.takeIf { it.isNotBlank() }?.let { "episode/year" },
-                ),
-                targetEngagement = target.targetEngagement,
-                liveEngagement = null,
-                comparisonLine = listOfNotNull(cleanQuery.takeIf { it.isNotBlank() }, target.caption).joinToString(" · "),
-                score = if (cleanQuery.isNotBlank()) 90.0 else 0.0,
-                exactMatch = false,
-                adapterLimits = adapter.knownLimits,
-            )
-            if (cleanQuery.isBlank()) {
-                showToast(context, "Not enough title details saved to search in ${target.appLabel}.")
-                return false
-            }
-            _statusMessage.value = "Finding exact ${target.contentType} \"$cleanQuery\" in ${target.appLabel}…"
-            IntentLaunchers.searchInApp(
-                context = context,
-                appLabel = target.appLabel,
-                query = cleanQuery,
-                fallbackUrl = fallbackUrl,
-                packageName = target.packageName,
-            )
-            return true
-        }
         if (adapter.usesConversationNavigation) {
             val contact = target.primaryAccountQuery() ?: target.title ?: target.effectiveSearchQuery()
             if (!contact.isNullOrBlank()) {

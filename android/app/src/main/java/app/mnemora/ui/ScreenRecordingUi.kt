@@ -263,12 +263,6 @@ fun ScreenRecordingLiveBanner(
                     }
                 }
             }
-
-            Text(
-                text = "Mnemora’s notification is minimized, but Android SystemUI controls the status-bar screen-cast icon and does not allow apps to hide it permanently.",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.56f),
-            )
         }
     }
 }

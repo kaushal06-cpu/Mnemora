@@ -41,39 +41,6 @@ object IntentLaunchers {
         "Telegram" to "org.telegram.messenger",
         "Google" to "com.google.android.googlequicksearchbox",
         "Google Photos" to "com.google.android.apps.photos",
-        "Google Drive" to "com.google.android.apps.docs",
-        "Google Drive Folder" to "com.google.android.apps.docs",
-        "Google Docs" to "com.google.android.apps.docs.editors.docs",
-        "Google Sheets" to "com.google.android.apps.docs.editors.sheets",
-        "Google Slides" to "com.google.android.apps.docs.editors.slides",
-        "Google Forms" to "com.google.android.apps.docs.editors.forms",
-        "Files by Google" to "com.google.android.apps.nbu.files",
-        "Gemini" to "com.google.android.apps.bard",
-        "NotebookLM" to "com.google.android.apps.labs.language.tailwind",
-        "Gmail" to "com.google.android.gm",
-        "Google Maps" to "com.google.android.apps.maps",
-        "Google Keep" to "com.google.android.keep",
-        "Google Calendar" to "com.google.android.calendar",
-        "Google Meet" to "com.google.android.apps.tachyon",
-        "Google Chat" to "com.google.android.apps.dynamite",
-        "Google Classroom" to "com.google.android.apps.classroom",
-        "Google Tasks" to "com.google.android.apps.tasks",
-        "Google Translate" to "com.google.android.apps.translate",
-        "Google Lens" to "com.google.ar.lens",
-        "Google Cloud" to "com.google.android.apps.cloudconsole",
-        "YouTube Music" to "com.google.android.apps.youtube.music",
-        "YouTube Studio" to "com.google.android.apps.youtube.creator",
-        "YouTube Kids" to "com.google.android.apps.youtube.kids",
-        "Netflix" to "com.netflix.mediaclient",
-        "Prime Video" to "com.amazon.avod.thirdpartyclient",
-        "Hotstar" to "in.startv.hotstar",
-        "JioCinema" to "com.jio.media.ondemand",
-        "Zee5" to "com.graymatrix.did",
-        "SonyLIV" to "com.sonyliv",
-        "Crunchyroll" to "com.crunchyroll.crunchyroid",
-        "Stremio" to "com.stremio.one",
-        "MX Player" to "com.mxtech.videoplayer.ad",
-        "VLC" to "org.videolan.vlc",
     )
 
     private fun resolvePackage(appLabel: String?, explicitPackage: String?): String? {
@@ -319,13 +286,6 @@ object IntentLaunchers {
             BrowserAndLinkRules.hostMatches(host, "x.com") || BrowserAndLinkRules.hostMatches(host, "twitter.com") -> "com.twitter.android"
             BrowserAndLinkRules.hostMatches(host, "tiktok.com") -> "com.zhiliaoapp.musically"
             BrowserAndLinkRules.hostMatches(host, "open.spotify.com") -> "com.spotify.music"
-            BrowserAndLinkRules.hostMatches(host, "netflix.com") -> "com.netflix.mediaclient"
-            BrowserAndLinkRules.hostMatches(host, "primevideo.com") -> "com.amazon.avod.thirdpartyclient"
-            BrowserAndLinkRules.hostMatches(host, "hotstar.com") -> "in.startv.hotstar"
-            BrowserAndLinkRules.hostMatches(host, "jiocinema.com") -> "com.jio.media.ondemand"
-            BrowserAndLinkRules.hostMatches(host, "zee5.com") -> "com.graymatrix.did"
-            BrowserAndLinkRules.hostMatches(host, "sonyliv.com") -> "com.sonyliv"
-            BrowserAndLinkRules.hostMatches(host, "crunchyroll.com") -> "com.crunchyroll.crunchyroid"
             else -> null
         }
     }

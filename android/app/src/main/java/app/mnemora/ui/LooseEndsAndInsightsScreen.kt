@@ -31,12 +31,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import app.mnemora.capture.IntentLaunchers
 import app.mnemora.data.AppSwitchStore
 import app.mnemora.domain.AppSwitchFormatter
 import app.mnemora.domain.AppSwitchRecord
 import app.mnemora.domain.BrowserAndLinkRules
-import app.mnemora.domain.GoogleAppNameResolver
 import app.mnemora.domain.ImageAnalysisResult
 import app.mnemora.domain.MemoryQueryAnswer
 import app.mnemora.domain.Phase5Insights
@@ -83,39 +81,22 @@ fun LooseEndsAndInsightsScreen(
             it.linkOrigin != "profile_handle" && BrowserAndLinkRules.isDirectContentUrl(it.urlOrDeepLink)
         }
         val withCounts = items.count { it.engagement?.isEmpty() == false }
-        val withSaved = items.count { it.engagement?.isSaved == true || it.engagement?.saved != null }
         val withAccount = items.count { !it.accountOrChannel.isNullOrBlank() }
         val googleCounts = items
             .map { it.appLabel }
-            .filter { GoogleAppNameResolver.isGoogleFamilyLabel(it) }
+            .filter { label ->
+                label.startsWith("Google") || label in setOf(
+                    "Chrome", "Gemini", "Gmail", "NotebookLM", "Firebase", "Firebase Studio",
+                    "Files by Google", "YouTube", "YouTube Music", "YouTube Studio", "YouTube Kids",
+                    "Find My Device", "Digital Wellbeing", "Gboard", "Pixel Screenshots",
+                )
+            }
             .groupingBy { it }
             .eachCount()
             .entries
             .sortedByDescending { it.value }
-            .take(10)
-        Pair(listOf(total, withDirectLink, withCounts, withSaved, withAccount), googleCounts)
-    }
-    val engagementLeaderboard = remember(items) {
-        listOfNotNull(
-            items.filter { it.engagement?.saved != null }.maxByOrNull { it.engagement?.saved ?: 0L }
-                ?.let { Triple("Most saved", "${it.engagement?.savedRaw ?: it.engagement?.saved} saved", it) },
-            items.filter { it.engagement?.likes != null }.maxByOrNull { it.engagement?.likes ?: 0L }
-                ?.let { Triple("Most liked", "${it.engagement?.likesRaw ?: it.engagement?.likes} likes", it) },
-            items.filter { it.engagement?.shares != null }.maxByOrNull { it.engagement?.shares ?: 0L }
-                ?.let { Triple("Most shared", "${it.engagement?.sharesRaw ?: it.engagement?.shares} shares", it) },
-            items.filter { it.engagement?.comments != null }.maxByOrNull { it.engagement?.comments ?: 0L }
-                ?.let { Triple("Most commented", "${it.engagement?.commentsRaw ?: it.engagement?.comments} comments", it) },
-            items.filter { it.engagement?.reposts != null }.maxByOrNull { it.engagement?.reposts ?: 0L }
-                ?.let { Triple("Most reposted", "${it.engagement?.repostsRaw ?: it.engagement?.reposts} reposts", it) },
-            items.filter { it.engagement?.views != null }.maxByOrNull { it.engagement?.views ?: 0L }
-                ?.let { Triple("Most viewed", "${it.engagement?.viewsRaw ?: it.engagement?.views} views", it) },
-        )
-    }
-    val streamingWatchlist = remember(items) {
-        items.filter {
-            it.contentType in setOf("movie", "series") ||
-                BrowserAndLinkRules.isStreamingPackageOrLabel(it.packageName, it.appLabel)
-        }.take(12)
+            .take(8)
+        Triple(Triple(total, withDirectLink, withCounts), withAccount, googleCounts)
     }
 
     var detailItem by remember { mutableStateOf<ScreenItemRecord?>(null) }
@@ -169,12 +150,8 @@ fun LooseEndsAndInsightsScreen(
         }
         if (items.isNotEmpty()) {
             item(key = "exact-link-readiness") {
-                val (stats, googleCounts) = linkReadiness
-                val total = stats[0]
-                val withDirectLink = stats[1]
-                val withCounts = stats[2]
-                val withSaved = stats[3]
-                val withAccount = stats[4]
+                val (triple, withAccount, googleCounts) = linkReadiness
+                val (total, withDirectLink, withCounts) = triple
                 val pctLink = if (total > 0) (withDirectLink * 100) / total else 0
                 val pctCounts = if (total > 0) (withCounts * 100) / total else 0
                 val pctAcc = if (total > 0) (withAccount * 100) / total else 0
@@ -193,7 +170,7 @@ fun LooseEndsAndInsightsScreen(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = "Direct links: $withDirectLink/$total ($pctLink%) · Saved: $withSaved · Counts (V/L/S/C/R/Sv): $withCounts/$total ($pctCounts%) · Accounts: $withAccount/$total ($pctAcc%)",
+                        text = "Direct links: $withDirectLink/$total ($pctLink%) · Counts (V/L/S/C/R): $withCounts/$total ($pctCounts%) · Accounts: $withAccount/$total ($pctAcc%)",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f),
                     )
@@ -203,126 +180,6 @@ fun LooseEndsAndInsightsScreen(
                             style = MaterialTheme.typography.labelSmall,
                             color = Woad,
                         )
-                    }
-                }
-            }
-        }
-        if (engagementLeaderboard.isNotEmpty()) {
-            item(key = "engagement-leaderboard") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
-                        .border(1.dp, Woad.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = "Top engagement across all apps",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    engagementLeaderboard.forEach { (category, metricLabel, record) ->
-                        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { detailItem = record }
-                                .padding(vertical = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "$category · ${record.appLabel}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Woad,
-                                )
-                                Text(
-                                    text = record.title ?: record.caption ?: record.contentType,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Text(
-                                text = metricLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Verdigris,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        if (streamingWatchlist.isNotEmpty()) {
-            item(key = "streaming-watchlist") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
-                        .border(1.dp, Weld.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = "Movies & series watchlist (${streamingWatchlist.size})",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    streamingWatchlist.forEach { record ->
-                        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { detailItem = record }
-                                .padding(vertical = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = record.title ?: record.caption ?: "${record.appLabel} ${record.contentType}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = listOfNotNull(
-                                        record.appLabel,
-                                        record.contentType.uppercase(),
-                                        record.caption?.takeIf { it.isNotBlank() && it != record.title },
-                                    ).joinToString(" · "),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
-                                )
-                            }
-                            DisableSelection {
-                                OutlinedButton(
-                                    onClick = {
-                                        val q = record.title ?: record.searchWords ?: ""
-                                        if (q.isNotBlank()) {
-                                            IntentLaunchers.searchInApp(
-                                                context = context,
-                                                appLabel = record.appLabel,
-                                                query = q,
-                                                fallbackUrl = BrowserAndLinkRules.buildSearchUrl(record.appLabel, q, record.contentType),
-                                                packageName = record.packageName,
-                                            )
-                                        } else {
-                                            IntentLaunchers.openApp(context, record.packageName, record.appLabel)
-                                        }
-                                    },
-                                ) {
-                                    Text("Find", style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                        }
                     }
                 }
             }
@@ -755,26 +612,8 @@ private fun CompareItemsCard(
         CompareRow("Type", left.contentType, right.contentType)
         CompareRow("Title", left.title.orEmpty(), right.title.orEmpty())
         CompareRow("Account", left.accountOrChannel.orEmpty(), right.accountOrChannel.orEmpty())
-        CompareMetricRow(
-            "Saved",
-            left.engagement?.saved,
-            left.engagement?.savedRaw ?: if (left.engagement?.isSaved == true) "Yes" else "",
-            right.engagement?.saved,
-            right.engagement?.savedRaw ?: if (right.engagement?.isSaved == true) "Yes" else "",
-        )
-        CompareMetricRow("Views", left.engagement?.views, left.engagement?.viewsRaw.orEmpty(), right.engagement?.views, right.engagement?.viewsRaw.orEmpty())
-        CompareMetricRow("Likes", left.engagement?.likes, left.engagement?.likesRaw.orEmpty(), right.engagement?.likes, right.engagement?.likesRaw.orEmpty())
-        CompareMetricRow("Shares", left.engagement?.shares, left.engagement?.sharesRaw.orEmpty(), right.engagement?.shares, right.engagement?.sharesRaw.orEmpty())
-        CompareMetricRow("Comments", left.engagement?.comments, left.engagement?.commentsRaw.orEmpty(), right.engagement?.comments, right.engagement?.commentsRaw.orEmpty())
-        CompareMetricRow("Reposts", left.engagement?.reposts, left.engagement?.repostsRaw.orEmpty(), right.engagement?.reposts, right.engagement?.repostsRaw.orEmpty())
-        CompareRow(
-            "Domain / link",
-            BrowserAndLinkRules.extractDomainLabel(left.urlOrDeepLink).orEmpty(),
-            BrowserAndLinkRules.extractDomainLabel(right.urlOrDeepLink).orEmpty(),
-        )
-        CompareRow("Link origin", left.linkOrigin.orEmpty(), right.linkOrigin.orEmpty())
-        CompareRow("Posted", left.postedDateText.orEmpty(), right.postedDateText.orEmpty())
         CompareRow("Folder", left.folder.orEmpty(), right.folder.orEmpty())
+        CompareRow("Link origin", left.linkOrigin.orEmpty(), right.linkOrigin.orEmpty())
         CompareRow(
             "Duration",
             left.durationMs()?.let { AppSwitchFormatter.formatDuration(it) }.orEmpty(),
@@ -786,51 +625,6 @@ private fun CompareItemsCard(
             AppSwitchFormatter.formatClockTime(left.startTimeMs, left.timezoneId),
             AppSwitchFormatter.formatClockTime(right.startTimeMs, right.timezoneId),
         )
-    }
-}
-
-@Composable
-private fun CompareMetricRow(
-    label: String,
-    aVal: Long?,
-    aRaw: String,
-    bVal: Long?,
-    bRaw: String,
-) {
-    val aDisplay = aRaw.ifBlank { aVal?.toString().orEmpty() }
-    val bDisplay = bRaw.ifBlank { bVal?.toString().orEmpty() }
-    val aHigher = aVal != null && bVal != null && aVal > bVal
-    val bHigher = aVal != null && bVal != null && bVal > aVal
-    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = if (aHigher) "$aDisplay ▲" else aDisplay.ifBlank { "—" },
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = if (aHigher) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (aHigher) Verdigris else MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = if (bHigher) "$bDisplay ▲" else bDisplay.ifBlank { "—" },
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = if (bHigher) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (bHigher) Verdigris else MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
     }
 }
 

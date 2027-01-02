@@ -163,22 +163,6 @@ object AppAdapterRegistry {
         tiktokAdapter("TikTok", setOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill")),
         spotifyAdapter("Spotify", setOf("com.spotify.music")),
         chatAdapter("Messenger", setOf("com.facebook.orca")),
-        generalAdapter("Google Lens", setOf("com.google.ar.lens", "com.google.android.apps.lens")),
-        generalAdapter("Google Earth", setOf("com.google.android.apps.earth")),
-        generalAdapter("Google Play Games", setOf("com.google.android.play.games")),
-        generalAdapter("Google Arts & Culture", setOf("com.google.android.apps.culturalinstitute")),
-        generalAdapter("Chrome Remote Desktop", setOf("com.google.android.apps.chromeremotedesktop")),
-        generalAdapter("Snapseed", setOf("com.niksoftware.snapseed")),
-        streamingAdapter("Netflix", setOf("com.netflix.mediaclient")),
-        streamingAdapter("Prime Video", setOf("com.amazon.avod.thirdpartyclient")),
-        streamingAdapter("Hotstar", setOf("in.startv.hotstar")),
-        streamingAdapter("JioCinema", setOf("com.jio.media.ondemand")),
-        streamingAdapter("Zee5", setOf("com.graymatrix.did")),
-        streamingAdapter("SonyLIV", setOf("com.sonyliv")),
-        streamingAdapter("Crunchyroll", setOf("com.crunchyroll.crunchyroid")),
-        streamingAdapter("Stremio", setOf("com.stremio.one")),
-        streamingAdapter("MX Player", setOf("com.mxtech.videoplayer.ad", "com.mxtech.videoplayer.pro")),
-        streamingAdapter("VLC", setOf("org.videolan.vlc")),
         generalAdapter("Snapchat", setOf("com.snapchat.android")),
         generalAdapter("Discord", setOf("com.discord")),
         generalAdapter("GitHub", setOf("com.github.android")),
@@ -187,19 +171,11 @@ object AppAdapterRegistry {
     )
 
     fun hasCuratedAdapter(packageName: String): Boolean =
-        adapters.any { packageName in it.packageNames } ||
-            BrowserAndLinkRules.isStreamingPackageOrLabel(packageName, null)
+        adapters.any { packageName in it.packageNames }
 
-    fun forPackage(packageName: String): AppAdapter {
-        adapters.firstOrNull { packageName in it.packageNames }?.let { return it }
-        val fallbackLabel = GoogleAppNameResolver.labelForPackage(packageName)
-            ?: packageName.substringAfterLast('.').replaceFirstChar { it.uppercase() }.ifBlank { "Other" }
-        if (BrowserAndLinkRules.isStreamingPackageOrLabel(packageName, fallbackLabel)) {
-            val niceLabel = if (packageName.lowercase().contains("netmirror")) "NetMirror" else fallbackLabel
-            return streamingAdapter(niceLabel, setOf(packageName))
-        }
-        return generalAdapter(fallbackLabel, setOf(packageName))
-    }
+    fun forPackage(packageName: String): AppAdapter =
+        adapters.firstOrNull { packageName in it.packageNames }
+            ?: generalAdapter(packageName.substringAfterLast('.').replaceFirstChar { it.uppercase() }.ifBlank { "Other" }, setOf(packageName))
 
     private fun cleanTexts(texts: List<String>): List<String> = texts
         .map { it.trim() }
@@ -1101,48 +1077,6 @@ object AppAdapterRegistry {
                 linkOrigin = linkOrigin,
                 searchQuery = search,
                 uncertain = visibleUrl == null && title == null,
-                engagement = EngagementMetricsRules.extractFromLinesAndViewIds(visibleTexts, viewIds).takeUnless { it.isEmpty() },
-            )
-        }
-    }
-
-    private fun streamingAdapter(label: String, pkgs: Set<String>): AppAdapter = object : AppAdapter {
-        override val packageNames = pkgs
-        override val appLabel = label
-        override fun extract(visibleTexts: List<String>, viewIds: Map<String, String>): AdapterExtraction {
-            val rawUrl = findByIdContains(viewIds, "url_bar", "location_bar", "address_bar")
-            val visibleUrl = rawUrl?.let { BrowserAndLinkRules.cleanCanonicalUrl(it) ?: it }
-                ?: BrowserAndLinkRules.extractFirstVisibleUrl(visibleTexts + viewIds.values)
-            val search = findByIdContains(viewIds, "search_src_text", "search_edit", "search_box")
-            val parsed = BrowserAndLinkRules.parseMovieOrSeriesDetails(
-                rawLines = visibleTexts,
-                fallbackTitle = cleanTexts(visibleTexts).firstOrNull { it != search && it != rawUrl },
-                url = visibleUrl,
-                appLabel = label,
-            )
-            val linkOrigin = when {
-                rawUrl != null -> ScreenItemRules.classifyChromeUrl(rawUrl)
-                visibleUrl != null -> "chrome_bar"
-                else -> "not_captured"
-            }
-            val title = parsed?.cleanTitle
-            val subtitle = parsed?.displaySubtitle
-            val contentType = when {
-                !search.isNullOrBlank() && title.isNullOrBlank() -> "search"
-                parsed != null -> parsed.mediaType
-                else -> "movie"
-            }
-            return AdapterExtraction(
-                appLabel = label,
-                contentType = contentType,
-                title = title,
-                caption = subtitle,
-                folder = null,
-                accountOrChat = null,
-                urlOrDeepLink = visibleUrl,
-                linkOrigin = linkOrigin,
-                searchQuery = search ?: title,
-                uncertain = title == null && visibleUrl == null,
                 engagement = EngagementMetricsRules.extractFromLinesAndViewIds(visibleTexts, viewIds).takeUnless { it.isEmpty() },
             )
         }
