@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -42,8 +43,10 @@ import app.mnemora.domain.MemoryQueryAnswer
 import app.mnemora.domain.Phase5Insights
 import app.mnemora.domain.Phase6Insights
 import app.mnemora.domain.ScreenItemRecord
+import app.mnemora.domain.SmartInsightsEngine
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.Locale
 
 /**
  * Phase 5 Loose ends & insights view.
@@ -117,6 +120,24 @@ fun LooseEndsAndInsightsScreen(
                 BrowserAndLinkRules.isStreamingPackageOrLabel(it.packageName, it.appLabel)
         }.take(12)
     }
+    val activityRhythm = remember(switches, zoneId) {
+        SmartInsightsEngine.computeActivityRhythm(switches, zoneId)
+    }
+    val focusRhythm = remember(switches) {
+        SmartInsightsEngine.computeFocusRhythm(switches)
+    }
+    val topCreators = remember(items) {
+        SmartInsightsEngine.topCreators(items, limit = 6)
+    }
+    val topDomains = remember(items) {
+        SmartInsightsEngine.topDomains(items, limit = 6)
+    }
+    val topTransitions = remember(switches) {
+        SmartInsightsEngine.topTransitions(switches, limit = 6)
+    }
+    val contentBreakdown = remember(items) {
+        SmartInsightsEngine.contentTypeBreakdown(items, limit = 6)
+    }
 
     var detailItem by remember { mutableStateOf<ScreenItemRecord?>(null) }
     var compareLeftId by remember { mutableStateOf<String?>(null) }
@@ -165,6 +186,335 @@ fun LooseEndsAndInsightsScreen(
         if (onThisDay != null) {
             item {
                 InsightCard(title = onThisDay.title, detail = onThisDay.detail)
+            }
+        }
+        if (switches.isNotEmpty()) {
+            item(key = "activity-rhythm-heatmap") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+                        .border(1.dp, Woad.copy(alpha = 0.36f), RoundedCornerShape(8.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "24-hour activity rhythm",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "Peak: ${activityRhythm.peakHourLabel} (${activityRhythm.peakVisits})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Woad,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    val peakCount = activityRhythm.peakVisits.coerceAtLeast(1)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.Bottom,
+                    ) {
+                        activityRhythm.hourlyBuckets.forEach { bucket ->
+                            val frac = (bucket.visits.toFloat() / peakCount.toFloat()).coerceIn(0f, 1f)
+                            val barColor = when {
+                                bucket.visits == 0 -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
+                                bucket.hour == activityRhythm.peakHour -> Madder
+                                frac >= 0.6f -> Woad
+                                else -> Verdigris.copy(alpha = 0.78f)
+                            }
+                            val barHeight = (4f + frac * 48f).dp
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(barHeight)
+                                    .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
+                                    .background(barColor),
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("12 AM", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.56f))
+                        Text("6 AM", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.56f))
+                        Text("12 PM", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.56f))
+                        Text("6 PM", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.56f))
+                        Text("11 PM", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.56f))
+                    }
+                    Text(
+                        text = "Morning: ${activityRhythm.morningVisits} · Afternoon: ${activityRhythm.afternoonVisits} · Evening: ${activityRhythm.eveningVisits} · Night: ${activityRhythm.nightVisits}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.76f),
+                    )
+                }
+            }
+            item(key = "focus-rhythm-card") {
+                val avgLabel = if (focusRhythm.avgSessionMs > 0L) AppSwitchFormatter.formatDuration(focusRhythm.avgSessionMs) else "—"
+                val longestLabel = if (focusRhythm.longestSessionApp != null && focusRhythm.longestSessionMs > 0L) {
+                    "${focusRhythm.longestSessionApp} (${AppSwitchFormatter.formatDuration(focusRhythm.longestSessionMs)})"
+                } else {
+                    "—"
+                }
+                val perHr = String.format(Locale.US, "%.1f", focusRhythm.switchesPerActiveHour)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+                        .border(1.dp, Verdigris.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "Focus & switching habits",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "Avg session: $avgLabel · Deep focus (5m+): ${focusRhythm.deepFocusCount} · Rapid switches (<15s): ${focusRhythm.rapidSwitchCount}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.84f),
+                    )
+                    Text(
+                        text = "Longest session: $longestLabel · Pace: $perHr switches/active hr",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Verdigris,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+        }
+        if (topTransitions.isNotEmpty()) {
+            item(key = "top-transitions-card") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+                        .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f), RoundedCornerShape(8.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "Top app-to-app handoffs",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    topTransitions.forEach { t ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${t.fromApp} → ${t.toApp}",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${t.count}×",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Woad,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (topCreators.isNotEmpty()) {
+            item(key = "top-creators-card") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+                        .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f), RoundedCornerShape(8.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "Top creators & channels",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    topCreators.forEach { c ->
+                        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { detailItem = c.latestItem }
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = c.accountLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val extra = buildList {
+                                    add(c.appLabel)
+                                    if (c.savedCount > 0) add("${c.savedCount} saved")
+                                    if (c.totalLikes > 0L) add("${c.totalLikes} likes")
+                                }.joinToString(" · ")
+                                Text(
+                                    text = extra,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                text = "${c.itemCount}×",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Woad,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (topDomains.isNotEmpty()) {
+            item(key = "top-domains-card") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+                        .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f), RoundedCornerShape(8.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "Top websites & domains",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    topDomains.forEach { d ->
+                        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 3.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = d.domain,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Woad,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${d.linkCount} link(s)" + if (d.savedCount > 0) " · ${d.savedCount} saved" else "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f),
+                                )
+                            }
+                            DisableSelection {
+                                OutlinedButton(
+                                    onClick = {
+                                        IntentLaunchers.openLink(
+                                            context = context,
+                                            appLabel = d.latestAppLabel,
+                                            url = d.latestUrl,
+                                            packageName = d.latestItem.packageName,
+                                        )
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                ) {
+                                    Text("Open", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (contentBreakdown.isNotEmpty() || items.isNotEmpty() || switches.isNotEmpty()) {
+            item(key = "export-digest-card") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+                        .border(1.dp, Weld.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Memory digest & export",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (contentBreakdown.isNotEmpty()) {
+                        Text(
+                            text = "Mix: " + contentBreakdown.joinToString(" · ") { "${it.contentType} (${it.count})" },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.74f),
+                        )
+                    }
+                    DisableSelection {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val md = SmartInsightsEngine.buildMarkdownDigest(selectedDate, switches, items, zoneId)
+                                    IntentLaunchers.copyToClipboard(
+                                        context = context,
+                                        label = "Mnemora Markdown Digest",
+                                        text = md,
+                                        toastMessage = "Copied Markdown digest for $selectedDate.",
+                                    )
+                                },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text("Copy Markdown", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val csv = SmartInsightsEngine.buildCsvExport(items)
+                                    IntentLaunchers.copyToClipboard(
+                                        context = context,
+                                        label = "Mnemora Items CSV",
+                                        text = csv,
+                                        toastMessage = "Copied CSV (${items.size} items).",
+                                    )
+                                },
+                                enabled = items.isNotEmpty(),
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text("Copy CSV", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            }
+                        }
+                    }
+                }
             }
         }
         if (items.isNotEmpty()) {

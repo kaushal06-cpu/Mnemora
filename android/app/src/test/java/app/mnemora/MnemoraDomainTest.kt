@@ -48,6 +48,7 @@ import app.mnemora.domain.ScreenItemRecord
 import app.mnemora.domain.ScreenItemRules
 import app.mnemora.domain.ScreenRecordingRecord
 import app.mnemora.domain.ScreenRecordingRules
+import app.mnemora.domain.SmartInsightsEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -2833,6 +2834,75 @@ class MnemoraDomainTest {
         assertEquals(2, boolSavedComp.matchedCount)
         assertTrue(boolSavedComp.isStrongImmediateMatch(targetMetricCount = 2))
     }
+
+    @Test
+    fun smartInsightsEngineComputesRhythmCreatorsDomainsTransitionsAndExports() {
+        val utc = ZoneId.of("UTC")
+        val base = ZonedDateTime.of(2027, 1, 2, 19, 0, 0, 0, utc).toInstant().toEpochMilli()
+        val switches = listOf(
+            AppSwitchRecord("s1", 1, "com.instagram.android", "Instagram", base, base + 6 * 60_000L, "UTC", "accessibility"),
+            AppSwitchRecord("s2", 2, "com.android.chrome", "Chrome", base + 6 * 60_000L, base + 6 * 60_000L + 10_000L, "UTC", "accessibility"),
+            AppSwitchRecord("s3", 3, "com.instagram.android", "Instagram", base + 7 * 60_000L, base + 9 * 60_000L, "UTC", "accessibility"),
+            AppSwitchRecord("s4", 4, "com.android.chrome", "Chrome", base + 9 * 60_000L, base + 12 * 60_000L, "UTC", "accessibility"),
+        )
+        val rhythm = SmartInsightsEngine.computeActivityRhythm(switches, utc)
+        assertEquals(19, rhythm.peakHour)
+        assertEquals("7 PM", rhythm.peakHourLabel)
+        assertEquals(4, rhythm.eveningVisits)
+        assertEquals(24, rhythm.hourlyBuckets.size)
+
+        val focus = SmartInsightsEngine.computeFocusRhythm(switches)
+        assertEquals(4, focus.totalSessions)
+        assertEquals(1, focus.deepFocusCount)
+        assertEquals(1, focus.rapidSwitchCount)
+        assertEquals("Instagram", focus.longestSessionApp)
+
+        val transitions = SmartInsightsEngine.topTransitions(switches)
+        assertEquals("Instagram", transitions.first().fromApp)
+        assertEquals("Chrome", transitions.first().toApp)
+        assertEquals(2, transitions.first().count)
+
+        val item1 = ScreenItemRecord(
+            id = "si-1", eventKind = "screen_item", contentType = "reel",
+            packageName = "com.instagram.android", appLabel = "Instagram",
+            title = "Pasta, \"Quick\" Style", caption = null, accountOrChannel = "@chef_ali",
+            folder = null, fileName = null,
+            urlOrDeepLink = "https://www.instagram.com/reel/abc123/", linkOrigin = "exact_share",
+            searchWords = null, startTimeMs = base, endTimeMs = base + 30_000L,
+            timezoneId = "UTC", sourceOrigin = "accessibility",
+            uniqueImageId = null, encryptedSnapshotPath = null,
+            mediaDurationMs = null, mediaPositionMs = null, skimmed = false, uncertain = false,
+            engagement = EngagementMetrics(views = 10_000L, likes = 800L, saved = 45L, isSaved = true),
+        )
+        val item2 = item1.copy(
+            id = "si-2", contentType = "post", startTimeMs = base + 60_000L,
+            urlOrDeepLink = "https://www.instagram.com/p/xyz789/",
+            engagement = EngagementMetrics(likes = 200L),
+        )
+        val creators = SmartInsightsEngine.topCreators(listOf(item1, item2))
+        assertEquals("@chef_ali", creators.first().accountLabel)
+        assertEquals(2, creators.first().itemCount)
+        assertEquals(1, creators.first().savedCount)
+        assertEquals(1_000L, creators.first().totalLikes)
+
+        val domains = SmartInsightsEngine.topDomains(listOf(item1, item2))
+        assertEquals("instagram.com", domains.first().domain)
+        assertEquals(2, domains.first().linkCount)
+
+        val breakdown = SmartInsightsEngine.contentTypeBreakdown(listOf(item1, item2))
+        assertEquals(2, breakdown.size)
+
+        val md = SmartInsightsEngine.buildMarkdownDigest(LocalDate.of(2027, 1, 2), switches, listOf(item1, item2), utc)
+        assertTrue(md.contains("# Mnemora Digest — 2027-01-02"))
+        assertTrue(md.contains("@chef_ali"))
+        assertTrue(md.contains("instagram.com"))
+
+        val csv = SmartInsightsEngine.buildCsvExport(listOf(item1))
+        assertTrue(csv.startsWith("timestamp,app,type,title,account,url,"))
+        assertTrue(csv.contains("\"Pasta, \"\"Quick\"\" Style\""))
+        assertTrue(csv.contains(",45,10000,800,"))
+    }
 }
+
 
 
