@@ -2,8 +2,10 @@ package app.mnemora.ui
 
 import android.content.Context
 import android.content.ContextWrapper
-import android.widget.MediaController
-import android.widget.VideoView
+import android.graphics.SurfaceTexture
+import android.media.MediaPlayer
+import android.view.Surface
+import android.view.TextureView
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -20,16 +22,19 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
@@ -40,10 +45,12 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -69,7 +76,9 @@ import app.mnemora.domain.AppSwitchFormatter
 import app.mnemora.domain.RecordingQuality
 import app.mnemora.domain.ScreenRecordingRecord
 import app.mnemora.domain.ScreenRecordingRules
+import kotlinx.coroutines.delay
 import java.io.File
+import java.io.FileInputStream
 
 /**
  * Tactile spring press scale used across cards and action pills for a buttery-smooth feel.
@@ -337,7 +346,10 @@ fun ScreenRecordingCard(
             )
             DisableSelection {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(recording.markers.take(12), key = { "${recording.id}-${it.offsetMs}-${it.appLabel}" }) { marker ->
+                    itemsIndexed(
+                        items = recording.markers.take(12),
+                        key = { idx, marker -> "${recording.id}-$idx-${marker.offsetMs}-${marker.appLabel}" },
+                    ) { _, marker ->
                         val chipText = buildString {
                             append(ScreenRecordingRules.formatOffsetClock(marker.offsetMs))
                             append(" ")
@@ -382,8 +394,9 @@ fun ScreenRecordingCard(
 }
 
 /**
- * In-app MP4 player with native seek controls and clickable timeline marker chips to jump directly
- * to the moment any app, reel, post, or video was opened.
+ * In-app MP4 player using TextureView + MediaPlayer with native Compose controls (no
+ * MediaController PopupWindow or SurfaceView overlay inside AlertDialog, which can crash on
+ * Android 11–15 / OEM ROMs) plus duplicate-safe clickable timeline marker chips.
  */
 @Composable
 fun ScreenRecordingPlayerDialog(
@@ -391,22 +404,136 @@ fun ScreenRecordingPlayerDialog(
     initialSeekMs: Long = 0L,
     onDismiss: () -> Unit,
 ) {
-    var activeSeekMs by remember(recording.id, initialSeekMs) { mutableLongStateOf(initialSeekMs) }
-    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
-    val fileExists = remember(recording.filePath) { File(recording.filePath).exists() }
+    val file = remember(recording.filePath) { File(recording.filePath) }
+    val fileExists = remember(recording.filePath) {
+        runCatching { file.exists() && file.isFile && file.length() > 1024L }.getOrDefault(false)
+    }
+    var activeSeekMs by remember(recording.id, initialSeekMs) { mutableLongStateOf(initialSeekMs.coerceAtLeast(0L)) }
+    var pendingSeekMs by remember(recording.id, initialSeekMs) { mutableLongStateOf(initialSeekMs.coerceAtLeast(0L)) }
+    var isPrepared by remember(recording.id) { mutableStateOf(false) }
+    var isPlaying by remember(recording.id) { mutableStateOf(false) }
+    var isSeeking by remember(recording.id) { mutableStateOf(false) }
+    var durationMs by remember(recording.id) { mutableLongStateOf(recording.durationMs.coerceAtLeast(0L)) }
+    var positionMs by remember(recording.id) { mutableLongStateOf(initialSeekMs.coerceAtLeast(0L)) }
+    var playbackError by remember(recording.id) { mutableStateOf<String?>(null) }
+    var mediaPlayerRef by remember(recording.id) { mutableStateOf<MediaPlayer?>(null) }
+    var surfaceRef by remember(recording.id) { mutableStateOf<Surface?>(null) }
 
-    DisposableEffect(Unit) {
+    fun releasePlayer() {
+        val mp = mediaPlayerRef
+        mediaPlayerRef = null
+        isPrepared = false
+        isPlaying = false
+        if (mp != null) {
+            runCatching { mp.setOnPreparedListener(null) }
+            runCatching { mp.setOnCompletionListener(null) }
+            runCatching { mp.setOnErrorListener(null) }
+            runCatching { mp.stop() }
+            runCatching { mp.reset() }
+            runCatching { mp.release() }
+        }
+        val surf = surfaceRef
+        surfaceRef = null
+        if (surf != null) {
+            runCatching { surf.release() }
+        }
+    }
+
+    fun seekToMs(targetMs: Long) {
+        val maxDur = durationMs.coerceAtLeast(targetMs)
+        val clamped = targetMs.coerceIn(0L, maxDur)
+        activeSeekMs = clamped
+        pendingSeekMs = clamped
+        positionMs = clamped
+        val mp = mediaPlayerRef
+        if (mp != null && isPrepared) {
+            runCatching {
+                mp.seekTo(clamped.toInt())
+                if (!mp.isPlaying) {
+                    mp.start()
+                    isPlaying = true
+                }
+            }.onFailure { err ->
+                playbackError = "Could not jump to moment: ${err.message ?: "playback error"}"
+            }
+        }
+    }
+
+    fun startPlayerOnSurface(surfaceTexture: SurfaceTexture) {
+        releasePlayer()
+        if (!fileExists) return
+        val result = runCatching {
+            val surface = Surface(surfaceTexture)
+            surfaceRef = surface
+            val mp = MediaPlayer()
+            mediaPlayerRef = mp
+            mp.setSurface(surface)
+            FileInputStream(file).use { fis ->
+                mp.setDataSource(fis.fd)
+            }
+            mp.setOnPreparedListener { prepared ->
+                if (mediaPlayerRef !== prepared) return@setOnPreparedListener
+                isPrepared = true
+                playbackError = null
+                val actualDur = runCatching { prepared.duration.toLong() }.getOrDefault(0L)
+                durationMs = if (actualDur > 0L) actualDur else recording.durationMs.coerceAtLeast(0L)
+                val seekStart = pendingSeekMs.coerceIn(0L, durationMs.coerceAtLeast(0L))
+                if (seekStart > 0L) {
+                    runCatching { prepared.seekTo(seekStart.toInt()) }
+                    positionMs = seekStart
+                }
+                runCatching {
+                    prepared.start()
+                    isPlaying = true
+                }.onFailure { err ->
+                    playbackError = "Could not start playback: ${err.message ?: "decoder error"}"
+                }
+            }
+            mp.setOnCompletionListener { completed ->
+                if (mediaPlayerRef !== completed) return@setOnCompletionListener
+                isPlaying = false
+                positionMs = durationMs
+            }
+            mp.setOnErrorListener { errored, what, extra ->
+                if (mediaPlayerRef !== errored) return@setOnErrorListener true
+                isPrepared = false
+                isPlaying = false
+                playbackError = "This recording could not be played on this device (code $what/$extra)."
+                true
+            }
+            mp.prepareAsync()
+        }
+        result.onFailure { err ->
+            releasePlayer()
+            playbackError = "Could not open recording: ${err.message ?: "unreadable video file"}"
+        }
+    }
+
+    LaunchedEffect(recording.id, isPrepared, isPlaying, isSeeking) {
+        while (isPrepared && isPlaying && !isSeeking) {
+            val mp = mediaPlayerRef ?: break
+            val cur = runCatching { mp.currentPosition.toLong() }.getOrNull()
+            if (cur != null && cur >= 0L) {
+                positionMs = cur.coerceAtMost(durationMs.coerceAtLeast(cur))
+            }
+            delay(250L)
+        }
+    }
+
+    DisposableEffect(recording.id) {
         onDispose {
-            runCatching { videoViewRef?.stopPlayback() }
-            videoViewRef = null
+            releasePlayer()
         }
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            releasePlayer()
+            onDismiss()
+        },
         title = {
             Text(
-                text = "Screen video · ${ScreenRecordingRules.formatOffsetClock(recording.durationMs)}",
+                text = "Screen video · ${ScreenRecordingRules.formatOffsetClock(durationMs)}",
                 style = MaterialTheme.typography.titleMedium,
             )
         },
@@ -417,7 +544,7 @@ fun ScreenRecordingPlayerDialog(
             ) {
                 if (!fileExists) {
                     Text(
-                        text = "This recording file is no longer on the device.",
+                        text = "This recording file is no longer on the device (or finished empty).",
                         style = MaterialTheme.typography.bodySmall,
                         color = Madder,
                     )
@@ -427,40 +554,111 @@ fun ScreenRecordingPlayerDialog(
                     } else {
                         0.56f
                     }
-                    Box(
+                    BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 380.dp)
+                            .heightIn(max = 320.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(MaterialTheme.colorScheme.onBackground),
                         contentAlignment = Alignment.Center,
                     ) {
+                        val boxMaxW = maxWidth
+                        val boxMaxH = 320.dp
+                        val calcH = (boxMaxW / ratio).coerceAtMost(boxMaxH)
+                        val calcW = (calcH * ratio).coerceAtMost(boxMaxW)
                         AndroidView(
                             factory = { ctx ->
-                                VideoView(ctx).apply {
-                                    val mc = MediaController(ctx)
-                                    mc.setAnchorView(this)
-                                    setMediaController(mc)
-                                    setVideoPath(recording.filePath)
-                                    setOnPreparedListener { mp ->
-                                        mp.isLooping = false
-                                        if (activeSeekMs > 0L) {
-                                            seekTo(activeSeekMs.toInt())
+                                TextureView(ctx).apply {
+                                    isOpaque = true
+                                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                        override fun onSurfaceTextureAvailable(
+                                            surface: SurfaceTexture,
+                                            width: Int,
+                                            height: Int,
+                                        ) {
+                                            startPlayerOnSurface(surface)
                                         }
-                                        start()
+
+                                        override fun onSurfaceTextureSizeChanged(
+                                            surface: SurfaceTexture,
+                                            width: Int,
+                                            height: Int,
+                                        ) = Unit
+
+                                        override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                                            releasePlayer()
+                                            return true
+                                        }
+
+                                        override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
                                     }
-                                    videoViewRef = this
-                                }
-                            },
-                            update = { view ->
-                                if (activeSeekMs > 0L && kotlin.math.abs(view.currentPosition - activeSeekMs) > 2_000L) {
-                                    runCatching { view.seekTo(activeSeekMs.toInt()) }
+                                    if (isAvailable) {
+                                        surfaceTexture?.let { startPlayerOnSurface(it) }
+                                    }
                                 }
                             },
                             modifier = Modifier
-                                .aspectRatio(ratio)
-                                .fillMaxWidth(),
+                                .width(calcW)
+                                .height(calcH),
                         )
+                    }
+
+                    if (playbackError != null) {
+                        Text(
+                            text = playbackError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Madder,
+                        )
+                    } else {
+                        val sliderMax = durationMs.coerceAtLeast(1L).toFloat()
+                        Slider(
+                            value = positionMs.coerceIn(0L, durationMs.coerceAtLeast(1L)).toFloat(),
+                            onValueChange = { raw ->
+                                isSeeking = true
+                                positionMs = raw.toLong()
+                            },
+                            onValueChangeFinished = {
+                                isSeeking = false
+                                seekToMs(positionMs)
+                            },
+                            valueRange = 0f..sliderMax,
+                            enabled = isPrepared,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${ScreenRecordingRules.formatOffsetClock(positionMs)} / ${ScreenRecordingRules.formatOffsetClock(durationMs)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    val mp = mediaPlayerRef ?: return@OutlinedButton
+                                    if (!isPrepared) return@OutlinedButton
+                                    runCatching {
+                                        if (mp.isPlaying) {
+                                            mp.pause()
+                                            isPlaying = false
+                                        } else {
+                                            if (durationMs > 0L && positionMs >= durationMs - 200L) {
+                                                mp.seekTo(0)
+                                                positionMs = 0L
+                                            }
+                                            mp.start()
+                                            isPlaying = true
+                                        }
+                                    }
+                                },
+                                enabled = isPrepared,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            ) {
+                                Text(if (isPlaying) "Pause" else "Play", maxLines = 1)
+                            }
+                        }
                     }
                 }
                 if (recording.markers.isNotEmpty()) {
@@ -470,7 +668,10 @@ fun ScreenRecordingPlayerDialog(
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
                     )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(recording.markers, key = { "dlg-${it.offsetMs}-${it.appLabel}" }) { marker ->
+                        itemsIndexed(
+                            items = recording.markers,
+                            key = { idx, marker -> "dlg-$idx-${marker.offsetMs}-${marker.appLabel}" },
+                        ) { _, marker ->
                             val label = buildString {
                                 append(ScreenRecordingRules.formatOffsetClock(marker.offsetMs))
                                 append(" · ")
@@ -479,13 +680,7 @@ fun ScreenRecordingPlayerDialog(
                             }
                             FilterChip(
                                 selected = kotlin.math.abs(activeSeekMs - marker.offsetMs) < 1_500L,
-                                onClick = {
-                                    activeSeekMs = marker.offsetMs
-                                    runCatching {
-                                        videoViewRef?.seekTo(marker.offsetMs.toInt())
-                                        videoViewRef?.start()
-                                    }
-                                },
+                                onClick = { seekToMs(marker.offsetMs) },
                                 label = { Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
                             )
                         }
@@ -494,7 +689,12 @@ fun ScreenRecordingPlayerDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = {
+                    releasePlayer()
+                    onDismiss()
+                },
+            ) {
                 Text("Close")
             }
         },
