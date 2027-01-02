@@ -494,26 +494,34 @@ object AutoFindController {
 
         // 3a. For Community items, jump to the Communities tab FIRST.
         if (session.waPreferCommunitiesTab && !session.waCheckedCommunitiesTab) {
-            session.waCheckedCommunitiesTab = true
             if (tryClickWhatsAppCommunitiesTab(root)) {
+                session.waCheckedCommunitiesTab = true
                 session.waCommunitiesTabTapped = true
                 session.waSearchClicked = false
                 session.waQueryTyped = false
                 _statusMessage.value = "Opening Communities tab for $contact…"
                 return true
             }
+            // Cold start: wait for the tab bar. If still hidden, leave the restored sub-screen.
+            if (session.waAttempts == 5) return service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+            if (session.waAttempts < 10) return false
+            session.waCheckedCommunitiesTab = true
         }
 
         // 3b. For Status/Channel/Following items, jump to the Updates / Status tab FIRST.
         if (session.waPreferUpdatesTab && !session.waCheckedUpdatesTab) {
-            session.waCheckedUpdatesTab = true
             if (tryClickWhatsAppUpdatesTab(root)) {
+                session.waCheckedUpdatesTab = true
                 session.waUpdatesTabTapped = true
                 session.waSearchClicked = false
                 session.waQueryTyped = false
                 _statusMessage.value = "Opening Updates / Status tab for $contact…"
                 return true
             }
+            // Cold start: wait for the tab bar. If still hidden, leave the restored sub-screen.
+            if (session.waAttempts == 5) return service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+            if (session.waAttempts < 10) return false
+            session.waCheckedUpdatesTab = true
         }
 
         // 4. Find a matching chat/channel/community row while STRICTLY skipping avatars & profile photos!
@@ -530,6 +538,7 @@ object AutoFindController {
             val text = node.text?.toString()?.trim().orEmpty()
             val desc = node.contentDescription?.toString()?.trim().orEmpty()
             if (text.isEmpty() && desc.isEmpty()) return@findFirstMatchingNode false
+            if (desc.contains("profile photo", true) || desc.contains("profile picture", true)) return@findFirstMatchingNode false
             if (id.contains("search_src_text") || id.contains("toolbar_title")) return@findFirstMatchingNode false
             val isHeaderTab = AutoFindMatcher.isWhatsAppUpdatesTabNode(text, desc, id) ||
                 AutoFindMatcher.isWhatsAppCommunitiesTabNode(text, desc, id) ||
@@ -698,7 +707,7 @@ object AutoFindController {
         } ?: return false
         return try {
             if (runCatching { tabNode.isSelected }.getOrDefault(false)) {
-                false
+                true
             } else {
                 performClickOrParent(tabNode)
             }
@@ -717,7 +726,7 @@ object AutoFindController {
         } ?: return false
         return try {
             if (runCatching { tabNode.isSelected }.getOrDefault(false)) {
-                false
+                true
             } else {
                 performClickOrParent(tabNode)
             }
