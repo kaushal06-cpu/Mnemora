@@ -1286,7 +1286,9 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                     ?: emptySet()
                 storageLimitMb = activeDao.getMeta(META_STORAGE_LIMIT_MB)?.toIntOrNull()?.coerceIn(50, 10_000) ?: 500
                 autoDeleteDays = activeDao.getMeta(META_AUTO_DELETE_DAYS)?.toIntOrNull()?.coerceIn(7, 3_650) ?: 90
-                biometricLockEnabled = activeDao.getMeta(META_BIOMETRIC_LOCK) == "1"
+                // Never chosen yet: lock by default when the phone has a screen lock.
+                biometricLockEnabled = activeDao.getMeta(META_BIOMETRIC_LOCK)?.let { it == "1" }
+                    ?: (appContext.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceSecure == true)
                 _biometricLockEnabled.value = biometricLockEnabled
                 appPinSalt = activeDao.getMeta(META_APP_PIN_SALT)?.takeIf { it.isNotBlank() }
                 appPinHash = activeDao.getMeta(META_APP_PIN_HASH)?.takeIf { it.isNotBlank() }
