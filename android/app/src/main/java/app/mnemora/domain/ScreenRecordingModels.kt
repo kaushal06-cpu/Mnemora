@@ -2,6 +2,26 @@ package app.mnemora.domain
 
 import java.util.Locale
 
+enum class RecordingStatus(val label: String) {
+    READY("Ready"),
+    RECORDING("Recording"),
+    PAUSED("Paused"),
+    SAVING("Saving"),
+    STOPPED("Stopped"),
+    ERROR("Error"),
+}
+
+enum class RecordingFpsOption(val fps: Int, val label: String) {
+    FPS_24(24, "24 FPS"),
+    FPS_30(30, "30 FPS"),
+    FPS_60(60, "60 FPS");
+
+    companion object {
+        fun fromFps(fps: Int): RecordingFpsOption =
+            entries.firstOrNull { it.fps == fps } ?: FPS_30
+    }
+}
+
 enum class RecordingQuality(
     val id: String,
     val label: String,
@@ -42,6 +62,11 @@ data class ScreenRecordingRecord(
     val qualityId: String,
     val segmentIndex: Int = 1,
     val markers: List<RecordingAppMarker> = emptyList(),
+    val isEncrypted: Boolean = false,
+    val sha256Prefix: String? = null,
+    val isCorrupted: Boolean = false,
+    val recoveredFromIncomplete: Boolean = false,
+    val mimeType: String = "video/mp4",
 )
 
 data class RecordingMatch(
@@ -57,15 +82,24 @@ data class RecordingRuntimeState(
     val segmentIndex: Int = 0,
     val activeClipPath: String? = null,
     val lastError: String? = null,
+    val status: RecordingStatus = RecordingStatus.READY,
+    val resolutionLabel: String = "720p",
+    val fps: Int = 30,
+    val storageUsedBytes: Long = 0L,
+    val availableStorageBytes: Long = 0L,
+    val fileStatus: String = "Ready",
+    val isEncryptedMode: Boolean = true,
 )
 
 /**
- * Pure-JVM helpers for full-phone screen video recordings: sizing, pruning, timeline marker
- * matching, and safe scaled video dimensions.
+ * Pure-JVM helpers for Mnemora Protected screen video recordings: sizing, adaptive encoding,
+ * state transitions, corruption checks, pruning, and timeline marker matching.
  */
 object ScreenRecordingRules {
+    const val MIN_FREE_STORAGE_BYTES: Long = 80L * 1024L * 1024L // 80 MB safety floor
     val storageCapOptionsMb: List<Int> = listOf(500, 1024, 2048, 5120)
     val segmentMinutesOptions: List<Int> = listOf(5, 10, 15, 30)
+    val playbackSpeedOptions: List<Float> = listOf(0.5f, 1.0f, 1.25f, 1.5f, 2.0f)
 
     /**
      * Scales device screen dimensions down to fit within [quality] while preserving aspect ratio
@@ -87,6 +121,78 @@ object ScreenRecordingRules {
         val evenW = if (rawW % 2 == 0) rawW else rawW - 1
         val evenH = if (rawH % 2 == 0) rawH else rawH - 1
         return evenW.coerceAtLeast(240) to evenH.coerceAtLeast(240)
+    }
+
+    /** Caps requested frame rate to what the current display/device supports. */
+    fun resolveEffectiveFps(requestedFps: Int, maxSupportedFps: Int): Int {
+        val clampedMax = maxSupportedFps.coerceIn(24, 60)
+        return when {
+            requestedFps >= 60 && clampedMax >= 55 -> 60
+            requestedFps >= 30 && clampedMax >= 29 -> 30
+            else -> 24
+        }
+    }
+
+    /**
+     * Adaptive H.264 bitrate tuned to avoid excessive battery drain and thermal throttling while
+     * keeping screen text sharp across 480p/720p/1080p and 24/30/60 FPS.
+     */
+    fun resolveAdaptiveBitrateBps(quality: RecordingQuality, fps: Int): Int {
+        val base = quality.videoBitrateBps
+        return when {
+            fps >= 60 -> (base * 1.45).toInt().coerceAtMost(10_000_000)
+            fps <= 24 -> (base * 0.85).toInt().coerceAtLeast(900_000)
+            else -> base
+        }
+    }
+
+    /** Estimates approximate storage consumption in bytes per minute of recording. */
+    fun estimateBytesPerMinute(quality: RecordingQuality, fps: Int): Long {
+        val bps = resolveAdaptiveBitrateBps(quality, fps).toLong()
+        return (bps / 8L) * 60L
+    }
+
+    fun hasEnoughStorage(
+        availableBytes: Long,
+        minRequiredBytes: Long = MIN_FREE_STORAGE_BYTES,
+    ): Boolean = availableBytes >= minRequiredBytes
+
+    /**
+     * Validates that a state transition cannot accidentally start duplicate recording sessions
+     * or move from idle straight to paused.
+     */
+    fun isSessionTransitionAllowed(from: RecordingStatus, to: RecordingStatus): Boolean {
+        if (from == to) return false
+        return when (from) {
+            RecordingStatus.READY, RecordingStatus.STOPPED, RecordingStatus.ERROR ->
+                to == RecordingStatus.RECORDING || to == RecordingStatus.READY || to == RecordingStatus.ERROR
+            RecordingStatus.RECORDING ->
+                to == RecordingStatus.PAUSED || to == RecordingStatus.SAVING || to == RecordingStatus.ERROR || to == RecordingStatus.STOPPED
+            RecordingStatus.PAUSED ->
+                to == RecordingStatus.RECORDING || to == RecordingStatus.SAVING || to == RecordingStatus.ERROR || to == RecordingStatus.STOPPED
+            RecordingStatus.SAVING ->
+                to == RecordingStatus.STOPPED || to == RecordingStatus.READY || to == RecordingStatus.ERROR
+        }
+    }
+
+    /** Checks the ISO BMFF 'ftyp' box at byte offset 4..7 to spot truncated/corrupted MP4 files. */
+    fun isValidMp4Header(headerBytes: ByteArray): Boolean {
+        if (headerBytes.size < 12) return false
+        return headerBytes[4] == 'f'.code.toByte() &&
+            headerBytes[5] == 't'.code.toByte() &&
+            headerBytes[6] == 'y'.code.toByte() &&
+            headerBytes[7] == 'p'.code.toByte()
+    }
+
+    fun formatResolution(width: Int, height: Int): String {
+        val shortEdge = minOf(width, height).coerceAtLeast(0)
+        return when {
+            shortEdge >= 1000 -> "1080p"
+            shortEdge >= 700 -> "720p"
+            shortEdge >= 460 -> "480p"
+            shortEdge > 0 -> "${width}×${height}"
+            else -> "720p"
+        }
     }
 
     /** Returns recordings to delete (oldest first) so remaining total stays within [maxBytes]. */

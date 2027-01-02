@@ -335,12 +335,44 @@ fun SeenScreen(
     var selectedItem by remember { mutableStateOf<ScreenItemRecord?>(null) }
     var selectedNotification by remember { mutableStateOf<CapturedNotificationRecord?>(null) }
     var playingRecording by remember { mutableStateOf<Pair<ScreenRecordingRecord, Long>?>(null) }
+    var pendingPinAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var showPinVerify by remember { mutableStateOf(false) }
+    var recordingFeedback by remember { mutableStateOf<String?>(null) }
     var itemQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(SeenItemFilter.ALL) }
     var activeApp by remember { mutableStateOf<String?>(null) }
     var activeAccount by remember { mutableStateOf<String?>(null) }
     var activeTag by remember { mutableStateOf<String?>(null) }
     var notificationQuery by remember { mutableStateOf("") }
+
+    fun withOwnerAuth(title: String, subtitle: String, action: () -> Unit) {
+        runProtectedAuth(
+            context = context,
+            title = title,
+            subtitle = subtitle,
+            onRequirePinDialog = {
+                pendingPinAction = action
+                showPinVerify = true
+            },
+            onAuthorized = action,
+            onDenied = { msg -> recordingFeedback = msg },
+        )
+    }
+
+    if (showPinVerify) {
+        ProtectedPinVerifyDialog(
+            store = store,
+            onVerified = {
+                showPinVerify = false
+                pendingPinAction?.invoke()
+                pendingPinAction = null
+            },
+            onDismiss = {
+                showPinVerify = false
+                pendingPinAction = null
+            },
+        )
+    }
 
     playingRecording?.let { (rec, seekMs) ->
         ScreenRecordingPlayerDialog(
@@ -357,7 +389,11 @@ fun SeenScreen(
             allItems = items,
             switches = switches,
             recordings = recordings,
-            onPlayRecording = { rec, seekMs -> playingRecording = rec to seekMs },
+            onPlayRecording = { rec, seekMs ->
+                withOwnerAuth("Open Protected Recording", "Verify identity to play this clip") {
+                    playingRecording = rec to seekMs
+                }
+            },
             onDismiss = { selectedItem = null },
         )
     }
@@ -640,6 +676,19 @@ fun SeenScreen(
             item(key = "rec-live-banner", contentType = "rec_banner") {
                 ScreenRecordingLiveBanner()
             }
+            if (!recordingFeedback.isNullOrBlank()) {
+                item(key = "rec-feedback", contentType = "banner") {
+                    Text(
+                        text = recordingFeedback.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.85f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.onBackground.copy(alpha = 0.2f), RoundedCornerShape(8.dp))
+                            .padding(10.dp),
+                    )
+                }
+            }
             if (recordings.isEmpty()) {
                 item(key = "rec-empty", contentType = "empty") {
                     Column(
@@ -653,9 +702,9 @@ fun SeenScreen(
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text("No screen videos recorded yet", style = MaterialTheme.typography.titleMedium)
+                        Text("No protected recordings yet", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "Tap Record screen above to capture your whole phone screen into local MP4 clips. Android requires your consent prompt once per recording session (silent unconsented recording is blocked by Android).",
+                            "Tap Start recording above to capture your phone screen into AES-256-GCM encrypted clips using Android’s official MediaProjection prompt.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.8f),
                         )
@@ -665,8 +714,25 @@ fun SeenScreen(
                 items(recordings, key = { it.id }, contentType = { "recording" }) { rec ->
                     ScreenRecordingCard(
                         recording = rec,
-                        onPlay = { seekMs -> playingRecording = rec to seekMs },
-                        onDelete = { recStore.deleteRecording(rec.id) },
+                        onPlay = { seekMs ->
+                            withOwnerAuth("Open Protected Recording", "Verify identity to play this clip") {
+                                playingRecording = rec to seekMs
+                            }
+                        },
+                        onExport = {
+                            withOwnerAuth("Export Protected Recording", "Verify identity to export decrypted MP4 to Movies") {
+                                recordingFeedback = "Exporting clip to Movies/Mnemora Protected…"
+                                recStore.exportToGallery(rec) { _, msg ->
+                                    recordingFeedback = msg
+                                }
+                            }
+                        },
+                        onDelete = {
+                            withOwnerAuth("Delete Recording", "Verify identity to delete this clip") {
+                                recStore.deleteRecording(rec.id)
+                                recordingFeedback = "Recording securely deleted."
+                            }
+                        },
                     )
                 }
             }

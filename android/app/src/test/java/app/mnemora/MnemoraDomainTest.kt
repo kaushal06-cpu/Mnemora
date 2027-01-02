@@ -43,7 +43,9 @@ import app.mnemora.domain.QuestionParser
 import app.mnemora.domain.CapturedNotificationRecord
 import app.mnemora.domain.NotificationCaptureRules
 import app.mnemora.domain.RecordingAppMarker
+import app.mnemora.domain.RecordingFpsOption
 import app.mnemora.domain.RecordingQuality
+import app.mnemora.domain.RecordingStatus
 import app.mnemora.domain.ScreenItemRecord
 import app.mnemora.domain.ScreenItemRules
 import app.mnemora.domain.ScreenRecordingRecord
@@ -2901,6 +2903,55 @@ class MnemoraDomainTest {
         assertTrue(csv.startsWith("timestamp,app,type,title,account,url,"))
         assertTrue(csv.contains("\"Pasta, \"\"Quick\"\" Style\""))
         assertTrue(csv.contains(",45,10000,800,"))
+    }
+
+    @Test
+    fun protectedRecorderAdaptiveEncodingStateTransitionsAndIntegrityChecks() {
+        // Effective FPS caps cleanly to device display capability
+        assertEquals(60, ScreenRecordingRules.resolveEffectiveFps(60, 120))
+        assertEquals(30, ScreenRecordingRules.resolveEffectiveFps(60, 30))
+        assertEquals(24, ScreenRecordingRules.resolveEffectiveFps(24, 60))
+        assertEquals(RecordingFpsOption.FPS_60, RecordingFpsOption.fromFps(60))
+        assertEquals(RecordingFpsOption.FPS_30, RecordingFpsOption.fromFps(999))
+
+        // Adaptive bitrate scales responsibly across resolutions & frame rates
+        val br480p24 = ScreenRecordingRules.resolveAdaptiveBitrateBps(RecordingQuality.COMPACT_480P, 24)
+        val br720p30 = ScreenRecordingRules.resolveAdaptiveBitrateBps(RecordingQuality.BALANCED_720P, 30)
+        val br1080p60 = ScreenRecordingRules.resolveAdaptiveBitrateBps(RecordingQuality.SHARP_1080P, 60)
+        assertTrue(br480p24 < br720p30)
+        assertTrue(br720p30 < br1080p60)
+        assertTrue(br1080p60 <= 10_000_000)
+
+        // Storage estimate & safety floor
+        val estBytesPerMin = ScreenRecordingRules.estimateBytesPerMinute(RecordingQuality.BALANCED_720P, 30)
+        assertTrue(estBytesPerMin > 10_000_000L)
+        assertTrue(ScreenRecordingRules.hasEnoughStorage(ScreenRecordingRules.MIN_FREE_STORAGE_BYTES))
+        assertFalse(ScreenRecordingRules.hasEnoughStorage(ScreenRecordingRules.MIN_FREE_STORAGE_BYTES - 1L))
+
+        // State machine prevents duplicate starts and invalid idle -> paused transitions
+        assertTrue(ScreenRecordingRules.isSessionTransitionAllowed(RecordingStatus.READY, RecordingStatus.RECORDING))
+        assertFalse(ScreenRecordingRules.isSessionTransitionAllowed(RecordingStatus.READY, RecordingStatus.PAUSED))
+        assertFalse(ScreenRecordingRules.isSessionTransitionAllowed(RecordingStatus.RECORDING, RecordingStatus.RECORDING))
+        assertTrue(ScreenRecordingRules.isSessionTransitionAllowed(RecordingStatus.RECORDING, RecordingStatus.PAUSED))
+        assertTrue(ScreenRecordingRules.isSessionTransitionAllowed(RecordingStatus.PAUSED, RecordingStatus.RECORDING))
+        assertTrue(ScreenRecordingRules.isSessionTransitionAllowed(RecordingStatus.RECORDING, RecordingStatus.SAVING))
+        assertTrue(ScreenRecordingRules.isSessionTransitionAllowed(RecordingStatus.SAVING, RecordingStatus.STOPPED))
+        assertFalse(ScreenRecordingRules.isSessionTransitionAllowed(RecordingStatus.SAVING, RecordingStatus.RECORDING))
+
+        // MP4 'ftyp' container header validation detects truncation / corrupted bytes
+        val validMp4 = byteArrayOf(0, 0, 0, 0x18, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(), 'm'.code.toByte(), 'p'.code.toByte(), '4'.code.toByte(), '2'.code.toByte())
+        val corruptMp4 = byteArrayOf(0, 0, 0, 0x18, 'b'.code.toByte(), 'a'.code.toByte(), 'd'.code.toByte(), '0'.code.toByte(), 0, 0, 0, 0)
+        val tooShort = byteArrayOf(0, 1, 2, 3, 4)
+        assertTrue(ScreenRecordingRules.isValidMp4Header(validMp4))
+        assertFalse(ScreenRecordingRules.isValidMp4Header(corruptMp4))
+        assertFalse(ScreenRecordingRules.isValidMp4Header(tooShort))
+
+        // Resolution labels & playback speeds
+        assertEquals("1080p", ScreenRecordingRules.formatResolution(1080, 2400))
+        assertEquals("720p", ScreenRecordingRules.formatResolution(720, 1600))
+        assertEquals("480p", ScreenRecordingRules.formatResolution(480, 854))
+        assertTrue(ScreenRecordingRules.playbackSpeedOptions.contains(1.0f))
+        assertTrue(ScreenRecordingRules.playbackSpeedOptions.contains(2.0f))
     }
 }
 

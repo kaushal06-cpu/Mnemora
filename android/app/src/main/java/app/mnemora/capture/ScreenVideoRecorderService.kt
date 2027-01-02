@@ -9,6 +9,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.drawable.Icon
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -26,17 +27,20 @@ import app.mnemora.R
 import app.mnemora.data.ScreenRecordingStore
 import app.mnemora.domain.RecordingQuality
 import app.mnemora.domain.RecordingRuntimeState
+import app.mnemora.domain.RecordingStatus
 import app.mnemora.domain.ScreenRecordingRules
 import java.io.File
 import java.util.UUID
 
 /**
- * Foreground MediaProjection screen video recorder.
+ * Mnemora Protected foreground MediaProjection screen video recorder.
  *
- * Android OS requires explicit user consent via the system screen-capture dialog before any
- * non-root app can record the screen across other apps. Once granted, this service records
- * continuous MP4 segments with automatic rotation, Pause/Resume (API 24+), Stop notification
- * controls, and app-switch timeline markers stored strictly on-device.
+ * - Uses official Android MediaProjection APIs and preserves all OS privacy indicators and
+ *   system stop controls.
+ * - Prevents duplicate sessions, registers MediaProjection.Callback before createVirtualDisplay
+ *   (required on Android 14+), handles rotation via VirtualDisplay.resize(), monitors available
+ *   storage live, adapts FPS/bitrate with safe encoder fallback, and never silently restarts a
+ *   terminated projection session.
  */
 class ScreenVideoRecorderService : Service() {
 
@@ -55,15 +59,18 @@ class ScreenVideoRecorderService : Service() {
     private var videoH: Int = 1280
     private var videoDpi: Int = 320
     private var activeQuality: RecordingQuality = RecordingQuality.BALANCED_720P
+    private var activeFps: Int = 30
+    private var activeBitrateBps: Int = 3_500_000
     private var isPaused: Boolean = false
     private var pausedAtMs: Long = 0L
     private var totalPausedMs: Long = 0L
     private var sessionStartedMs: Long = 0L
     private var isStopping: Boolean = false
+    private var lastOrientation: Int = Configuration.ORIENTATION_UNDEFINED
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
-            stopAndRelease("Screen recording stopped by Android.")
+            stopAndRelease("Recording stopped by Android.")
         }
     }
 
@@ -71,14 +78,25 @@ class ScreenVideoRecorderService : Service() {
         override fun run() {
             if (isStopping || mediaProjection == null) return
             val now = System.currentTimeMillis()
+            val availBytes = store.availableStorageBytes()
+            if (!ScreenRecordingRules.hasEnoughStorage(availBytes)) {
+                stopAndRelease("Low storage — stopped and saved current clip.")
+                return
+            }
             val pausedAccum = if (isPaused && pausedAtMs > 0L) now - pausedAtMs else 0L
             val elapsed = (now - sessionStartedMs - totalPausedMs - pausedAccum).coerceAtLeast(0L)
+            val activeSize = activeFile?.takeIf { it.exists() }?.length() ?: 0L
             store.updateRuntimeState {
                 it.copy(
                     isRecording = true,
                     isPaused = isPaused,
+                    status = if (isPaused) RecordingStatus.PAUSED else RecordingStatus.RECORDING,
                     elapsedMs = elapsed,
                     segmentIndex = segmentIndex,
+                    resolutionLabel = activeQuality.id,
+                    fps = activeFps,
+                    storageUsedBytes = store.totalStorageBytes() + activeSize,
+                    availableStorageBytes = availBytes,
                     activeClipPath = activeFile?.absolutePath,
                 )
             }
@@ -96,12 +114,17 @@ class ScreenVideoRecorderService : Service() {
     override fun onCreate() {
         super.onCreate()
         store = ScreenRecordingStore.get(this)
+        lastOrientation = resources.configuration.orientation
         ensureChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
+                if (sessionActive && mediaProjection != null && !isStopping) {
+                    updateNotification(store.runtimeState.value.elapsedMs)
+                    return START_NOT_STICKY
+                }
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
                 val dataIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     intent.getParcelableExtra(EXTRA_DATA_INTENT, Intent::class.java)
@@ -111,27 +134,54 @@ class ScreenVideoRecorderService : Service() {
                 }
                 if (resultCode != Activity.RESULT_OK || dataIntent == null) {
                     store.updateRuntimeState {
-                        RecordingRuntimeState(lastError = "Screen recording permission was not granted.")
+                        RecordingRuntimeState(
+                            status = RecordingStatus.ERROR,
+                            lastError = "Screen recording permission was not granted.",
+                            fileStatus = "Permission required",
+                            availableStorageBytes = store.availableStorageBytes(),
+                        )
                     }
                     stopSelf()
                     return START_NOT_STICKY
                 }
-                startForegroundSafe(buildNotification(0L, paused = false))
+                if (!ScreenRecordingRules.hasEnoughStorage(store.availableStorageBytes())) {
+                    store.updateRuntimeState {
+                        RecordingRuntimeState(
+                            status = RecordingStatus.ERROR,
+                            lastError = "Not enough free storage (need at least 80 MB free).",
+                            fileStatus = "Low storage",
+                            availableStorageBytes = store.availableStorageBytes(),
+                        )
+                    }
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                if (!startForegroundSafe(buildNotification(0L, paused = false, saving = false))) {
+                    return START_NOT_STICKY
+                }
                 beginProjection(resultCode, dataIntent)
             }
             ACTION_PAUSE -> {
-                if (mediaRecorder != null && !isPaused) {
+                if (mediaRecorder != null && !isPaused && !isStopping) {
                     runCatching {
                         mediaRecorder?.pause()
                         isPaused = true
                         pausedAtMs = System.currentTimeMillis()
-                        store.updateRuntimeState { it.copy(isPaused = true) }
+                        store.updateRuntimeState {
+                            it.copy(
+                                isPaused = true,
+                                status = RecordingStatus.PAUSED,
+                                fileStatus = "Paused",
+                            )
+                        }
                         updateNotification(store.runtimeState.value.elapsedMs)
+                    }.onFailure { err ->
+                        store.updateRuntimeState { it.copy(lastError = "Could not pause: ${err.message}") }
                     }
                 }
             }
             ACTION_RESUME -> {
-                if (mediaRecorder != null && isPaused) {
+                if (mediaRecorder != null && isPaused && !isStopping) {
                     runCatching {
                         mediaRecorder?.resume()
                         isPaused = false
@@ -139,30 +189,55 @@ class ScreenVideoRecorderService : Service() {
                             totalPausedMs += (System.currentTimeMillis() - pausedAtMs).coerceAtLeast(0L)
                         }
                         pausedAtMs = 0L
-                        store.updateRuntimeState { it.copy(isPaused = false) }
+                        store.updateRuntimeState {
+                            it.copy(
+                                isPaused = false,
+                                status = RecordingStatus.RECORDING,
+                                fileStatus = if (store.encryptionEnabled.value) "Recording (will encrypt on save)" else "Recording locally",
+                            )
+                        }
                         updateNotification(store.runtimeState.value.elapsedMs)
+                    }.onFailure { err ->
+                        store.updateRuntimeState { it.copy(lastError = "Could not resume: ${err.message}") }
                     }
                 }
             }
             ACTION_STOP -> {
                 stopAndRelease(null)
             }
+            else -> {
+                if (!sessionActive) stopSelf()
+            }
         }
         return START_NOT_STICKY
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (newConfig.orientation != lastOrientation && virtualDisplay != null && mediaProjection != null && !isStopping) {
+            lastOrientation = newConfig.orientation
+            val (rawW, rawH, dpi) = readDisplayMetrics()
+            videoDpi = dpi
+            val (scaledW, scaledH) = ScreenRecordingRules.computeScaledSize(rawW, rawH, activeQuality)
+            runCatching {
+                virtualDisplay?.resize(scaledW, scaledH, dpi)
+            }
+        }
+    }
+
     override fun onDestroy() {
         mainHandler.removeCallbacks(tickerRunnable)
-        if (!isStopping) {
+        if (!isStopping && sessionActive) {
             stopAndRelease(null)
         }
+        sessionActive = false
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun startForegroundSafe(notification: Notification) {
-        try {
+    private fun startForegroundSafe(notification: Notification): Boolean {
+        return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
                     NOTIFICATION_ID,
@@ -172,37 +247,54 @@ class ScreenVideoRecorderService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
+            true
         } catch (e: Throwable) {
+            sessionActive = false
             store.updateRuntimeState {
-                RecordingRuntimeState(lastError = "Could not start recording service: ${e.message}")
+                RecordingRuntimeState(
+                    status = RecordingStatus.ERROR,
+                    lastError = "Could not start recording service: ${e.message}",
+                    fileStatus = "Service blocked",
+                    availableStorageBytes = store.availableStorageBytes(),
+                )
             }
             stopSelf()
+            false
         }
     }
 
-    private fun beginProjection(resultCode: Int, dataIntent: Intent) {
-        isStopping = false
-        val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager ?: run {
-            store.updateRuntimeState { RecordingRuntimeState(lastError = "MediaProjection unavailable on this phone.") }
-            stopSelf()
-            return
-        }
-        val projection = runCatching { mgr.getMediaProjection(resultCode, dataIntent) }.getOrNull() ?: run {
-            store.updateRuntimeState { RecordingRuntimeState(lastError = "Android declined screen capture session.") }
-            stopSelf()
-            return
-        }
-        projection.registerCallback(projectionCallback, mainHandler)
-        mediaProjection = projection
-
+    private fun readDisplayMetrics(): Triple<Int, Int, Int> {
         val dm = DisplayMetrics()
         val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
         @Suppress("DEPRECATION")
         wm?.defaultDisplay?.getRealMetrics(dm)
         val rawW = if (dm.widthPixels > 0) dm.widthPixels else resources.displayMetrics.widthPixels
         val rawH = if (dm.heightPixels > 0) dm.heightPixels else resources.displayMetrics.heightPixels
-        videoDpi = if (dm.densityDpi > 0) dm.densityDpi else resources.displayMetrics.densityDpi
+        val dpi = if (dm.densityDpi > 0) dm.densityDpi else resources.displayMetrics.densityDpi
+        return Triple(rawW, rawH, dpi)
+    }
+
+    private fun beginProjection(resultCode: Int, dataIntent: Intent) {
+        isStopping = false
+        val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager ?: run {
+            stopWithError("MediaProjection unavailable on this phone.")
+            return
+        }
+        val projection = runCatching { mgr.getMediaProjection(resultCode, dataIntent) }.getOrNull() ?: run {
+            stopWithError("Android declined screen capture session.")
+            return
+        }
+        // Mandatory on Android 14+: register callback BEFORE calling createVirtualDisplay.
+        projection.registerCallback(projectionCallback, mainHandler)
+        mediaProjection = projection
+        sessionActive = true
+
+        val (rawW, rawH, dpi) = readDisplayMetrics()
+        videoDpi = dpi
         activeQuality = store.quality.value
+        val maxFps = store.deviceMaxFps()
+        activeFps = ScreenRecordingRules.resolveEffectiveFps(store.fpsOption.value.fps, maxFps)
+        activeBitrateBps = ScreenRecordingRules.resolveAdaptiveBitrateBps(activeQuality, activeFps)
         val (scaledW, scaledH) = ScreenRecordingRules.computeScaledSize(rawW, rawH, activeQuality)
         videoW = scaledW
         videoH = scaledH
@@ -214,11 +306,40 @@ class ScreenVideoRecorderService : Service() {
         segmentIndex = 0
 
         if (!startNewSegment()) {
-            stopAndRelease("Could not initialize screen video encoder.")
-            return
+            // Safe fallback: retry once with 30 FPS and conservative bitrate for older codecs.
+            if (activeFps > 30 || activeQuality == RecordingQuality.SHARP_1080P) {
+                activeQuality = RecordingQuality.BALANCED_720P
+                activeFps = 30
+                activeBitrateBps = ScreenRecordingRules.resolveAdaptiveBitrateBps(activeQuality, 30)
+                val (fbW, fbH) = ScreenRecordingRules.computeScaledSize(rawW, rawH, activeQuality)
+                videoW = fbW
+                videoH = fbH
+                if (!startNewSegment()) {
+                    stopAndRelease("Could not initialize screen video encoder.")
+                    return
+                }
+            } else {
+                stopAndRelease("Could not initialize screen video encoder.")
+                return
+            }
         }
         mainHandler.removeCallbacks(tickerRunnable)
         mainHandler.postDelayed(tickerRunnable, TICK_INTERVAL_MS)
+    }
+
+    private fun stopWithError(message: String) {
+        sessionActive = false
+        store.updateRuntimeState {
+            RecordingRuntimeState(
+                status = RecordingStatus.ERROR,
+                lastError = message,
+                fileStatus = "Error",
+                availableStorageBytes = store.availableStorageBytes(),
+                isEncryptedMode = store.encryptionEnabled.value,
+            )
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private fun startNewSegment(): Boolean {
@@ -239,12 +360,12 @@ class ScreenVideoRecorderService : Service() {
             recorder.setOutputFile(file.absolutePath)
             recorder.setVideoSize(videoW, videoH)
             recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
-            recorder.setVideoEncodingBitRate(activeQuality.videoBitrateBps)
-            recorder.setVideoFrameRate(activeQuality.fps)
+            recorder.setVideoEncodingBitRate(activeBitrateBps)
+            recorder.setVideoFrameRate(activeFps)
             recorder.prepare()
 
             val display = projection.createVirtualDisplay(
-                "MnemoraScreenCapture",
+                "MnemoraProtectedCapture",
                 videoW,
                 videoH,
                 videoDpi,
@@ -260,9 +381,10 @@ class ScreenVideoRecorderService : Service() {
             activeFile = file
             activeClipId = clipId
             activeStartMs = now
-            store.markSessionStarted(now, segmentIndex, file.absolutePath)
+            store.markSessionStarted(now, segmentIndex, file.absolutePath, activeQuality.id, activeFps)
             true
         }.getOrElse { err ->
+            runCatching { recorder.reset() }
             runCatching { recorder.release() }
             runCatching { file.delete() }
             store.updateRuntimeState { it.copy(lastError = "Encoder error: ${err.message}") }
@@ -292,9 +414,10 @@ class ScreenVideoRecorderService : Service() {
                 endTimeMs = now,
                 width = videoW,
                 height = videoH,
-                fps = activeQuality.fps,
+                fps = activeFps,
                 qualityId = activeQuality.id,
                 segmentIndex = oldIndex,
+                finalStop = false,
             )
         }
         if (!startNewSegment()) {
@@ -305,6 +428,7 @@ class ScreenVideoRecorderService : Service() {
     private fun stopAndRelease(errorMsg: String?) {
         if (isStopping) return
         isStopping = true
+        sessionActive = false
         mainHandler.removeCallbacks(tickerRunnable)
 
         val finishedFile = activeFile
@@ -312,6 +436,8 @@ class ScreenVideoRecorderService : Service() {
         val finishedStart = activeStartMs
         val finishedIndex = segmentIndex
         val endMs = System.currentTimeMillis()
+
+        updateNotification(store.runtimeState.value.elapsedMs, saving = true)
 
         runCatching { virtualDisplay?.release() }
         virtualDisplay = null
@@ -337,17 +463,25 @@ class ScreenVideoRecorderService : Service() {
                 endTimeMs = endMs,
                 width = videoW,
                 height = videoH,
-                fps = activeQuality.fps,
+                fps = activeFps,
                 qualityId = activeQuality.id,
                 segmentIndex = finishedIndex,
+                finalStop = true,
+                errorOverride = errorMsg,
             )
-        }
-        store.updateRuntimeState {
-            RecordingRuntimeState(
-                isRecording = false,
-                isPaused = false,
-                lastError = errorMsg,
-            )
+        } else {
+            store.updateRuntimeState {
+                RecordingRuntimeState(
+                    status = if (errorMsg != null) RecordingStatus.ERROR else RecordingStatus.STOPPED,
+                    lastError = errorMsg,
+                    fileStatus = if (errorMsg != null) "Error" else "Stopped",
+                    resolutionLabel = store.quality.value.id,
+                    fps = store.fpsOption.value.fps,
+                    storageUsedBytes = store.totalStorageBytes(),
+                    availableStorageBytes = store.availableStorageBytes(),
+                    isEncryptedMode = store.encryptionEnabled.value,
+                )
+            }
         }
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -357,25 +491,25 @@ class ScreenVideoRecorderService : Service() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Screen Video Recording (Minimized)",
+            getString(R.string.protected_recorder_channel_name),
             NotificationManager.IMPORTANCE_MIN,
         ).apply {
-            description = "Minimized local recording indicator. Android SystemUI controls the OS screen-cast status icon."
+            description = getString(R.string.protected_recorder_channel_desc)
             setShowBadge(false)
             enableLights(false)
             enableVibration(false)
             setSound(null, null)
-            lockscreenVisibility = Notification.VISIBILITY_SECRET
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         }
         nm.createNotificationChannel(channel)
     }
 
-    private fun updateNotification(elapsedMs: Long) {
+    private fun updateNotification(elapsedMs: Long, saving: Boolean = false) {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        nm.notify(NOTIFICATION_ID, buildNotification(elapsedMs, isPaused))
+        nm.notify(NOTIFICATION_ID, buildNotification(elapsedMs, isPaused, saving))
     }
 
-    private fun buildNotification(elapsedMs: Long, paused: Boolean): Notification {
+    private fun buildNotification(elapsedMs: Long, paused: Boolean, saving: Boolean): Notification {
         val openIntent = PendingIntent.getActivity(
             this,
             20,
@@ -398,17 +532,28 @@ class ScreenVideoRecorderService : Service() {
             },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val title = if (paused) "Screen recording paused" else "Recording phone screen · ${ScreenRecordingRules.formatOffsetClock(elapsedMs)}"
-        val body = "Saved locally inside Mnemora (segment $segmentIndex). Tap Stop to save clip."
-        return Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_remembrance_string_mono)
+        val title = when {
+            saving -> "Mnemora Protected · Saving…"
+            paused -> "Mnemora Protected · Paused"
+            else -> "Mnemora Protected · ${ScreenRecordingRules.formatOffsetClock(elapsedMs)}"
+        }
+        val encTag = if (store.encryptionEnabled.value) "AES-256-GCM" else "Private"
+        val body = when {
+            saving -> "Finalizing & encrypting clip safely on-device…"
+            else -> "${activeQuality.id} · ${activeFps}fps · Seg $segmentIndex · $encTag"
+        }
+        val builder = Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_mnemora_protected_mono)
             .setContentTitle(title)
             .setContentText(body)
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setVisibility(Notification.VISIBILITY_SECRET)
-            .addAction(
+            .setColor(getColor(R.color.mnemora_protected_emerald))
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+
+        if (!saving) {
+            builder.addAction(
                 Notification.Action.Builder(
                     Icon.createWithResource(
                         this,
@@ -418,14 +563,15 @@ class ScreenVideoRecorderService : Service() {
                     pauseResumeIntent,
                 ).build(),
             )
-            .addAction(
+            builder.addAction(
                 Notification.Action.Builder(
                     Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
                     "Stop",
                     stopIntent,
                 ).build(),
             )
-            .build()
+        }
+        return builder.build()
     }
 
     companion object {
@@ -438,6 +584,10 @@ class ScreenVideoRecorderService : Service() {
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_DATA_INTENT = "data_intent"
         private const val TICK_INTERVAL_MS = 1_000L
+
+        @Volatile
+        var sessionActive: Boolean = false
+            private set
 
         fun start(context: Context, resultCode: Int, dataIntent: Intent) {
             val intent = Intent(context, ScreenVideoRecorderService::class.java).apply {

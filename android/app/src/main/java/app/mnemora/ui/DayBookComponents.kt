@@ -423,6 +423,37 @@ fun SessionDetailDialog(
     }
     var inspectingItem by remember(record.id) { mutableStateOf<ScreenItemRecord?>(null) }
     var playingRec by remember(record.id) { mutableStateOf<app.mnemora.domain.RecordingMatch?>(null) }
+    var pendingRecPinAction by remember(record.id) { mutableStateOf<(() -> Unit)?>(null) }
+    var showRecPinDialog by remember(record.id) { mutableStateOf(false) }
+
+    fun openProtectedMatch(match: app.mnemora.domain.RecordingMatch) {
+        runProtectedAuth(
+            context = ctx,
+            title = "Open Protected Recording",
+            subtitle = "Verify identity to play this clip",
+            onRequirePinDialog = {
+                pendingRecPinAction = { playingRec = match }
+                showRecPinDialog = true
+            },
+            onAuthorized = { playingRec = match },
+            onDenied = { },
+        )
+    }
+
+    if (showRecPinDialog && store != null) {
+        ProtectedPinVerifyDialog(
+            store = store,
+            onVerified = {
+                showRecPinDialog = false
+                pendingRecPinAction?.invoke()
+                pendingRecPinAction = null
+            },
+            onDismiss = {
+                showRecPinDialog = false
+                pendingRecPinAction = null
+            },
+        )
+    }
 
     playingRec?.let { match ->
         ScreenRecordingPlayerDialog(
@@ -438,7 +469,9 @@ fun SessionDetailDialog(
             item = inspectingItem!!,
             allItems = sessionItems,
             recordings = recordings,
-            onPlayRecording = { rec, seekMs -> playingRec = app.mnemora.domain.RecordingMatch(rec, seekMs) },
+            onPlayRecording = { rec, seekMs ->
+                openProtectedMatch(app.mnemora.domain.RecordingMatch(rec, seekMs))
+            },
             onDismiss = { inspectingItem = null },
         )
     }
@@ -468,7 +501,7 @@ fun SessionDetailDialog(
                     if (sessionRecMatch != null) {
                         DisableSelection {
                             OutlinedButton(
-                                onClick = { playingRec = sessionRecMatch },
+                                onClick = { openProtectedMatch(sessionRecMatch) },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
