@@ -1945,4 +1945,95 @@ class MnemoraDomainTest {
         assertTrue(compactMatched.isExactMatch)
         assertTrue("account" in compactMatched.matchedFields)
     }
+
+    @Test
+    fun googleAppNamingIsStrictAndWhatsAppCommunitiesDetectionWorks() {
+        // Chrome New Tab Page with "Ask Gemini" shortcut must stay Chrome.
+        assertEquals(
+            "Chrome",
+            GoogleAppNameResolver.resolveExactLabel(
+                packageName = "com.android.chrome",
+                fallbackLabel = "Chrome",
+                url = null,
+                visibleTexts = listOf("Search or type web address", "Ask Gemini", "Gemini"),
+            ),
+        )
+        // Google Search app with "Ask Gemini" or Discover card mentioning Google Drive must stay Google.
+        assertEquals(
+            "Google",
+            GoogleAppNameResolver.resolveExactLabel(
+                packageName = "com.google.android.googlequicksearchbox",
+                fallbackLabel = "Google",
+                url = null,
+                visibleTexts = listOf("Search", "Ask Gemini", "Open Google Drive"),
+            ),
+        )
+        // Dedicated native Google apps keep their own exact name regardless of body text.
+        assertEquals(
+            "Gmail",
+            GoogleAppNameResolver.resolveExactLabel(
+                packageName = "com.google.android.gm",
+                fallbackLabel = "Gmail",
+                url = null,
+                visibleTexts = listOf("Gemini update", "Google Drive link shared"),
+            ),
+        )
+        assertEquals(
+            "Google Keep",
+            GoogleAppNameResolver.resolveExactLabel(
+                packageName = "com.google.android.keep",
+                fallbackLabel = "Google Keep",
+                url = null,
+                visibleTexts = listOf("Try Gemini", "Google Slides notes"),
+            ),
+        )
+        assertEquals("Google Forms", GoogleAppNameResolver.labelForPackage("com.google.android.apps.docs.editors.forms"))
+        assertEquals("Google Tasks", GoogleAppNameResolver.labelForPackage("com.google.android.apps.tasks"))
+        assertEquals("Gemini", GoogleAppNameResolver.labelForPackage("com.google.android.apps.gemini"))
+        assertEquals("Chrome", GoogleAppNameResolver.labelForPackage("com.android.chrome"))
+        // Real Gemini URL in Chrome still resolves to Gemini.
+        assertEquals(
+            "Gemini",
+            GoogleAppNameResolver.resolveExactLabel(
+                packageName = "com.android.chrome",
+                fallbackLabel = "Chrome",
+                url = "https://gemini.google.com/app",
+                visibleTexts = listOf("Gemini"),
+            ),
+        )
+
+        // WhatsApp Communities tab and avatar safety.
+        assertTrue(AutoFindMatcher.isWhatsAppCommunitiesTabNode("Communities", "", ""))
+        assertTrue(AutoFindMatcher.isWhatsAppCommunitiesTabNode("", "Communities tab", ""))
+        assertTrue(AutoFindMatcher.isWhatsAppCommunitiesTabNode("", "", "com.whatsapp:id/communities_tab"))
+        assertFalse(AutoFindMatcher.isWhatsAppCommunitiesTabNode("Updates", "Updates tab", ""))
+        assertTrue(
+            AutoFindMatcher.isWhatsAppAvatarOrPhotoNode(
+                className = "android.view.View",
+                viewId = "com.whatsapp:id/community_icon",
+                rightPx = 400,
+                screenWidthPx = 1080,
+            ),
+        )
+        assertTrue(
+            AutoFindMatcher.isWhatsAppAvatarOrPhotoNode(
+                className = "android.view.View",
+                viewId = "com.whatsapp:id/row_content",
+                rightPx = 250,
+                screenWidthPx = 1080,
+            ),
+        )
+        assertTrue(
+            AutoFindMatcher.isWhatsAppProfilePhotoDialog(
+                visibleTexts = listOf("Profile photo", "Share"),
+                viewIds = emptyMap(),
+            ),
+        )
+        assertTrue(
+            AutoFindMatcher.describeStrategyHint("WhatsApp", "community").contains("Communities"),
+        )
+        assertTrue(
+            AutoFindMatcher.describeStrategyHint("WhatsApp", "story").contains("Updates"),
+        )
+    }
 }

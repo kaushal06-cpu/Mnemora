@@ -116,10 +116,13 @@ object AppAdapterRegistry {
         chromeAdapter("Opera", setOf("com.opera.browser")),
         chromeAdapter("DuckDuckGo", setOf("com.duckduckgo.mobile.android")),
         googleSearchAdapter("Google", setOf("com.google.android.googlequicksearchbox")),
-        generalAdapter("Gemini", setOf("com.google.android.apps.bard")),
+        generalAdapter("Gemini", setOf("com.google.android.apps.bard", "com.google.android.apps.gemini")),
+        generalAdapter("Google Assistant", setOf("com.google.android.apps.googleassistant")),
+        generalAdapter("Google Go", setOf("com.google.android.apps.searchlite")),
         generalAdapter("Google Slides", setOf("com.google.android.apps.docs.editors.slides")),
         generalAdapter("Google Docs", setOf("com.google.android.apps.docs.editors.docs")),
         generalAdapter("Google Sheets", setOf("com.google.android.apps.docs.editors.sheets")),
+        generalAdapter("Google Forms", setOf("com.google.android.apps.docs.editors.forms")),
         generalAdapter("Google Drive", setOf("com.google.android.apps.docs")),
         generalAdapter("Gmail", setOf("com.google.android.gm")),
         generalAdapter("Google Maps", setOf("com.google.android.apps.maps")),
@@ -127,6 +130,9 @@ object AppAdapterRegistry {
         generalAdapter("Google Calendar", setOf("com.google.android.calendar")),
         generalAdapter("Google Meet", setOf("com.google.android.apps.tachyon")),
         generalAdapter("Google Classroom", setOf("com.google.android.apps.classroom")),
+        generalAdapter("Google Tasks", setOf("com.google.android.apps.tasks")),
+        generalAdapter("Google Fit", setOf("com.google.android.apps.fitness")),
+        generalAdapter("Google Home", setOf("com.google.android.apps.chromecast.app")),
         generalAdapter("Files by Google", setOf("com.google.android.apps.nbu.files")),
         generalAdapter("Google Translate", setOf("com.google.android.apps.translate")),
         generalAdapter("YouTube Music", setOf("com.google.android.apps.youtube.music")),
@@ -223,11 +229,15 @@ object AppAdapterRegistry {
             } else {
                 BrowserAndLinkRules.cleanCanonicalUrl(rawUrl) ?: rawUrl
             }
+            val titleCues = buildList {
+                if (!title.isNullOrBlank()) add(title)
+                addAll(clean.filter { it != title })
+            }
             val exactLabel = GoogleAppNameResolver.resolveExactLabel(
                 packageName = pkgs.firstOrNull(),
                 fallbackLabel = label,
                 url = canonicalUrl,
-                visibleTexts = clean,
+                visibleTexts = titleCues,
             )
             val driveFolder = if (exactLabel == "Google Drive Folder") {
                 GoogleAppNameResolver.extractFolderName(clean)
@@ -641,17 +651,36 @@ object AppAdapterRegistry {
         override fun extract(visibleTexts: List<String>, viewIds: Map<String, String>): AdapterExtraction {
             val search = findByIdContains(viewIds, "search_src_text", "search_input", "search_field")
             val clean = cleanTexts(visibleTexts).filter { it != search }
+            val keySet = viewIds.keys.map { it.lowercase() }
+            val lowerClean = clean.map { it.lowercase() }
+            val isCommunity = keySet.any {
+                it.contains("community") || it.contains("subgroup") || it.contains("announcement")
+            } || lowerClean.any {
+                it == "communities" || it == "announcements" || it.contains("community announcement")
+            }
+            val isChannelOrUpdates = !isCommunity && (
+                keySet.any {
+                    it.contains("newsletter") || it.contains("channel_") || it.contains("updates_tab") || it.contains("status_list")
+                } || lowerClean.any {
+                    it == "updates" || it == "channels" || it == "following" || it == "find channels"
+                }
+                )
             val contact = findByIdContains(
                 viewIds,
                 "conversation_contact_name",
                 "conversations_row_contact_name",
+                "newsletter_name",
+                "channel_name",
+                "community_name",
+                "group_name",
                 "toolbar_title",
                 "chat_title",
                 ignoreKeysContaining = listOf("status", "subtitle", "date", "time"),
             ) ?: clean.firstOrNull {
                 it.length in 2..60 &&
                     !it.startsWith("last seen ", ignoreCase = true) &&
-                    !it.endsWith(" messages", ignoreCase = true)
+                    !it.endsWith(" messages", ignoreCase = true) &&
+                    it.lowercase() !in setOf("whatsapp", "communities", "updates", "channels", "following", "chats", "calls")
             }
 
             val messageSnippet = findByIdContains(
@@ -672,13 +701,18 @@ object AppAdapterRegistry {
                     it != "✓" && it != "✓✓"
             }
 
-            val contentType = if (!search.isNullOrBlank()) "search" else "chat"
+            val contentType = when {
+                !search.isNullOrBlank() -> "search"
+                isCommunity -> "community"
+                isChannelOrUpdates -> "story"
+                else -> "chat"
+            }
             return AdapterExtraction(
                 appLabel = label,
                 contentType = contentType,
                 title = contact,
                 caption = messageSnippet?.take(200),
-                folder = null,
+                folder = if (isCommunity) "Communities" else if (isChannelOrUpdates) "Updates" else null,
                 accountOrChat = contact,
                 urlOrDeepLink = null, // Never guess a phone number or wa.me link
                 linkOrigin = "not_captured",

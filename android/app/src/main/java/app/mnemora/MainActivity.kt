@@ -401,7 +401,9 @@ class MainActivity : FragmentActivity() {
             .setAllowedAuthenticators(mask)
             .setConfirmationRequired(false)
         if ((mask and BiometricManager.Authenticators.DEVICE_CREDENTIAL) == 0) {
-            builder.setNegativeButtonText("Cancel")
+            val hasPinFallback = AppSwitchStore.get(this).hasAppPinConfigured() ||
+                (getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager)?.isDeviceSecure == true
+            builder.setNegativeButtonText(if (hasPinFallback) "Use PIN instead" else "Cancel")
         }
         return builder.build()
     }

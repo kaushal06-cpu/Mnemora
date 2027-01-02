@@ -520,12 +520,17 @@ object AutoFindMatcher {
             lowerId.contains("thumbnail") ||
             lowerId.contains("row_photo") ||
             lowerId.contains("chat_photo") ||
+            lowerId.contains("community_icon") ||
+            lowerId.contains("group_photo") ||
+            lowerId.contains("status_avatar") ||
+            lowerId.contains("channel_icon") ||
+            lowerId.contains("photo_view") ||
             lowerId.contains("picture")
         ) {
             return true
         }
-        // On WhatsApp lists, the avatar column sits in the leftmost ~22% of the screen.
-        return screenWidthPx > 0 && rightPx > 0 && rightPx < (screenWidthPx * 0.22f).toInt()
+        // On WhatsApp lists, the avatar column sits in the leftmost ~25% of the screen.
+        return screenWidthPx > 0 && rightPx > 0 && rightPx < (screenWidthPx * 0.25f).toInt()
     }
 
     /**
@@ -537,13 +542,18 @@ object AutoFindMatcher {
     ): Boolean {
         val hasPopupId = viewIds.keys.any { raw ->
             val id = raw.lowercase(Locale.US)
-            id.contains("quick_contact") || id.contains("profile_photo_view") || id.contains("picture_preview")
+            id.contains("quick_contact") ||
+                id.contains("profile_photo_view") ||
+                id.contains("picture_preview") ||
+                id.contains("contact_photo_view")
         }
         if (hasPopupId) return true
         val lower = visibleTexts.map { it.trim().lowercase(Locale.US) }.toSet()
-        val hasChatActions = listOf("message", "voice call", "video call", "info").count { it in lower } >= 3
         val hasComposer = viewIds.keys.any { it.lowercase(Locale.US).contains("entry") }
-        return hasChatActions && !hasComposer && visibleTexts.size <= 14
+        if (hasComposer) return false
+        val hasChatActions = listOf("message", "voice call", "video call", "info").count { it in lower } >= 3
+        if (hasChatActions && visibleTexts.size <= 14) return true
+        return lower.any { it == "profile photo" || it == "view photo" || it == "photo preview" } && visibleTexts.size <= 10
     }
 
     /**
@@ -560,5 +570,46 @@ object AutoFindMatcher {
             d == "updates" || d == "status" ||
             d.startsWith("updates,") || d.startsWith("status,") ||
             d.contains("updates tab") || d.contains("status tab")
+    }
+
+    /**
+     * True when a node represents WhatsApp's Communities bottom tab.
+     */
+    fun isWhatsAppCommunitiesTabNode(text: String, desc: String, viewId: String): Boolean {
+        val t = text.trim().lowercase(Locale.US)
+        val d = desc.trim().lowercase(Locale.US)
+        val id = viewId.lowercase(Locale.US)
+        if (id.contains("community_tab") || id.contains("communities_tab") || id.contains("tab_community") || id.contains("tab_communities")) {
+            return true
+        }
+        return t == "communities" || t == "community" ||
+            d == "communities" || d == "community" ||
+            d.startsWith("communities,") || d.startsWith("community,") ||
+            d.contains("communities tab") || d.contains("community tab")
+    }
+
+    /**
+     * Human-readable description of which tab/strategy Auto-Find will check first for an item.
+     */
+    fun describeStrategyHint(appLabel: String, contentType: String, caption: String? = null): String {
+        val app = appLabel.lowercase(Locale.US)
+        val type = contentType.lowercase(Locale.US)
+        val hint = caption.orEmpty().lowercase(Locale.US)
+        if (app == "whatsapp") {
+            return when {
+                type == "community" || hint.contains("community") || hint.contains("announcement") ->
+                    "Will check: Communities → inner group/chat (avatars blocked)"
+                type in setOf("story", "status", "channel", "update") || hint.contains("channel") || hint.contains("following") ->
+                    "Will check: Updates / Status / Following tab (avatars blocked)"
+                else ->
+                    "Will check: Chats → Search → Updates → Communities (avatars blocked)"
+            }
+        }
+        val tabs = scanTabOrder(appLabel, contentType)
+        return if (tabs.isNotEmpty()) {
+            "Will scan tabs: ${tabs.joinToString(" → ")}"
+        } else {
+            "Will search & compare account, caption, and engagement counts"
+        }
     }
 }

@@ -165,6 +165,32 @@ object AppUpdateManager {
         }.start()
     }
 
+    fun clearUpdateCacheAndCheckAsync(context: Context) {
+        val appCtx = context.applicationContext
+        Thread {
+            runCatching {
+                val dir = File(appCtx.cacheDir, "updates")
+                dir.listFiles().orEmpty().forEach { it.delete() }
+            }
+            _state.value = _state.value.copy(
+                readyApkPath = null,
+                verifiedSha256 = false,
+                downloadProgressPct = 0,
+                statusMessage = "Cleared cached update — checking GitHub again…",
+            )
+            checkForUpdateSync(
+                context = appCtx,
+                force = true,
+                autoDownloadOnWifi = true,
+                autoDownloadOnAnyNetwork = true,
+                autoInstallWhenReady = true,
+            )
+        }.apply {
+            isDaemon = true
+            name = "mnemora-update-retry"
+        }.start()
+    }
+
     fun checkForUpdateSync(
         context: Context,
         force: Boolean = false,
@@ -193,6 +219,7 @@ object AppUpdateManager {
             status = UpdateStatus.CHECKING,
             currentBuildNumber = installed,
             isSelfUpdateOwner = selfOwner,
+            readyApkPath = if (force && prev.status == UpdateStatus.FAILED) null else prev.readyApkPath,
             statusMessage = "Checking GitHub for new builds…",
         )
 

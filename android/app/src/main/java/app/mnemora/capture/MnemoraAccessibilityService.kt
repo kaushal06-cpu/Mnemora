@@ -272,6 +272,21 @@ class MnemoraAccessibilityService : AccessibilityService() {
                 store.saveCaptureCheckReport(report)
             }
             var extracted = adapter.extract(texts, viewIds)
+            // For reel/short/video/post apps, compute engagement using visual DFS node order so
+            // sibling label+count pairs (e.g. ["Like", "12.5K"], ["Comment", "342"]) are never scrambled.
+            if (adapter.appLabel in ENGAGEMENT_ORDERED_APPS) {
+                val dm = resources.displayMetrics
+                val orderedLines = collectEngagementOrderedLines(root, dm.widthPixels, dm.heightPixels, MAX_NODES_PER_PASS)
+                if (orderedLines.isNotEmpty()) {
+                    val orderedEng = app.mnemora.domain.EngagementMetricsRules
+                        .extractFromLinesAndViewIds(texts, viewIds, orderedLines)
+                        .takeUnless { it.isEmpty() }
+                    if (orderedEng != null) {
+                        val merged = orderedEng.mergeWith(extracted.engagement)
+                        extracted = extracted.copy(engagement = merged)
+                    }
+                }
+            }
             if (!AppAdapterRegistry.hasCuratedAdapter(windowPkg) &&
                 resolvedAppLabel.isNotBlank() &&
                 resolvedAppLabel != windowPkg &&
@@ -283,7 +298,11 @@ class MnemoraAccessibilityService : AccessibilityService() {
                 closeActiveItem(nowMs)
                 return
             }
-            if (extracted.appLabel.isNotBlank() && extracted.appLabel != adapter.appLabel) {
+            if (extracted.appLabel.isNotBlank() &&
+                extracted.appLabel != adapter.appLabel &&
+                (app.mnemora.domain.GoogleAppNameResolver.isGenericOrBrowserPackage(windowPkg) ||
+                    !AppAdapterRegistry.hasCuratedAdapter(windowPkg))
+            ) {
                 store.updateActiveSwitchLabel(windowPkg, extracted.appLabel)
             }
 
@@ -332,6 +351,7 @@ class MnemoraAccessibilityService : AccessibilityService() {
                 !extracted.accountOrChat.isNullOrBlank() ||
                 !extracted.urlOrDeepLink.isNullOrBlank() ||
                 !extracted.searchQuery.isNullOrBlank() ||
+                (extracted.engagement != null && !extracted.engagement.isEmpty()) ||
                 matchedFileName != null
 
             if (!hasMeaningfulData) {
@@ -676,9 +696,68 @@ class MnemoraAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
+    /**
+     * Collects visible on-screen text and content descriptions in visual pre-order DFS so
+     * sibling engagement label+count pairs match accurately when capturing reels/shorts/posts.
+     * Never recycles [root].
+     */
+    private fun collectEngagementOrderedLines(
+        root: AccessibilityNodeInfo,
+        screenW: Int,
+        screenH: Int,
+        maxNodes: Int,
+    ): List<String> {
+        val out = ArrayList<String>(96)
+        val stack = ArrayDeque<Pair<AccessibilityNodeInfo, Boolean>>()
+        val rect = Rect()
+        stack.addLast(root to true)
+        var visited = 0
+        while (stack.isNotEmpty() && visited < maxNodes) {
+            val (node, isRoot) = stack.removeLast()
+            visited++
+            try {
+                if (runCatching { node.isPassword }.getOrDefault(false)) continue
+                var emitSelf = true
+                if (!isRoot) {
+                    if (!runCatching { node.isVisibleToUser }.getOrDefault(true)) continue
+                    runCatching { node.getBoundsInScreen(rect) }
+                    val hasBounds = rect.width() > 0 && rect.height() > 0
+                    val strictlyOffScreen = hasBounds && (
+                        rect.bottom <= 0 || rect.top >= screenH ||
+                            rect.right <= 0 || rect.left >= screenW
+                        )
+                    if (strictlyOffScreen) continue
+                    if (!hasBounds) emitSelf = false
+                }
+                if (emitSelf) {
+                    val t = runCatching { node.text?.toString()?.trim() }.getOrNull()
+                    if (!t.isNullOrEmpty()) out.add(t)
+                    val d = runCatching { node.contentDescription?.toString()?.trim() }.getOrNull()
+                    if (!d.isNullOrEmpty() && d.length in 1..200 && d != t) out.add(d)
+                }
+                val count = runCatching { node.childCount }.getOrDefault(0)
+                for (i in count - 1 downTo 0) {
+                    if (stack.size + visited >= maxNodes * 2) break
+                    val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+                    stack.addLast(child to false)
+                }
+            } finally {
+                if (!isRoot) runCatching { node.recycle() }
+            }
+        }
+        while (stack.isNotEmpty()) {
+            val (left, leftRoot) = stack.removeLast()
+            if (!leftRoot) runCatching { left.recycle() }
+        }
+        return out
+    }
+
     companion object {
-        private const val CONTENT_THROTTLE_MS = 35L
-        private const val AUTO_FIND_THROTTLE_MS = 35L
+        private val ENGAGEMENT_ORDERED_APPS = setOf(
+            "Instagram", "YouTube", "TikTok", "Facebook", "Threads", "LinkedIn", "X", "Reddit",
+        )
+        private const val CONTENT_THROTTLE_MS = 20L
+        private const val AUTO_FIND_THROTTLE_MS = 25L
         private const val MEDIA_REFRESH_THROTTLE_MS = 700L
         private const val SCREENSHOT_THROTTLE_MS = 300L
         private const val SCREENSHOT_SETTLE_DELAY_MS = 65L

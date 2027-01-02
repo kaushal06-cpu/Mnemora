@@ -11,10 +11,18 @@ import java.util.Locale
 object GoogleAppNameResolver {
 
     private val exactPackageLabels = mapOf(
+        "com.android.chrome" to "Chrome",
+        "com.chrome.beta" to "Chrome",
+        "com.chrome.dev" to "Chrome",
+        "com.google.android.googlequicksearchbox" to "Google",
+        "com.google.android.apps.searchlite" to "Google Go",
         "com.google.android.apps.bard" to "Gemini",
+        "com.google.android.apps.gemini" to "Gemini",
+        "com.google.android.apps.googleassistant" to "Google Assistant",
         "com.google.android.apps.docs.editors.slides" to "Google Slides",
         "com.google.android.apps.docs.editors.docs" to "Google Docs",
         "com.google.android.apps.docs.editors.sheets" to "Google Sheets",
+        "com.google.android.apps.docs.editors.forms" to "Google Forms",
         "com.google.android.apps.docs" to "Google Drive",
         "com.google.android.apps.photos" to "Google Photos",
         "com.google.android.gm" to "Gmail",
@@ -23,6 +31,9 @@ object GoogleAppNameResolver {
         "com.google.android.calendar" to "Google Calendar",
         "com.google.android.apps.tachyon" to "Google Meet",
         "com.google.android.apps.classroom" to "Google Classroom",
+        "com.google.android.apps.tasks" to "Google Tasks",
+        "com.google.android.apps.fitness" to "Google Fit",
+        "com.google.android.apps.chromecast.app" to "Google Home",
         "com.google.android.apps.subscriptions.red" to "Google One",
         "com.google.android.apps.nbu.files" to "Files by Google",
         "com.google.android.apps.translate" to "Google Translate",
@@ -35,6 +46,10 @@ object GoogleAppNameResolver {
         "com.google.android.contacts" to "Google Contacts",
         "com.google.android.apps.messaging" to "Google Messages",
         "com.google.android.dialer" to "Phone by Google",
+        "com.google.android.apps.walletnfcrel" to "Google Wallet",
+        "com.google.android.apps.nbu.paisa.user" to "Google Pay",
+        "com.google.android.apps.authenticator2" to "Google Authenticator",
+        "com.android.vending" to "Google Play Store",
         "com.google.android.deskclock" to "Clock",
         "com.google.android.calculator" to "Calculator",
     )
@@ -42,7 +57,6 @@ object GoogleAppNameResolver {
     private val genericGooglePackages = setOf(
         "com.google.android.googlequicksearchbox",
         "com.google.android.apps.docs",
-        "com.google.android.apps.bard",
         "com.android.chrome",
         "com.chrome.beta",
         "com.chrome.dev",
@@ -73,8 +87,10 @@ object GoogleAppNameResolver {
     }
 
     /**
-     * Resolves the most specific Google / web tool label using package name, URL, and visible screen cues.
-     * Returns null when no refinement beyond [fallbackLabel] is found.
+     * Resolves the most specific Google / web tool label using package name, URL, and strict
+     * top-toolbar title cues. Dedicated native Google apps (Gmail, Maps, Keep, Docs, Slides,
+     * Sheets, Photos, Gemini, etc.) always retain their real package name so body text or
+     * "Ask Gemini" shortcuts never overwrite the app label.
      */
     fun resolveExactLabel(
         packageName: String?,
@@ -83,21 +99,36 @@ object GoogleAppNameResolver {
         visibleTexts: List<String> = emptyList(),
     ): String {
         val pkgLabel = labelForPackage(packageName)
+        val lowerPkg = packageName?.lowercase(Locale.US).orEmpty()
+
+        // URL is authoritative in browsers and WebViews.
         val urlLabel = resolveFromUrl(url)
         if (urlLabel != null) {
-            if (urlLabel == "Google Drive Folder") return "Google Drive Folder"
             return urlLabel
         }
 
-        val lowerPkg = packageName?.lowercase(Locale.US).orEmpty()
-        val shouldInspectText = isGenericOrBrowserPackage(packageName) ||
+        // Dedicated native Google apps keep their exact package label (only Drive can refine to Folder).
+        if (pkgLabel != null && !isGenericOrBrowserPackage(packageName)) {
+            return pkgLabel
+        }
+
+        // Inside Google Drive itself, refine to "Google Drive Folder" when browsing a folder view.
+        if (lowerPkg == "com.google.android.apps.docs") {
+            val sample = visibleTexts.take(15).map { it.trim().lowercase(Locale.US) }.filter { it.isNotBlank() }
+            if (sample.any { line -> folderHints.any { hint -> line == hint || line.contains(hint) } }) {
+                return "Google Drive Folder"
+            }
+            return pkgLabel ?: "Google Drive"
+        }
+
+        // For browsers and Google Search (plus generic WebViews), inspect only the top toolbar title lines
+        // and NEVER treat "Ask Gemini" shortcut chips as the active app name.
+        val shouldInspectTitle = isGenericOrBrowserPackage(packageName) ||
             fallbackLabel.equals("Google", ignoreCase = true) ||
-            fallbackLabel.equals("Google Drive", ignoreCase = true) ||
-            lowerPkg.contains("google") ||
             lowerPkg.contains("webview")
 
-        if (shouldInspectText) {
-            val textLabel = resolveFromTexts(visibleTexts, lowerPkg)
+        if (shouldInspectTitle) {
+            val textLabel = resolveFromTitleTexts(visibleTexts, lowerPkg)
             if (textLabel != null) return textLabel
         }
 
@@ -141,37 +172,41 @@ object GoogleAppNameResolver {
         }
     }
 
-    private fun resolveFromTexts(visibleTexts: List<String>, lowerPkg: String): String? {
+    private fun resolveFromTitleTexts(visibleTexts: List<String>, lowerPkg: String): String? {
         if (visibleTexts.isEmpty()) return null
-        val sample = visibleTexts.take(30).map { it.trim().lowercase(Locale.US) }.filter { it.isNotBlank() }
-        val joined = sample.joinToString(" | ")
-        return when {
-            joined.contains("google ai studio") || joined.contains("aistudio.google.com") ||
-                sample.any { it == "ai studio" || it.startsWith("ai studio ") } -> "Google AI Studio"
-            joined.contains("notebooklm") -> "NotebookLM"
-            joined.contains("google colab") -> "Google Colab"
-            joined.contains("google slides") || sample.any { it == "slides" && lowerPkg.contains("docs") } -> "Google Slides"
-            joined.contains("google sheets") || sample.any { it == "sheets" && lowerPkg.contains("docs") } -> "Google Sheets"
-            joined.contains("google docs") || sample.any { it == "docs" && lowerPkg.contains("docs") } -> "Google Docs"
-            joined.contains("google forms") -> "Google Forms"
-            joined.contains("firebase console") -> "Firebase"
-            joined.contains("google cloud") -> "Google Cloud"
-            joined.contains("google classroom") -> "Google Classroom"
-            joined.contains("google meet") -> "Google Meet"
-            joined.contains("google keep") -> "Google Keep"
-            joined.contains("google calendar") -> "Google Calendar"
-            joined.contains("google maps") -> "Google Maps"
-            joined.contains("google photos") -> "Google Photos"
-            joined.contains("google translate") -> "Google Translate"
-            joined.contains("google gemini") || sample.any {
-                it == "gemini" || it.startsWith("ask gemini") || it.startsWith("gemini ")
-            } -> "Gemini"
-            (lowerPkg == "com.google.android.apps.docs" || joined.contains("google drive")) &&
-                sample.any { line -> folderHints.any { hint -> line == hint || line.contains(hint) } } -> "Google Drive Folder"
-            joined.contains("google drive") -> "Google Drive"
-            joined.contains("google folder") -> "Google Drive Folder"
-            else -> null
+        // Only check the first 3 non-empty lines (toolbar / page title) so homepage shortcuts
+        // like "Ask Gemini", Discover cards, or article snippets NEVER override Chrome or Google.
+        val titles = visibleTexts
+            .map { it.trim().lowercase(Locale.US) }
+            .filter { it.isNotBlank() }
+            .take(3)
+        if (titles.isEmpty()) return null
+
+        for (t in titles) {
+            when {
+                t == "google ai studio" || t.startsWith("google ai studio ") ||
+                    t.startsWith("google ai studio -") || t.startsWith("google ai studio |") ||
+                    t.contains("aistudio.google.com") -> return "Google AI Studio"
+                t == "notebooklm" || t.startsWith("notebooklm ") || t.startsWith("notebooklm -") -> return "NotebookLM"
+                t == "google colab" || t.startsWith("google colab ") || t == "colaboratory" -> return "Google Colab"
+                t == "google slides" || t.startsWith("google slides ") || t.endsWith(" - google slides") -> return "Google Slides"
+                t == "google sheets" || t.startsWith("google sheets ") || t.endsWith(" - google sheets") -> return "Google Sheets"
+                t == "google docs" || t.startsWith("google docs ") || t.endsWith(" - google docs") -> return "Google Docs"
+                t == "google forms" || t.startsWith("google forms ") || t.endsWith(" - google forms") -> return "Google Forms"
+                t == "firebase console" || t.endsWith(" - firebase console") -> return "Firebase"
+                t == "google cloud console" || t == "google cloud" -> return "Google Cloud"
+                t == "google classroom" -> return "Google Classroom"
+                t == "google meet" -> return "Google Meet"
+                t == "google keep" -> return "Google Keep"
+                t == "google calendar" -> return "Google Calendar"
+                t == "google maps" -> return "Google Maps"
+                t == "google photos" -> return "Google Photos"
+                t == "google translate" -> return "Google Translate"
+                t == "google drive" && lowerPkg != "com.google.android.googlequicksearchbox" -> return "Google Drive"
+                t == "google folder" -> return "Google Drive Folder"
+            }
         }
+        return null
     }
 
     /** Extracts a likely Drive folder name from visible toolbar lines when browsing a Google Drive folder. */

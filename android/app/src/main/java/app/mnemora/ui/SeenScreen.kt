@@ -454,6 +454,26 @@ fun SeenScreen(
                             )
                         }
                     }
+                    if (activeApp == null && section == SeenSection.ITEMS && visibleItems.isNotEmpty()) {
+                        val topAppsLine = remember(visibleItems) {
+                            visibleItems
+                                .groupingBy { it.appLabel.trim().ifBlank { "Other" } }
+                                .eachCount()
+                                .entries
+                                .sortedByDescending { it.value }
+                                .take(5)
+                                .joinToString(" · ") { "${it.key} ${it.value}" }
+                        }
+                        if (topAppsLine.isNotBlank()) {
+                            Text(
+                                text = "Top captured: $topAppsLine",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.68f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
                 if (autoFindRunning) {
                     AutoFindStatusBanner(
@@ -1428,6 +1448,15 @@ fun ScreenItemDetailDialog(
                                 !activeItem.title.isNullOrBlank() ||
                                 !activeItem.caption.isNullOrBlank()
                             ) {
+                                Text(
+                                    text = app.mnemora.domain.AutoFindMatcher.describeStrategyHint(
+                                        appLabel = activeItem.appLabel,
+                                        contentType = activeItem.contentType,
+                                        caption = activeItem.caption,
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Woad,
+                                )
                                 Text(
                                     text = "Will compare: ${app.mnemora.domain.EngagementMetricsRules.formatTargetChecklist(activeItem.engagement)}",
                                     style = MaterialTheme.typography.labelSmall,

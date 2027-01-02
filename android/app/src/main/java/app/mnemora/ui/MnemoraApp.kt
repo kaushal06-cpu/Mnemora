@@ -2672,6 +2672,14 @@ private fun AppUpdatesCard(
             val canInstallApps = remember(context, updateState.status) {
                 runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
             }
+            if (updateState.status == UpdateStatus.FAILED) {
+                OutlinedButton(
+                    onClick = { AppUpdateManager.clearUpdateCacheAndCheckAsync(context) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Clear cache & retry update")
+                }
+            }
             if (!canInstallApps) {
                 OutlinedButton(
                     onClick = { AppUpdateManager.openUnknownSourcesSettings(context) },
