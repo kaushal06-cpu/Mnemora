@@ -63,6 +63,8 @@ class MainActivity : FragmentActivity() {
     private var lockStatus by mutableStateOf<String?>(null)
     private var initialLockResolved by mutableStateOf(false)
     private var promptActive: Boolean = false
+    private var awaitingCredentialActivity: Boolean = false
+    private var activeBiometricPrompt: BiometricPrompt? = null
     private var consecutiveAuthFailures: Int = 0
     private var lastIntruderCaptureMs: Long? = null
     private var pendingCredentialCallback: ((ok: Boolean, message: String) -> Unit)? = null
@@ -71,6 +73,7 @@ class MainActivity : FragmentActivity() {
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
         promptActive = false
+        awaitingCredentialActivity = false
         val cb = pendingCredentialCallback
         pendingCredentialCallback = null
         if (result.resultCode == RESULT_OK) {
@@ -322,7 +325,12 @@ class MainActivity : FragmentActivity() {
         super.onStop()
         AppUpdateManager.isAppInForeground = false
         val store = AppSwitchStore.get(this)
-        if (!isChangingConfigurations && !promptActive && (store.isBiometricLockEnabled() || store.hasAppPinConfigured())) {
+        if (!isChangingConfigurations && !awaitingCredentialActivity &&
+            (store.isBiometricLockEnabled() || store.hasAppPinConfigured())
+        ) {
+            runCatching { activeBiometricPrompt?.cancelAuthentication() }
+            activeBiometricPrompt = null
+            promptActive = false
             unlocked = false
         }
     }
@@ -420,11 +428,13 @@ class MainActivity : FragmentActivity() {
             ?: return false
         pendingCredentialCallback = callback
         promptActive = true
+        awaitingCredentialActivity = true
         return runCatching {
             deviceCredentialFallbackLauncher.launch(intent)
         }.onFailure {
             pendingCredentialCallback = null
             promptActive = false
+            awaitingCredentialActivity = false
         }.isSuccess
     }
 
@@ -543,6 +553,7 @@ class MainActivity : FragmentActivity() {
                     object : BiometricPrompt.AuthenticationCallback() {
                         override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                             promptActive = false
+                            activeBiometricPrompt = null
                             consecutiveAuthFailures = 0
                             unlocked = true
                             lockStatus = null
@@ -550,6 +561,7 @@ class MainActivity : FragmentActivity() {
 
                         override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                             promptActive = false
+                            activeBiometricPrompt = null
                             unlocked = false
                             lockStatus = "Locked — $errString"
                             if (errorCode == BiometricPrompt.ERROR_LOCKOUT || errorCode == BiometricPrompt.ERROR_LOCKOUT_PERMANENT) {
@@ -565,6 +577,7 @@ class MainActivity : FragmentActivity() {
                         }
                     },
                 )
+                activeBiometricPrompt = prompt
                 try {
                     val info = buildPromptInfo(
                         title = "Unlock Mnemora",
@@ -574,6 +587,7 @@ class MainActivity : FragmentActivity() {
                     prompt.authenticate(info)
                 } catch (err: Throwable) {
                     promptActive = false
+                    activeBiometricPrompt = null
                     unlocked = false
                     if (!launchDeviceCredentialFallback("Unlock Mnemora", "Confirm your device PIN, pattern, or password", null)) {
                         lockStatus = "Locked — could not open prompt: ${err.message ?: "unsupported sensor"}."

@@ -42,6 +42,8 @@ class MnemoraAccessibilityService : AccessibilityService() {
     private var lastContentInspectMs: Long = 0L
     private var lastScreenshotMs: Long = 0L
     private var lastMediaRefreshMs: Long = 0L
+    private var lastUsageSyncMs: Long = 0L
+    private val lastActivityClassByPkg = mutableMapOf<String, String>()
     private var receiverRegistered: Boolean = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val screenshotExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
@@ -58,6 +60,20 @@ class MnemoraAccessibilityService : AccessibilityService() {
                     closeActiveItem(nowMs)
                     if (::store.isInitialized) {
                         store.closeOpenAppSession(nowMs)
+                    }
+                }
+                Intent.ACTION_SCREEN_ON,
+                Intent.ACTION_USER_PRESENT -> {
+                    if (::store.isInitialized && ::mediaImporter.isInitialized &&
+                        store.isFirstRunExclusionsCompleted() && !store.isPaused() &&
+                        nowMs - lastUsageSyncMs >= USAGE_SYNC_INTERVAL_MS
+                    ) {
+                        lastUsageSyncMs = nowMs
+                        Thread {
+                            runCatching {
+                                mediaImporter.syncRecentUsageSwitches(store, hoursBack = 2)
+                            }
+                        }.apply { isDaemon = true; name = "mnemora-usage-catchup" }.start()
                     }
                 }
             }
@@ -156,6 +172,16 @@ class MnemoraAccessibilityService : AccessibilityService() {
         }
 
         if (ev.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || packageChanged) {
+            if (ev.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                val cls = ev.className?.toString()?.trim().orEmpty()
+                val looksLikeActivity = cls.contains('.') &&
+                    !cls.startsWith("android.widget.") &&
+                    !cls.startsWith("android.view.") &&
+                    !cls.startsWith("androidx.recyclerview.")
+                if (looksLikeActivity) {
+                    lastActivityClassByPkg[eventPkg] = cls
+                }
+            }
             lastRecordedPackage = eventPkg
             val recorded = store.recordAppSwitch(
                 packageName = eventPkg,
@@ -271,7 +297,8 @@ class MnemoraAccessibilityService : AccessibilityService() {
                 }.toString()
                 store.saveCaptureCheckReport(report)
             }
-            var extracted = adapter.extract(texts, viewIds)
+            val activeActivityClass = lastActivityClassByPkg[windowPkg]
+            var extracted = adapter.extract(texts, viewIds, activeActivityClass)
             // For reel/short/video/post apps, compute engagement using visual DFS node order so
             // sibling label+count pairs (e.g. ["Like", "12.5K"], ["Comment", "342"]) are never scrambled.
             if (adapter.appLabel in ENGAGEMENT_ORDERED_APPS) {
@@ -753,6 +780,7 @@ class MnemoraAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private const val USAGE_SYNC_INTERVAL_MS = 5 * 60_000L
         private val ENGAGEMENT_ORDERED_APPS = setOf(
             "Instagram", "YouTube", "TikTok", "Facebook", "Threads", "LinkedIn", "X", "Reddit",
         )

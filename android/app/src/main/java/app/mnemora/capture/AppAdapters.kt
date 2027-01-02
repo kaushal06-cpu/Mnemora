@@ -25,6 +25,11 @@ interface AppAdapter {
     val packageNames: Set<String>
     val appLabel: String
     fun extract(visibleTexts: List<String>, viewIds: Map<String, String>): AdapterExtraction
+    fun extract(
+        visibleTexts: List<String>,
+        viewIds: Map<String, String>,
+        activityClassName: String?,
+    ): AdapterExtraction = extract(visibleTexts, viewIds)
 }
 
 object AppAdapterRegistry {
@@ -197,7 +202,14 @@ object AppAdapterRegistry {
     private fun chromeAdapter(label: String, pkgs: Set<String>): AppAdapter = object : AppAdapter {
         override val packageNames = pkgs
         override val appLabel = label
-        override fun extract(visibleTexts: List<String>, viewIds: Map<String, String>): AdapterExtraction {
+        override fun extract(visibleTexts: List<String>, viewIds: Map<String, String>): AdapterExtraction =
+            extract(visibleTexts, viewIds, activityClassName = null)
+
+        override fun extract(
+            visibleTexts: List<String>,
+            viewIds: Map<String, String>,
+            activityClassName: String?,
+        ): AdapterExtraction {
             val incognito = visibleTexts.any {
                 it.contains("you've gone incognito", ignoreCase = true) ||
                     it.contains("incognito tab", ignoreCase = true)
@@ -238,6 +250,7 @@ object AppAdapterRegistry {
                 fallbackLabel = label,
                 url = canonicalUrl,
                 visibleTexts = titleCues,
+                activityClassName = activityClassName,
             )
             val driveFolder = if (exactLabel == "Google Drive Folder") {
                 GoogleAppNameResolver.extractFolderName(clean)
@@ -260,7 +273,14 @@ object AppAdapterRegistry {
     private fun googleSearchAdapter(label: String, pkgs: Set<String>): AppAdapter = object : AppAdapter {
         override val packageNames = pkgs
         override val appLabel = label
-        override fun extract(visibleTexts: List<String>, viewIds: Map<String, String>): AdapterExtraction {
+        override fun extract(visibleTexts: List<String>, viewIds: Map<String, String>): AdapterExtraction =
+            extract(visibleTexts, viewIds, activityClassName = null)
+
+        override fun extract(
+            visibleTexts: List<String>,
+            viewIds: Map<String, String>,
+            activityClassName: String?,
+        ): AdapterExtraction {
             val rawUrl = findByIdContains(viewIds, "url_bar", "location_bar", "address_bar")
             val visibleUrl = rawUrl?.let { BrowserAndLinkRules.cleanCanonicalUrl(it) ?: it }
                 ?: BrowserAndLinkRules.extractFirstVisibleUrl(visibleTexts + viewIds.values)
@@ -272,6 +292,7 @@ object AppAdapterRegistry {
                 fallbackLabel = label,
                 url = visibleUrl,
                 visibleTexts = clean,
+                activityClassName = activityClassName,
             )
             val driveFolder = if (exactLabel == "Google Drive Folder") {
                 GoogleAppNameResolver.extractFolderName(clean)
@@ -982,7 +1003,14 @@ object AppAdapterRegistry {
     private fun generalAdapter(label: String, pkgs: Set<String>): AppAdapter = object : AppAdapter {
         override val packageNames = pkgs
         override val appLabel = label
-        override fun extract(visibleTexts: List<String>, viewIds: Map<String, String>): AdapterExtraction {
+        override fun extract(visibleTexts: List<String>, viewIds: Map<String, String>): AdapterExtraction =
+            extract(visibleTexts, viewIds, activityClassName = null)
+
+        override fun extract(
+            visibleTexts: List<String>,
+            viewIds: Map<String, String>,
+            activityClassName: String?,
+        ): AdapterExtraction {
             val rawUrl = findByIdContains(viewIds, "url_bar", "location_bar", "address_bar")
             val visibleUrl = rawUrl?.let { BrowserAndLinkRules.cleanCanonicalUrl(it) ?: it }
                 ?: BrowserAndLinkRules.extractFirstVisibleUrl(visibleTexts + viewIds.values)
@@ -999,6 +1027,7 @@ object AppAdapterRegistry {
                 fallbackLabel = label,
                 url = visibleUrl,
                 visibleTexts = clean,
+                activityClassName = activityClassName,
             )
             val driveFolder = if (exactLabel == "Google Drive Folder") {
                 GoogleAppNameResolver.extractFolderName(clean)

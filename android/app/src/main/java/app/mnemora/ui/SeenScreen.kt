@@ -320,161 +320,177 @@ fun SeenScreen(
         )
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item(key = "seen-header", contentType = "header") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.background)
+                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Seen",
+                    style = MaterialTheme.typography.headlineMedium,
+                )
+                if (section == SeenSection.ITEMS && filteredItems.isNotEmpty()) {
+                    DisableSelection {
+                        OutlinedButton(
+                            onClick = {
+                                val header = buildString {
+                                    append("Mnemora Report")
+                                    activeApp?.let { append(" · $it") }
+                                    if (activeFilter != SeenItemFilter.ALL) append(" · ${activeFilter.label}")
+                                    append(" (${filteredItems.size} items)")
+                                }
+                                val body = filteredItems.take(25).joinToString("\n\n") { it ->
+                                    val who = it.accountOrChannel?.takeIf { s -> s.isNotBlank() }?.let { " · $it" }.orEmpty()
+                                    val title = it.title?.takeIf { s -> s.isNotBlank() } ?: it.caption?.take(80) ?: it.contentType
+                                    val stats = it.engagement?.formatSummary()?.takeIf { s -> s.isNotBlank() }?.let { "\n   $it" }.orEmpty()
+                                    val link = it.urlOrDeepLink?.takeIf { s -> s.isNotBlank() }?.let { "\n   $it" }.orEmpty()
+                                    "• [${it.appLabel} ${it.contentType}]$who\n   $title$stats$link"
+                                }
+                                IntentLaunchers.shareText(context, "$header\n\n$body", "Mnemora Seen Report")
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text("Share list", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+            DisableSelection {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        text = "Seen",
-                        style = MaterialTheme.typography.headlineMedium,
-                    )
-                    if (section == SeenSection.ITEMS && filteredItems.isNotEmpty()) {
-                        DisableSelection {
-                            OutlinedButton(
-                                onClick = {
-                                    val header = buildString {
-                                        append("Mnemora Report")
-                                        activeApp?.let { append(" · $it") }
-                                        if (activeFilter != SeenItemFilter.ALL) append(" · ${activeFilter.label}")
-                                        append(" (${filteredItems.size} items)")
-                                    }
-                                    val body = filteredItems.take(25).joinToString("\n\n") { it ->
-                                        val who = it.accountOrChannel?.takeIf { s -> s.isNotBlank() }?.let { " · $it" }.orEmpty()
-                                        val title = it.title?.takeIf { s -> s.isNotBlank() } ?: it.caption?.take(80) ?: it.contentType
-                                        val stats = it.engagement?.formatSummary()?.takeIf { s -> s.isNotBlank() }?.let { "\n   $it" }.orEmpty()
-                                        val link = it.urlOrDeepLink?.takeIf { s -> s.isNotBlank() }?.let { "\n   $it" }.orEmpty()
-                                        "• [${it.appLabel} ${it.contentType}]$who\n   $title$stats$link"
-                                    }
-                                    IntentLaunchers.shareText(context, "$header\n\n$body", "Mnemora Seen Report")
-                                },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            ) {
-                                Text("Share list", style = MaterialTheme.typography.labelSmall)
-                            }
+                    if (section == SeenSection.ITEMS) {
+                        Button(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                section = SeenSection.ITEMS
+                                onSectionChanged("ITEMS")
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Items (${visibleItems.size})", maxLines = 1, softWrap = false)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                section = SeenSection.NOTIFICATIONS
+                                onSectionChanged("NOTIFICATIONS")
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Alerts (${notifications.size})", maxLines = 1, softWrap = false)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                section = SeenSection.ITEMS
+                                onSectionChanged("ITEMS")
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Items (${visibleItems.size})", maxLines = 1, softWrap = false)
+                        }
+                        Button(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                section = SeenSection.NOTIFICATIONS
+                                onSectionChanged("NOTIFICATIONS")
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Alerts (${notifications.size})", maxLines = 1, softWrap = false)
                         }
                     }
                 }
-                DisableSelection {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (section == SeenSection.ITEMS) {
-                            Button(
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    section = SeenSection.ITEMS
-                                    onSectionChanged("ITEMS")
-                                },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("Items (${visibleItems.size})", maxLines = 1, softWrap = false)
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    section = SeenSection.NOTIFICATIONS
-                                    onSectionChanged("NOTIFICATIONS")
-                                },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("Alerts (${notifications.size})", maxLines = 1, softWrap = false)
-                            }
-                        } else {
-                            OutlinedButton(
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    section = SeenSection.ITEMS
-                                    onSectionChanged("ITEMS")
-                                },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("Items (${visibleItems.size})", maxLines = 1, softWrap = false)
-                            }
-                            Button(
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    section = SeenSection.NOTIFICATIONS
-                                    onSectionChanged("NOTIFICATIONS")
-                                },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("Alerts (${notifications.size})", maxLines = 1, softWrap = false)
-                            }
-                        }
+                // Pinned top bar of individual apps (WhatsApp, Instagram, LinkedIn, Pinterest, Reddit, YouTube + others).
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    item(key = "app-chip-all") {
+                        val totalCount = if (section == SeenSection.ITEMS) visibleItems.size else notifications.size
+                        FilterChip(
+                            selected = activeApp == null,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                activeApp = null
+                            },
+                            label = {
+                                Text(
+                                    text = "All apps ($totalCount)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                )
+                            },
+                        )
                     }
-                    // Always-visible top bar of individual apps (WhatsApp, Instagram, LinkedIn, Pinterest, Reddit, YouTube + others).
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        item(key = "app-chip-all") {
-                            val totalCount = if (section == SeenSection.ITEMS) visibleItems.size else notifications.size
-                            FilterChip(
-                                selected = activeApp == null,
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    activeApp = null
-                                },
-                                label = {
-                                    Text(
-                                        text = "All apps ($totalCount)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1,
-                                    )
-                                },
-                            )
-                        }
-                        items(availableApps, key = { "app-chip-$it" }) { appName ->
-                            val count = remember(visibleItems, notifications, section, appName) {
-                                if (section == SeenSection.ITEMS) {
-                                    visibleItems.count { matchesSelectedApp(it.appLabel, it.packageName, appName) }
-                                } else {
-                                    notifications.count { matchesSelectedApp(it.appLabel, it.packageName, appName) }
-                                }
+                    items(availableApps, key = { "app-chip-$it" }) { appName ->
+                        val count = remember(visibleItems, notifications, section, appName) {
+                            if (section == SeenSection.ITEMS) {
+                                visibleItems.count { matchesSelectedApp(it.appLabel, it.packageName, appName) }
+                            } else {
+                                notifications.count { matchesSelectedApp(it.appLabel, it.packageName, appName) }
                             }
-                            FilterChip(
-                                selected = activeApp.equals(appName, ignoreCase = true),
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    activeApp = if (activeApp.equals(appName, ignoreCase = true)) null else appName
-                                },
-                                label = {
-                                    Text(
-                                        text = if (count > 0) "$appName ($count)" else appName,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1,
-                                    )
-                                },
-                            )
                         }
-                    }
-                    if (activeApp == null && section == SeenSection.ITEMS && visibleItems.isNotEmpty()) {
-                        val topAppsLine = remember(visibleItems) {
-                            visibleItems
-                                .groupingBy { it.appLabel.trim().ifBlank { "Other" } }
-                                .eachCount()
-                                .entries
-                                .sortedByDescending { it.value }
-                                .take(5)
-                                .joinToString(" · ") { "${it.key} ${it.value}" }
-                        }
-                        if (topAppsLine.isNotBlank()) {
-                            Text(
-                                text = "Top captured: $topAppsLine",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.68f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        FilterChip(
+                            selected = activeApp.equals(appName, ignoreCase = true),
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                activeApp = if (activeApp.equals(appName, ignoreCase = true)) null else appName
+                            },
+                            label = {
+                                Text(
+                                    text = if (count > 0) "$appName ($count)" else appName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                )
+                            },
+                        )
                     }
                 }
+                if (activeApp == null && section == SeenSection.ITEMS && visibleItems.isNotEmpty()) {
+                    val topAppsLine = remember(visibleItems) {
+                        visibleItems
+                            .groupingBy { it.appLabel.trim().ifBlank { "Other" } }
+                            .eachCount()
+                            .entries
+                            .sortedByDescending { it.value }
+                            .take(5)
+                            .joinToString(" · ") { "${it.key} ${it.value}" }
+                    }
+                    if (topAppsLine.isNotBlank()) {
+                        Text(
+                            text = "Top captured: $topAppsLine",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.68f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item(key = "seen-header", contentType = "header") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (autoFindRunning) {
                     AutoFindStatusBanner(
                         statusMessage = autoFindStatus,
@@ -710,6 +726,7 @@ fun SeenScreen(
                 }
             }
         }
+    }
     }
 }
 

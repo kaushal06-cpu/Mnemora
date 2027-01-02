@@ -87,16 +87,17 @@ object GoogleAppNameResolver {
     }
 
     /**
-     * Resolves the most specific Google / web tool label using package name, URL, and strict
-     * top-toolbar title cues. Dedicated native Google apps (Gmail, Maps, Keep, Docs, Slides,
-     * Sheets, Photos, Gemini, etc.) always retain their real package name so body text or
-     * "Ask Gemini" shortcuts never overwrite the app label.
+     * Resolves the most specific Google / web tool label using package name, URL, activity class
+     * name, and strict top-toolbar title cues. Dedicated native Google apps (Gmail, Maps, Keep,
+     * Docs, Slides, Sheets, Photos, Gemini, etc.) always retain their real package name so body
+     * text or "Ask Gemini" shortcuts never overwrite the app label.
      */
     fun resolveExactLabel(
         packageName: String?,
         fallbackLabel: String,
         url: String? = null,
         visibleTexts: List<String> = emptyList(),
+        activityClassName: String? = null,
     ): String {
         val pkgLabel = labelForPackage(packageName)
         val lowerPkg = packageName?.lowercase(Locale.US).orEmpty()
@@ -105,6 +106,12 @@ object GoogleAppNameResolver {
         val urlLabel = resolveFromUrl(url)
         if (urlLabel != null) {
             return urlLabel
+        }
+
+        // Activity class disambiguates features hosted inside the Google app (e.g. Gemini / Robin).
+        val activityLabel = resolveFromActivityClass(packageName, activityClassName)
+        if (activityLabel != null) {
+            return activityLabel
         }
 
         // Dedicated native Google apps keep their exact package label (only Drive can refine to Folder).
@@ -133,6 +140,31 @@ object GoogleAppNameResolver {
         }
 
         return pkgLabel ?: fallbackLabel
+    }
+
+    /**
+     * Disambiguates Gemini / Assistant experiences hosted inside the Google app
+     * (`com.google.android.googlequicksearchbox`) using the Android Activity class name so
+     * Chrome's "Ask Gemini" shortcut never triggers a false "Gemini" label.
+     */
+    fun resolveFromActivityClass(
+        packageName: String?,
+        activityClassName: String?,
+    ): String? {
+        val pkg = packageName?.lowercase(Locale.US)?.takeIf { it.isNotBlank() } ?: return null
+        val cls = activityClassName?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotBlank() } ?: return null
+        if (pkg == "com.google.android.googlequicksearchbox") {
+            return when {
+                cls.contains(".robin") || cls.contains("robin.") ||
+                    cls.contains("gemini") || cls.contains(".bard") || cls.contains("bard.") -> "Gemini"
+                cls.contains("assistant.surfaces.voice") && !cls.contains("search") -> "Google Assistant"
+                else -> null
+            }
+        }
+        if (pkg == "com.google.android.apps.bard" || pkg == "com.google.android.apps.gemini") {
+            return "Gemini"
+        }
+        return null
     }
 
     fun resolveFromUrl(rawUrl: String?): String? {

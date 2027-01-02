@@ -2036,4 +2036,96 @@ class MnemoraDomainTest {
             AutoFindMatcher.describeStrategyHint("WhatsApp", "story").contains("Updates"),
         )
     }
+
+    @Test
+    fun rejectionReasonsAbbreviatedDriftActivityNamingAndBriefSwitchesWork() {
+        // 1. Abbreviated and large positive count growth match as near drift; drops/huge jumps do not.
+        assertTrue(AutoFindMatcher.engagementValueNearDrift(1_200L, 1_300L, "1.2K", "1.3K"))
+        assertTrue(AutoFindMatcher.engagementValueNearDrift(3_000_000L, 3_100_000L, "3M", "3.1M"))
+        assertFalse(AutoFindMatcher.engagementValueNearDrift(1_200L, 1_100L, "1.2K", "1.1K"))
+        assertFalse(AutoFindMatcher.engagementValueNearDrift(342L, 450L, "342", "450"))
+        assertTrue(AutoFindMatcher.engagementValueNearDrift(12_400L, 12_620L, "12,400", "12,620"))
+
+        // 2. scoreCandidate records explicit rejection reasons instead of silently returning false.
+        val reelTarget = AutoFindTarget(
+            packageName = "com.instagram.android",
+            appLabel = "Instagram",
+            contentType = "reel",
+            accountOrChannel = "@creator_one",
+            title = null,
+            caption = "Sunset drone shot",
+            targetEngagement = EngagementMetrics(likes = 12_400L, likesRaw = "12.4K", comments = 320L, commentsRaw = "320", shares = 85L, sharesRaw = "85", reposts = 12L, repostsRaw = "12"),
+            searchQuery = null,
+        )
+        val wrongHandle = AutoFindMatcher.scoreCandidate(
+            target = reelTarget,
+            visibleTexts = listOf("@someone_else", "Sunset drone shot"),
+            liveEngagement = EngagementMetrics(likes = 12_400L, likesRaw = "12.4K", comments = 320L, commentsRaw = "320", shares = 85L, sharesRaw = "85", reposts = 12L, repostsRaw = "12"),
+            allowEngagementOnlyInAccount = true,
+        )
+        assertFalse(wrongHandle.isExactMatch)
+        assertEquals("wrong_account_handle", wrongHandle.rejectionReason)
+
+        val empty = AutoFindMatcher.scoreCandidate(reelTarget, emptyList(), null)
+        assertFalse(empty.isExactMatch)
+        assertEquals("empty_screen", empty.rejectionReason)
+
+        val mismatch = AutoFindMatcher.scoreCandidate(
+            target = reelTarget,
+            visibleTexts = listOf("@creator_one", "Different video"),
+            liveEngagement = EngagementMetrics(likes = 500L, likesRaw = "500", comments = 12L, commentsRaw = "12", shares = 1L, sharesRaw = "1", reposts = 0L, repostsRaw = "0"),
+            allowEngagementOnlyInAccount = true,
+        )
+        assertFalse(mismatch.isExactMatch)
+        assertEquals("metric_mismatch", mismatch.rejectionReason)
+
+        // 3. Gemini opened inside Google app is distinguished via Activity class name, while Chrome stays Chrome.
+        assertEquals(
+            "Gemini",
+            GoogleAppNameResolver.resolveExactLabel(
+                packageName = "com.google.android.googlequicksearchbox",
+                fallbackLabel = "Google",
+                url = null,
+                visibleTexts = listOf("Ask anything"),
+                activityClassName = "com.google.android.apps.search.assistant.surfaces.voice.robin.main.MainActivity",
+            ),
+        )
+        assertEquals(
+            "Google",
+            GoogleAppNameResolver.resolveExactLabel(
+                packageName = "com.google.android.googlequicksearchbox",
+                fallbackLabel = "Google",
+                url = null,
+                visibleTexts = listOf("Search", "Ask Gemini"),
+                activityClassName = "com.google.android.googlequicksearchbox.SearchActivity",
+            ),
+        )
+        assertEquals(
+            "Chrome",
+            GoogleAppNameResolver.resolveExactLabel(
+                packageName = "com.android.chrome",
+                fallbackLabel = "Chrome",
+                url = null,
+                visibleTexts = listOf("New tab", "Ask Gemini"),
+                activityClassName = "org.chromium.chrome.browser.ChromeTabbedActivity",
+            ),
+        )
+
+        // 4. Brief 120ms app switch between two visits to the same app is preserved, while duplicate sources merge.
+        val raw = listOf(
+            AppSwitchRecord("sw-1", 0, "com.instagram.android", "Instagram", 1_000L, 2_000L, "UTC", "accessibility"),
+            AppSwitchRecord("ue-1", 0, "com.instagram.android", "Instagram", 1_020L, 2_000L, "UTC", "usage_events"),
+            AppSwitchRecord("ue-2", 0, "com.whatsapp", "WhatsApp", 2_000L, 2_120L, "UTC", "usage_events"),
+            AppSwitchRecord("sw-3", 0, "com.instagram.android", "Instagram", 2_120L, 5_000L, "UTC", "accessibility"),
+        )
+        val seq = AppSwitchSequence.normalizeAndNumber(raw)
+        assertEquals(3, seq.size)
+        assertEquals("com.instagram.android", seq[0].packageName)
+        assertEquals("com.whatsapp", seq[1].packageName)
+        assertEquals(120L, (seq[1].endTimeMs ?: 0L) - seq[1].startTimeMs)
+        assertEquals("com.instagram.android", seq[2].packageName)
+        assertEquals(1, seq[0].stepNumber)
+        assertEquals(2, seq[1].stepNumber)
+        assertEquals(3, seq[2].stepNumber)
+    }
 }

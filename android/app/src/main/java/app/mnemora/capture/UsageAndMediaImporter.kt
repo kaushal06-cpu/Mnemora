@@ -98,7 +98,8 @@ class UsageAndMediaImporter(private val context: Context) {
                         openStartMs = ts
                     }
                 }
-                UsageEvents.Event.ACTIVITY_PAUSED -> {
+                UsageEvents.Event.ACTIVITY_PAUSED,
+                UsageEvents.Event.ACTIVITY_STOPPED -> {
                     val ts = event.timeStamp
                     if (openPkg == pkg) {
                         result.add(
