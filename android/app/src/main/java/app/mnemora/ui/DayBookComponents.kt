@@ -26,6 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -414,13 +415,30 @@ fun SessionDetailDialog(
     onDismiss: () -> Unit,
 ) {
     val dur = record.durationMs()
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val recStore = remember(ctx) { app.mnemora.data.ScreenRecordingStore.get(ctx) }
+    val recordings by recStore.recordings.collectAsState()
+    val sessionRecMatch = remember(record.startTimeMs, recordings) {
+        app.mnemora.domain.ScreenRecordingRules.findRecordingForTimestamp(recordings, record.startTimeMs)
+    }
     var inspectingItem by remember(record.id) { mutableStateOf<ScreenItemRecord?>(null) }
+    var playingRec by remember(record.id) { mutableStateOf<app.mnemora.domain.RecordingMatch?>(null) }
+
+    playingRec?.let { match ->
+        ScreenRecordingPlayerDialog(
+            recording = match.recording,
+            initialSeekMs = match.offsetMs,
+            onDismiss = { playingRec = null },
+        )
+    }
 
     if (inspectingItem != null && store != null) {
         ScreenItemDetailDialog(
             store = store,
             item = inspectingItem!!,
             allItems = sessionItems,
+            recordings = recordings,
+            onPlayRecording = { rec, seekMs -> playingRec = app.mnemora.domain.RecordingMatch(rec, seekMs) },
             onDismiss = { inspectingItem = null },
         )
     }
@@ -447,6 +465,18 @@ fun SessionDetailDialog(
                     DetailLine("Duration", dur?.let { AppSwitchFormatter.formatDuration(it) } ?: "")
                     DetailLine("Time zone", record.timezoneId)
                     DetailLine("Captured by", record.sourceOrigin)
+                    if (sessionRecMatch != null) {
+                        DisableSelection {
+                            OutlinedButton(
+                                onClick = { playingRec = sessionRecMatch },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    "Watch screen video (${app.mnemora.domain.ScreenRecordingRules.formatOffsetClock(sessionRecMatch.offsetMs)})",
+                                )
+                            }
+                        }
+                    }
                     if (ledHereChain.isNotEmpty()) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
                         Text(

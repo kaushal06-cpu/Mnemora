@@ -55,6 +55,7 @@ import app.mnemora.capture.AutoFindController
 import app.mnemora.capture.IntentLaunchers
 import app.mnemora.capture.PermissionHelpers
 import app.mnemora.data.AppSwitchStore
+import app.mnemora.data.ScreenRecordingStore
 import app.mnemora.domain.AppSwitchFormatter
 import app.mnemora.domain.AppSwitchRecord
 import app.mnemora.domain.AutoFindCandidateSummary
@@ -68,10 +69,12 @@ import app.mnemora.domain.ExactFindAdapterRegistry
 import app.mnemora.domain.NavigationTier
 import app.mnemora.domain.NotificationCaptureRules
 import app.mnemora.domain.ScreenItemRecord
+import app.mnemora.domain.ScreenRecordingRecord
+import app.mnemora.domain.ScreenRecordingRules
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private enum class SeenSection { ITEMS, NOTIFICATIONS }
+private enum class SeenSection { ITEMS, RECORDINGS, NOTIFICATIONS }
 
 private val QUICK_TAGS = listOf("Watch later", "Important", "Study", "Ideas", "Shopping")
 
@@ -295,6 +298,8 @@ fun SeenScreen(
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
+    val recStore = remember(context) { ScreenRecordingStore.get(context) }
+    val recordings by recStore.recordings.collectAsState()
     val starredIds by store.starredItemIds.collectAsState()
     val itemNotes by store.itemNotes.collectAsState()
     val itemTags by store.itemTags.collectAsState()
@@ -302,22 +307,33 @@ fun SeenScreen(
     val autoFindStatus by AutoFindController.statusMessage.collectAsState()
     val lastBestCandidate by AutoFindController.lastBestCandidate.collectAsState()
 
-    var section by remember {
-        mutableStateOf(
-            if (initialSection == "NOTIFICATIONS") SeenSection.NOTIFICATIONS else SeenSection.ITEMS
-        )
+    fun parseSection(raw: String): SeenSection = when (raw) {
+        "NOTIFICATIONS" -> SeenSection.NOTIFICATIONS
+        "RECORDINGS" -> SeenSection.RECORDINGS
+        else -> SeenSection.ITEMS
     }
+    var section by remember { mutableStateOf(parseSection(initialSection)) }
     LaunchedEffect(initialSection) {
-        section = if (initialSection == "NOTIFICATIONS") SeenSection.NOTIFICATIONS else SeenSection.ITEMS
+        section = parseSection(initialSection)
     }
 
     var selectedItem by remember { mutableStateOf<ScreenItemRecord?>(null) }
     var selectedNotification by remember { mutableStateOf<CapturedNotificationRecord?>(null) }
+    var playingRecording by remember { mutableStateOf<Pair<ScreenRecordingRecord, Long>?>(null) }
     var itemQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(SeenItemFilter.ALL) }
     var activeApp by remember { mutableStateOf<String?>(null) }
+    var activeAccount by remember { mutableStateOf<String?>(null) }
     var activeTag by remember { mutableStateOf<String?>(null) }
     var notificationQuery by remember { mutableStateOf("") }
+
+    playingRecording?.let { (rec, seekMs) ->
+        ScreenRecordingPlayerDialog(
+            recording = rec,
+            initialSeekMs = seekMs,
+            onDismiss = { playingRecording = null },
+        )
+    }
 
     selectedItem?.let { item ->
         ScreenItemDetailDialog(
@@ -325,6 +341,8 @@ fun SeenScreen(
             item = item,
             allItems = items,
             switches = switches,
+            recordings = recordings,
+            onPlayRecording = { rec, seekMs -> playingRecording = rec to seekMs },
             onDismiss = { selectedItem = null },
         )
     }
@@ -359,10 +377,25 @@ fun SeenScreen(
         PINNED_SEEN_APPS + discovered
     }
 
-    val filteredItems = remember(visibleItems, itemQuery, activeFilter, activeApp, activeTag, starredIds, itemNotes, itemTags) {
+    val topAccounts = remember(visibleItems, activeApp) {
+        visibleItems
+            .filter { matchesSelectedApp(it.appLabel, it.packageName, activeApp) }
+            .mapNotNull { it.accountOrChannel?.trim()?.takeIf { s -> s.length >= 2 } }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .take(16)
+            .map { it.key to it.value }
+    }
+
+    val filteredItems = remember(visibleItems, itemQuery, activeFilter, activeApp, activeAccount, activeTag, starredIds, itemNotes, itemTags) {
         val q = itemQuery.trim().lowercase()
         visibleItems.filter { item ->
             if (!matchesSelectedApp(item.appLabel, item.packageName, activeApp)) return@filter false
+            if (!activeAccount.isNullOrBlank() && !item.accountOrChannel.equals(activeAccount, ignoreCase = true)) {
+                return@filter false
+            }
             val tags = itemTags[item.id].orEmpty()
             val matchesFilter = when (activeFilter) {
                 SeenItemFilter.ALL -> true
@@ -445,49 +478,39 @@ fun SeenScreen(
             DisableSelection {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (section == SeenSection.ITEMS) {
-                        Button(
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                section = SeenSection.ITEMS
-                                onSectionChanged("ITEMS")
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("Items (${visibleItems.size})", maxLines = 1, softWrap = false)
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                section = SeenSection.NOTIFICATIONS
-                                onSectionChanged("NOTIFICATIONS")
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("Alerts (${notifications.size})", maxLines = 1, softWrap = false)
-                        }
-                    } else {
-                        OutlinedButton(
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                section = SeenSection.ITEMS
-                                onSectionChanged("ITEMS")
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("Items (${visibleItems.size})", maxLines = 1, softWrap = false)
-                        }
-                        Button(
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                section = SeenSection.NOTIFICATIONS
-                                onSectionChanged("NOTIFICATIONS")
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("Alerts (${notifications.size})", maxLines = 1, softWrap = false)
+                    val sections = listOf(
+                        Triple(SeenSection.ITEMS, "Items (${visibleItems.size})", "ITEMS"),
+                        Triple(SeenSection.RECORDINGS, "Videos (${recordings.size})", "RECORDINGS"),
+                        Triple(SeenSection.NOTIFICATIONS, "Alerts (${notifications.size})", "NOTIFICATIONS"),
+                    )
+                    sections.forEach { (sec, label, key) ->
+                        val active = section == sec
+                        if (active) {
+                            Button(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    section = sec
+                                    onSectionChanged(key)
+                                },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                            ) {
+                                Text(label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    section = sec
+                                    onSectionChanged(key)
+                                },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                            ) {
+                                Text(label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+                            }
                         }
                     }
                 }
@@ -584,10 +607,10 @@ fun SeenScreen(
                     }
                 }
                 Text(
-                    text = if (section == SeenSection.ITEMS) {
-                        "Videos, reels, posts, stories, ads, chats, and photos saved permanently on-device. Filter by app above or tap any card to star, tag, share, or auto-find."
-                    } else {
-                        "Incoming notifications saved locally with exact app, sender, text, conversation, channel, and time. OTP/verification codes are hidden automatically."
+                    text = when (section) {
+                        SeenSection.ITEMS -> "Reels, videos, posts, stories, chats, and photos saved on-device. Use Find exact or Exact account right on any card."
+                        SeenSection.RECORDINGS -> "Full-phone screen video recordings saved privately on-device with clickable app/reel timeline markers."
+                        SeenSection.NOTIFICATIONS -> "Incoming notifications saved locally with exact app, sender, text, conversation, channel, and time. OTP/verification codes are hidden automatically."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
@@ -595,7 +618,41 @@ fun SeenScreen(
             }
         }
 
-        if (section == SeenSection.ITEMS) {
+        if (section == SeenSection.RECORDINGS) {
+            item(key = "rec-live-banner", contentType = "rec_banner") {
+                ScreenRecordingLiveBanner()
+            }
+            if (recordings.isEmpty()) {
+                item(key = "rec-empty", contentType = "empty") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.onBackground.copy(alpha = 0.24f),
+                                RoundedCornerShape(8.dp),
+                            )
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text("No screen videos recorded yet", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Tap Record screen above to capture your whole phone screen into local MP4 clips. Android requires your consent prompt once per recording session (silent unconsented recording is blocked by Android).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.8f),
+                        )
+                    }
+                }
+            } else {
+                items(recordings, key = { it.id }, contentType = { "recording" }) { rec ->
+                    ScreenRecordingCard(
+                        recording = rec,
+                        onPlay = { seekMs -> playingRecording = rec to seekMs },
+                        onDelete = { recStore.deleteRecording(rec.id) },
+                    )
+                }
+            }
+        } else if (section == SeenSection.ITEMS) {
             item(key = "seen-item-filters", contentType = "filters") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -679,6 +736,35 @@ fun SeenScreen(
                                 }
                             }
                         }
+                        if (topAccounts.isNotEmpty()) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (!activeAccount.isNullOrBlank()) {
+                                    item(key = "acc-clear") {
+                                        FilterChip(
+                                            selected = true,
+                                            onClick = { activeAccount = null },
+                                            label = { Text("Account: $activeAccount ×", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                        )
+                                    }
+                                }
+                                items(topAccounts, key = { "acc-${it.first}" }) { (accountName, accCount) ->
+                                    FilterChip(
+                                        selected = activeAccount.equals(accountName, ignoreCase = true),
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            activeAccount = if (activeAccount.equals(accountName, ignoreCase = true)) null else accountName
+                                        },
+                                        label = {
+                                            Text(
+                                                text = "$accountName ($accCount)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1,
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -717,12 +803,18 @@ fun SeenScreen(
                     key = { it.id },
                     contentType = { "screen_item" },
                 ) { item ->
+                    val recMatch = remember(item.startTimeMs, recordings) {
+                        ScreenRecordingRules.findRecordingForTimestamp(recordings, item.startTimeMs)
+                    }
                     ScreenItemCard(
                         store = store,
                         item = item,
                         isStarred = item.id in starredIds,
                         note = itemNotes[item.id],
                         tags = itemTags[item.id].orEmpty(),
+                        recordingMatch = recMatch,
+                        autoFindRunning = autoFindRunning,
+                        onPlayRecording = { match -> playingRecording = match.recording to match.offsetMs },
                         onClick = { selectedItem = item },
                     )
                 }
@@ -826,7 +918,7 @@ private fun NotificationCard(
                 if (notification.isRedacted) Weld.copy(alpha = 0.45f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f),
                 RoundedCornerShape(8.dp),
             )
-            .clickable { onClick() }
+            .smoothPressClickable { onClick() }
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -999,8 +1091,13 @@ fun ScreenItemCard(
     isStarred: Boolean = false,
     note: String? = null,
     tags: Set<String> = emptySet(),
+    recordingMatch: app.mnemora.domain.RecordingMatch? = null,
+    autoFindRunning: Boolean = false,
+    onPlayRecording: ((app.mnemora.domain.RecordingMatch) -> Unit)? = null,
     onClick: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val dur = item.durationMs()
     val formattedTime = remember(item.startTimeMs, item.timezoneId) {
         AppSwitchFormatter.formatFullTimestamp(item.startTimeMs, item.timezoneId)
@@ -1008,12 +1105,33 @@ fun ScreenItemCard(
     val linkStatus = remember(item.urlOrDeepLink, item.linkOrigin) {
         formatLinkStatus(item)
     }
+    val openAccountUrl = remember(item.appLabel, item.accountOrChannel, item.contentType) {
+        BrowserAndLinkRules.buildOpenAccountUrl(
+            appLabel = item.appLabel,
+            accountOrChannel = item.accountOrChannel,
+            contentType = item.contentType,
+        )
+    }
+    val exactQueryText = remember(item.appLabel, item.contentType, item.title, item.accountOrChannel, item.caption, item.searchWords) {
+        BrowserAndLinkRules.buildExactContentQuery(
+            appLabel = item.appLabel,
+            contentType = item.contentType,
+            title = item.title,
+            accountOrChannel = item.accountOrChannel,
+            caption = item.caption,
+            searchWords = item.searchWords,
+        )
+    }
+    val canAutoFind = !item.accountOrChannel.isNullOrBlank() ||
+        !item.title.isNullOrBlank() ||
+        !item.caption.isNullOrBlank() ||
+        !item.searchWords.isNullOrBlank()
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
-            .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f), RoundedCornerShape(8.dp))
-            .clickable { onClick() }
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(10.dp))
+            .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f), RoundedCornerShape(10.dp))
+            .smoothPressClickable { onClick() }
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -1155,6 +1273,98 @@ fun ScreenItemCard(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        // Direct one-tap action bar right on the card so Exact Reel / Exact Account / Watch Video
+        // are always visible without digging into the detail dialog.
+        if (canAutoFind || !openAccountUrl.isNullOrBlank() || recordingMatch != null) {
+            DisableSelection {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (canAutoFind) {
+                        item(key = "card-af-${item.id}") {
+                            Button(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    if (autoFindRunning) {
+                                        AutoFindController.cancel(context, "Auto-find stopped.")
+                                    } else {
+                                        AutoFindController.start(
+                                            context = context,
+                                            target = AutoFindTarget(
+                                                packageName = item.packageName,
+                                                appLabel = item.appLabel,
+                                                contentType = item.contentType,
+                                                accountOrChannel = item.accountOrChannel,
+                                                title = item.title,
+                                                caption = item.caption,
+                                                targetEngagement = item.engagement,
+                                                searchQuery = exactQueryText,
+                                                profileUrl = openAccountUrl,
+                                                capturedAtMs = item.startTimeMs,
+                                                postedDateText = item.postedDateText,
+                                            ),
+                                        )
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = if (autoFindRunning) "Stop" else "Find exact ${item.contentType}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                    if (!item.accountOrChannel.isNullOrBlank()) {
+                        item(key = "card-acc-${item.id}") {
+                            OutlinedButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    if (!openAccountUrl.isNullOrBlank()) {
+                                        IntentLaunchers.openLink(
+                                            context = context,
+                                            appLabel = item.appLabel,
+                                            url = openAccountUrl,
+                                            packageName = item.packageName,
+                                        )
+                                    } else {
+                                        IntentLaunchers.searchInApp(
+                                            context = context,
+                                            appLabel = item.appLabel,
+                                            query = item.accountOrChannel,
+                                            fallbackUrl = BrowserAndLinkRules.buildSearchUrl(item.appLabel, item.accountOrChannel),
+                                            packageName = item.packageName,
+                                        )
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text("Exact account", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            }
+                        }
+                    }
+                    if (recordingMatch != null && onPlayRecording != null) {
+                        item(key = "card-vid-${item.id}") {
+                            OutlinedButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onPlayRecording(recordingMatch)
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    "Video ${ScreenRecordingRules.formatOffsetClock(recordingMatch.offsetMs)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1199,10 +1409,15 @@ fun ScreenItemDetailDialog(
     item: ScreenItemRecord,
     allItems: List<ScreenItemRecord> = emptyList(),
     switches: List<AppSwitchRecord> = emptyList(),
+    recordings: List<ScreenRecordingRecord> = emptyList(),
+    onPlayRecording: ((ScreenRecordingRecord, Long) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
+    val recMatch = remember(item.startTimeMs, recordings) {
+        ScreenRecordingRules.findRecordingForTimestamp(recordings, item.startTimeMs)
+    }
     val autoFindRunning by AutoFindController.isRunning.collectAsState()
     val autoFindStatus by AutoFindController.statusMessage.collectAsState()
     val starredIds by store.starredItemIds.collectAsState()
@@ -1455,6 +1670,45 @@ fun ScreenItemDetailDialog(
                                 }
                             }
 
+                            if (recMatch != null && onPlayRecording != null) {
+                                Button(
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onPlayRecording(recMatch.recording, recMatch.offsetMs)
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Watch screen recording (${ScreenRecordingRules.formatOffsetClock(recMatch.offsetMs)})")
+                                }
+                            }
+
+                            if (!activeItem.accountOrChannel.isNullOrBlank()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        if (!openAccountUrl.isNullOrBlank()) {
+                                            IntentLaunchers.openLink(
+                                                context = context,
+                                                appLabel = activeItem.appLabel,
+                                                url = openAccountUrl,
+                                                packageName = activeItem.packageName,
+                                            )
+                                        } else {
+                                            IntentLaunchers.searchInApp(
+                                                context = context,
+                                                appLabel = activeItem.appLabel,
+                                                query = activeItem.accountOrChannel,
+                                                fallbackUrl = BrowserAndLinkRules.buildSearchUrl(activeItem.appLabel, activeItem.accountOrChannel),
+                                                packageName = activeItem.packageName,
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Open exact account (${activeItem.accountOrChannel})")
+                                }
+                            }
+
                             if (!activeItem.urlOrDeepLink.isNullOrBlank() &&
                                 activeItem.linkOrigin != "profile_handle" &&
                                 BrowserAndLinkRules.isSafeWebUrl(activeItem.urlOrDeepLink)
@@ -1543,7 +1797,8 @@ fun ScreenItemDetailDialog(
 
                             if (!activeItem.accountOrChannel.isNullOrBlank() ||
                                 !activeItem.title.isNullOrBlank() ||
-                                !activeItem.caption.isNullOrBlank()
+                                !activeItem.caption.isNullOrBlank() ||
+                                !activeItem.searchWords.isNullOrBlank()
                             ) {
                                 val exactAdapter = ExactFindAdapterRegistry.forAppOrDefault(activeItem.packageName, activeItem.appLabel)
                                 val strictSection = exactAdapter.strictSectionFor(activeItem.contentType)
