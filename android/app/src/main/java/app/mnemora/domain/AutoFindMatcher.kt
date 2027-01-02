@@ -415,4 +415,86 @@ object AutoFindMatcher {
         .filter { it.length >= 3 && it !in stopWords }
         .distinct()
         .take(18)
+
+    /**
+     * Checks whether a clickable list/search row (e.g. a YouTube video/Short search result or
+     * channel upload row) matches the target item strongly enough to tap it directly instead of
+     * scrolling past it.
+     */
+    fun isMatchingContentListItem(
+        target: AutoFindTarget,
+        rowText: String,
+        rowDesc: String,
+    ): Boolean {
+        val combined = "$rowText $rowDesc".trim()
+        if (combined.length < 4) return false
+        val lower = combined.lowercase(Locale.US)
+        if (isForbiddenTabLabel(rowText) || isForbiddenTabLabel(rowDesc)) return false
+        if (lower in setOf("home", "shorts", "subscriptions", "you", "library", "search", "explore", "reels")) {
+            return false
+        }
+
+        val targetTokens = extractMeaningfulTokens(
+            listOfNotNull(target.title, target.caption).joinToString(" "),
+        )
+        if (targetTokens.isEmpty()) {
+            val acc = target.primaryAccountQuery() ?: return false
+            return accountMatchesLabel(acc, combined) && combined.length > acc.length + 6
+        }
+
+        val rowTokens = extractMeaningfulTokens(lower).toSet()
+        val hits = targetTokens.count { tok -> tok in rowTokens || (tok.length >= 5 && lower.contains(tok)) }
+        val ratio = hits.toDouble() / targetTokens.size.toDouble()
+
+        val acc = normalizeHandle(target.accountOrChannel)?.removePrefix("@")
+        val accHit = acc != null && acc.length >= 3 && lower.contains(acc)
+
+        return (targetTokens.size == 1 && hits == 1 && accHit) ||
+            (hits >= 2 && ratio >= 0.45) ||
+            hits >= 3 ||
+            (hits >= 1 && accHit && ratio >= 0.30)
+    }
+
+    /**
+     * Matches a WhatsApp chat list row or conversation toolbar title against the saved contact
+     * or group name while rejecting partial accidental hits on unrelated names.
+     */
+    fun matchesWhatsAppChatName(targetContact: String, candidateText: String): Boolean {
+        val want = targetContact.trim().lowercase(Locale.US).replace(Regex("""\s+"""), " ")
+        val got = candidateText.trim().lowercase(Locale.US).replace(Regex("""\s+"""), " ")
+        if (want.length < 2 || got.length < 2) return false
+        if (got == want) return true
+        // WhatsApp accessibility labels often append status/time/unread counts after the name.
+        if (got.startsWith("$want,") || got.startsWith("$want ") || got.startsWith("$want\n")) return true
+        val wantTokens = extractMeaningfulTokens(want)
+        if (wantTokens.isEmpty()) return got.contains(want)
+        val gotTokens = extractMeaningfulTokens(got).toSet()
+        val hits = wantTokens.count { it in gotTokens }
+        return hits == wantTokens.size
+    }
+
+    /**
+     * True when WhatsApp is already displaying the exact target conversation screen.
+     */
+    fun isWhatsAppConversationOpen(
+        targetContact: String,
+        visibleTexts: List<String>,
+        viewIds: Map<String, String>,
+    ): Boolean {
+        val headerTitle = viewIds.entries.firstOrNull { (id, v) ->
+            val lowerId = id.lowercase(Locale.US)
+            (lowerId.contains("conversation_contact_name") || lowerId.contains("toolbar_title")) && v.isNotBlank()
+        }?.value
+        if (headerTitle != null && matchesWhatsAppChatName(targetContact, headerTitle)) {
+            return true
+        }
+        val hasComposer = viewIds.keys.any { id ->
+            val lowerId = id.lowercase(Locale.US)
+            lowerId.contains("entry") || lowerId.contains("compose") || lowerId.contains("voice_note_btn")
+        } || visibleTexts.any {
+            val l = it.trim().lowercase(Locale.US)
+            l == "message" || l == "type a message" || l == "voice message"
+        }
+        return hasComposer && visibleTexts.take(8).any { matchesWhatsAppChatName(targetContact, it) }
+    }
 }

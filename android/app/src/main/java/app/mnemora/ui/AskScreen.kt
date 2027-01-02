@@ -267,24 +267,37 @@ fun AskScreen(
                         IntentLaunchers.openLink(context, match.appLabel, url, match.packageName)
                     },
                     onFindInApp = { match ->
-                        val q = BrowserAndLinkRules.buildExactContentQuery(
-                            appLabel = match.appLabel,
-                            contentType = match.contentType,
-                            title = match.title,
-                            accountOrChannel = match.accountOrChannel,
-                            caption = match.description,
-                            searchWords = null,
-                        )
-                        if (!q.isNullOrBlank()) {
-                            IntentLaunchers.searchInApp(
+                        val isWaChat = match.appLabel.equals("WhatsApp", ignoreCase = true) ||
+                            match.packageName in setOf("com.whatsapp", "com.whatsapp.w4b")
+                        val waContact = match.accountOrChannel?.takeIf { it.isNotBlank() }
+                            ?: match.title.takeIf { it.isNotBlank() }
+                        if (isWaChat && waContact != null) {
+                            AutoFindController.startWhatsAppChat(
                                 context = context,
-                                appLabel = match.appLabel,
-                                query = q,
-                                fallbackUrl = BrowserAndLinkRules.buildSearchUrl(match.appLabel, q),
+                                contactName = waContact,
+                                messageSnippet = match.description,
                                 packageName = match.packageName,
                             )
                         } else {
-                            IntentLaunchers.openApp(context, match.packageName, match.appLabel)
+                            val q = BrowserAndLinkRules.buildExactContentQuery(
+                                appLabel = match.appLabel,
+                                contentType = match.contentType,
+                                title = match.title,
+                                accountOrChannel = match.accountOrChannel,
+                                caption = match.description,
+                                searchWords = null,
+                            )
+                            if (!q.isNullOrBlank()) {
+                                IntentLaunchers.searchInApp(
+                                    context = context,
+                                    appLabel = match.appLabel,
+                                    query = q,
+                                    fallbackUrl = BrowserAndLinkRules.buildSearchUrl(match.appLabel, q),
+                                    packageName = match.packageName,
+                                )
+                            } else {
+                                IntentLaunchers.openApp(context, match.packageName, match.appLabel)
+                            }
                         }
                     },
                     autoFindRunning = autoFindRunning,

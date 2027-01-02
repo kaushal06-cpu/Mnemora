@@ -74,6 +74,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import app.mnemora.capture.AppUpdateManager
 import app.mnemora.capture.CaptureKeepAliveService
 import app.mnemora.capture.InstallLaunchResult
+import app.mnemora.capture.IntentLaunchers
 import app.mnemora.capture.IntruderCameraCapture
 import app.mnemora.capture.PermissionHelpers
 import app.mnemora.capture.PermissionSnapshot
@@ -2390,19 +2391,29 @@ private fun TodayStatTile(
 private fun AppUpdateBanner(context: Context) {
     val updateState by AppUpdateManager.state.collectAsState()
     val info = updateState.availableUpdate ?: return
-    if (updateState.status != UpdateStatus.AVAILABLE &&
-        updateState.status != UpdateStatus.DOWNLOADING &&
-        updateState.status != UpdateStatus.READY_TO_INSTALL &&
-        updateState.status != UpdateStatus.INSTALLING
-    ) {
+    val showBanner = updateState.status in setOf(
+        UpdateStatus.AVAILABLE,
+        UpdateStatus.DOWNLOADING,
+        UpdateStatus.READY_TO_INSTALL,
+        UpdateStatus.INSTALLING,
+    ) || (updateState.status == UpdateStatus.FAILED && !updateState.statusMessage.isNullOrBlank())
+    if (!showBanner) {
         return
+    }
+    val canInstall = remember(context, updateState.status) {
+        runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
     }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
-            .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+            .border(
+                1.5.dp,
+                if (updateState.status == UpdateStatus.FAILED) MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
+                else MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
+                RoundedCornerShape(8.dp),
+            )
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -2411,12 +2422,20 @@ private fun AppUpdateBanner(context: Context) {
                 UpdateStatus.INSTALLING -> "Installing Build #${info.buildNumber}…"
                 UpdateStatus.READY_TO_INSTALL -> "Update Build #${info.buildNumber} ready to install"
                 UpdateStatus.DOWNLOADING -> "Downloading Build #${info.buildNumber} (${updateState.downloadProgressPct}%)"
+                UpdateStatus.FAILED -> "Update Build #${info.buildNumber} needs attention"
                 else -> "New Build #${info.buildNumber} available on GitHub"
             },
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface,
         )
+        if (updateState.status == UpdateStatus.FAILED && !updateState.statusMessage.isNullOrBlank()) {
+            Text(
+                text = updateState.statusMessage.orEmpty(),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
         if (updateState.status == UpdateStatus.DOWNLOADING) {
             LinearProgressIndicator(
                 progress = { (updateState.downloadProgressPct.coerceIn(0, 100)) / 100f },
@@ -2427,30 +2446,51 @@ private fun AppUpdateBanner(context: Context) {
         } else {
             DisableSelection {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (updateState.status == UpdateStatus.READY_TO_INSTALL) {
-                        Button(
-                            onClick = { handleInstallClick(context) },
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                        ) {
-                            Text("Install update")
-                        }
-                    } else {
-                        Button(
-                            onClick = {
-                                AppUpdateManager.downloadUpdateAsync(
-                                    context = context,
-                                    info = info,
-                                    autoInstallAfterDownload = true,
-                                )
-                            },
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                        ) {
-                            val sizeLabel = if (info.apkSizeBytes > 0L) {
-                                " (${AppUpdateRules.formatBytes(info.apkSizeBytes)})"
-                            } else {
-                                ""
+                    when {
+                        updateState.status == UpdateStatus.READY_TO_INSTALL && !canInstall -> {
+                            Button(
+                                onClick = { AppUpdateManager.openUnknownSourcesSettings(context) },
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            ) {
+                                Text("Allow auto-installs")
                             }
-                            Text("Download & install$sizeLabel")
+                        }
+                        updateState.status == UpdateStatus.READY_TO_INSTALL -> {
+                            Button(
+                                onClick = { handleInstallClick(context) },
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            ) {
+                                Text("Install update")
+                            }
+                        }
+                        updateState.status == UpdateStatus.FAILED -> {
+                            OutlinedButton(
+                                onClick = {
+                                    IntentLaunchers.openLink(context, null, info.releasePageUrl, null)
+                                },
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            ) {
+                                Text("Open GitHub release")
+                            }
+                        }
+                        else -> {
+                            Button(
+                                onClick = {
+                                    AppUpdateManager.downloadUpdateAsync(
+                                        context = context,
+                                        info = info,
+                                        autoInstallAfterDownload = true,
+                                    )
+                                },
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            ) {
+                                val sizeLabel = if (info.apkSizeBytes > 0L) {
+                                    " (${AppUpdateRules.formatBytes(info.apkSizeBytes)})"
+                                } else {
+                                    ""
+                                }
+                                Text("Download & install$sizeLabel")
+                            }
                         }
                     }
                 }
@@ -2613,6 +2653,26 @@ private fun AppUpdatesCard(
                         Text("Download & install")
                     }
                 }
+            }
+            val canInstallApps = remember(context, updateState.status) {
+                runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
+            }
+            if (!canInstallApps) {
+                OutlinedButton(
+                    onClick = { AppUpdateManager.openUnknownSourcesSettings(context) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Allow automatic installs (Install unknown apps)")
+                }
+            }
+            OutlinedButton(
+                onClick = {
+                    val targetUrl = info?.releasePageUrl ?: AppUpdateRules.RELEASES_PAGE_URL
+                    IntentLaunchers.openLink(context, null, targetUrl, null)
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Open GitHub Releases")
             }
         }
     }

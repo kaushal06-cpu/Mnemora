@@ -23,6 +23,7 @@ import app.mnemora.domain.GitHubReleaseAsset
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -194,12 +195,7 @@ object AppUpdateManager {
 
         var foundUpdate: AppUpdateInfo? = null
         try {
-            val jsonBytes = fetchAllowedBytes(
-                startUrl = AppUpdateRules.LATEST_RELEASE_API_URL,
-                accept = "application/vnd.github+json",
-                maxBytes = MAX_JSON_BYTES,
-            )
-            val info = parseLatestReleaseJson(String(jsonBytes, Charsets.UTF_8))
+            val info = fetchLatestReleaseWithFallback()
                 ?: run {
                     _state.value = _state.value.copy(
                         status = UpdateStatus.UP_TO_DATE,
@@ -431,11 +427,24 @@ object AppUpdateManager {
                     },
                 )
 
-                if (autoInstallAfterDownload && context.packageManager.canRequestPackageInstalls()) {
-                    if (canSilentSelfUpdate(context)) {
-                        installReadyApk(context, silentAttempt = true)
-                    } else if (isAppInForeground) {
-                        installReadyApk(context, silentAttempt = false)
+                if (autoInstallAfterDownload) {
+                    if (context.packageManager.canRequestPackageInstalls()) {
+                        if (canSilentSelfUpdate(context)) {
+                            installReadyApk(context, silentAttempt = true)
+                        } else if (isAppInForeground) {
+                            installReadyApk(context, silentAttempt = false)
+                        }
+                    } else {
+                        _state.value = _state.value.copy(
+                            statusMessage = "Build #${info.buildNumber} ready — allow 'Install unknown apps' to finish updating automatically.",
+                        )
+                        postInstallActionNotification(
+                            context,
+                            Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:${context.packageName}"),
+                            ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) },
+                        )
                     }
                 }
             } finally {
@@ -473,13 +482,7 @@ object AppUpdateManager {
 
         if (!context.packageManager.canRequestPackageInstalls()) {
             if (!silentAttempt) {
-                val permIntent = Intent(
-                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:${context.packageName}"),
-                ).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                runCatching { context.startActivity(permIntent) }
+                openUnknownSourcesSettings(context)
             }
             return InstallLaunchResult.NEEDS_PERMISSION
         }
@@ -792,11 +795,59 @@ object AppUpdateManager {
         error("Too many redirects while checking for updates.")
     }
 
-    private fun parseLatestReleaseJson(rawJson: String): AppUpdateInfo? {
-        val obj = JSONObject(rawJson)
+    fun openUnknownSourcesSettings(context: Context) {
+        val permIntent = Intent(
+            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:${context.packageName}"),
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(permIntent) }
+    }
+
+    private fun fetchLatestReleaseWithFallback(): AppUpdateInfo? {
+        val latest = runCatching {
+            val jsonBytes = fetchAllowedBytes(
+                startUrl = AppUpdateRules.LATEST_RELEASE_API_URL,
+                accept = "application/vnd.github+json",
+                maxBytes = MAX_JSON_BYTES,
+            )
+            parseLatestReleaseJson(String(jsonBytes, Charsets.UTF_8))
+        }.getOrNull()
+        if (latest != null) return latest
+
+        // Fallback to /releases list when /releases/latest returns 404 or lacks a usable APK asset.
+        val listBytes = fetchAllowedBytes(
+            startUrl = AppUpdateRules.RELEASES_LIST_API_URL,
+            accept = "application/vnd.github+json",
+            maxBytes = MAX_JSON_BYTES,
+        )
+        return parseReleasesListJson(String(listBytes, Charsets.UTF_8))
+    }
+
+    private fun parseLatestReleaseJson(rawJson: String): AppUpdateInfo? =
+        parseReleaseObject(JSONObject(rawJson))
+
+    private fun parseReleasesListJson(rawJson: String): AppUpdateInfo? {
+        val arr = JSONArray(rawJson)
+        var best: AppUpdateInfo? = null
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val candidate = parseReleaseObject(obj) ?: continue
+            if (best == null || candidate.buildNumber > best.buildNumber) {
+                best = candidate
+            }
+        }
+        return best
+    }
+
+    private fun parseReleaseObject(obj: JSONObject): AppUpdateInfo? {
         if (obj.optBoolean("draft", false)) return null
         val tagName = obj.optString("tag_name").trim()
-        val buildNum = AppUpdateRules.parseBuildNumberFromTag(tagName) ?: return null
+        val title = obj.optString("name").trim()
+        val buildNum = AppUpdateRules.parseBuildNumberFromTag(tagName)
+            ?: AppUpdateRules.parseBuildNumberFromTitle(title)
+            ?: return null
         val assetsArr = obj.optJSONArray("assets") ?: return null
         val assets = buildList {
             for (i in 0 until assetsArr.length()) {
@@ -813,11 +864,11 @@ object AppUpdateManager {
         val apkAsset = AppUpdateRules.selectApkAsset(assets) ?: return null
         val shaAsset = AppUpdateRules.selectSha256Asset(assets, apkAsset.name)
         val htmlUrl = obj.optString("html_url").takeIf { AppUpdateRules.isAllowedUpdateUrl(it) }
-            ?: "https://github.com/${AppUpdateRules.GITHUB_OWNER}/${AppUpdateRules.GITHUB_REPO}/releases"
+            ?: AppUpdateRules.RELEASES_PAGE_URL
         return AppUpdateInfo(
             buildNumber = buildNum,
             tagName = tagName,
-            title = obj.optString("name").ifBlank { "Build $buildNum" },
+            title = title.ifBlank { "Build $buildNum" },
             releaseNotes = obj.optString("body").trim().take(600),
             releasePageUrl = htmlUrl,
             apkUrl = apkAsset.downloadUrl,

@@ -31,6 +31,8 @@ object AppUpdateRules {
     const val GITHUB_OWNER = "kaushal06-cpu"
     const val GITHUB_REPO = "Mnemora"
     const val LATEST_RELEASE_API_URL = "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
+    const val RELEASES_LIST_API_URL = "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases?per_page=10"
+    const val RELEASES_PAGE_URL = "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
 
     val ALLOWED_UPDATE_HOSTS = setOf(
         "api.github.com",
@@ -40,6 +42,7 @@ object AppUpdateRules {
     )
 
     private val buildTagRegex = Regex("""(?:^|-)build-(\d+)$""", RegexOption.IGNORE_CASE)
+    private val buildTitleRegex = Regex("""\bbuild\s*#?\s*(\d+)\b""", RegexOption.IGNORE_CASE)
     private val sha256Regex = Regex("""\b([0-9a-fA-F]{64})\b""")
 
     /**
@@ -48,6 +51,15 @@ object AppUpdateRules {
     fun parseBuildNumberFromTag(tag: String?): Int? {
         val cleaned = tag?.trim()?.takeIf { it.isNotBlank() } ?: return null
         val match = buildTagRegex.find(cleaned) ?: return null
+        return match.groupValues.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }
+    }
+
+    /**
+     * Fallback parser for release titles such as "Build 58" or "Mnemora Build #58".
+     */
+    fun parseBuildNumberFromTitle(title: String?): Int? {
+        val cleaned = title?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val match = buildTitleRegex.find(cleaned) ?: return null
         return match.groupValues.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }
     }
 
@@ -80,11 +92,14 @@ object AppUpdateRules {
     }
 
     /**
-     * Picks the best installable APK asset (preferring app-debug.apk) from an allowlisted HTTPS URL.
+     * Picks the best installable APK asset (preferring signed app-release.apk, then app-debug.apk)
+     * from an allowlisted HTTPS URL.
      */
     fun selectApkAsset(assets: List<GitHubReleaseAsset>): GitHubReleaseAsset? {
         val eligible = assets.filter { isSafeApkFileName(it.name) && isAllowedUpdateUrl(it.downloadUrl) }
-        return eligible.firstOrNull { it.name.equals("app-debug.apk", ignoreCase = true) }
+        return eligible.firstOrNull { it.name.equals("app-release.apk", ignoreCase = true) }
+            ?: eligible.firstOrNull { it.name.contains("release", ignoreCase = true) }
+            ?: eligible.firstOrNull { it.name.equals("app-debug.apk", ignoreCase = true) }
             ?: eligible.firstOrNull { it.name.contains("debug", ignoreCase = true) }
             ?: eligible.firstOrNull()
     }

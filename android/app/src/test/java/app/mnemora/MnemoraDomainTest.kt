@@ -1788,4 +1788,87 @@ class MnemoraDomainTest {
         assertEquals("1.4 s", AppSwitchFormatter.formatDuration(1_400L))
         assertEquals("12 s", AppSwitchFormatter.formatDuration(12_000L))
     }
+
+    @Test
+    fun autoFindMatchesYouTubeListItemsAndWhatsAppChats() {
+        val ytTarget = AutoFindTarget(
+            packageName = "com.google.android.youtube",
+            appLabel = "YouTube",
+            contentType = "video",
+            accountOrChannel = "@AndroidDevelopers",
+            title = "Build fast Compose UI animations",
+            caption = null,
+            targetEngagement = EngagementMetrics(),
+            searchQuery = "Build fast Compose UI animations",
+        )
+        assertTrue(
+            AutoFindMatcher.isMatchingContentListItem(
+                target = ytTarget,
+                rowText = "Build fast Compose UI animations - Android Developers - 120K views",
+                rowDesc = null,
+            ),
+        )
+        assertFalse(
+            AutoFindMatcher.isMatchingContentListItem(
+                target = ytTarget,
+                rowText = "Shorts",
+                rowDesc = "Shorts tab",
+            ),
+        )
+        assertFalse(
+            AutoFindMatcher.isMatchingContentListItem(
+                target = ytTarget,
+                rowText = "How to bake sourdough bread at home",
+                rowDesc = null,
+            ),
+        )
+
+        assertTrue(AutoFindMatcher.matchesWhatsAppChatName("Alice", "Alice"))
+        assertTrue(AutoFindMatcher.matchesWhatsAppChatName("Alice", "Alice, 10:42 pm"))
+        assertTrue(AutoFindMatcher.matchesWhatsAppChatName("Alice", "Alice online"))
+        assertTrue(AutoFindMatcher.matchesWhatsAppChatName("Family Group", "Family Group · 3 unread messages"))
+        assertFalse(AutoFindMatcher.matchesWhatsAppChatName("Alice", "Bob Smith"))
+
+        assertTrue(
+            AutoFindMatcher.isWhatsAppConversationOpen(
+                targetContact = "Alice",
+                visibleTexts = listOf("Alice", "online", "Type a message"),
+                viewIds = mapOf("com.whatsapp:id/conversation_contact_name" to "Alice"),
+            ),
+        )
+        assertTrue(
+            AutoFindMatcher.isWhatsAppConversationOpen(
+                targetContact = "Family Group",
+                visibleTexts = listOf("Family Group", "Message"),
+                viewIds = mapOf("com.whatsapp:id/entry" to ""),
+            ),
+        )
+        assertFalse(
+            AutoFindMatcher.isWhatsAppConversationOpen(
+                targetContact = "Alice",
+                visibleTexts = listOf("WhatsApp", "Alice", "Bob"),
+                viewIds = mapOf("com.whatsapp:id/conversations_row_contact_name" to "Alice"),
+            ),
+        )
+    }
+
+    @Test
+    fun appUpdateRulesParseTitleBuildNumberAndPreferReleaseApk() {
+        assertEquals(58, AppUpdateRules.parseBuildNumberFromTitle("Build 58"))
+        assertEquals(61, AppUpdateRules.parseBuildNumberFromTitle("Mnemora Build #61"))
+        assertNull(AppUpdateRules.parseBuildNumberFromTitle("Latest release notes"))
+
+        val release = GitHubReleaseAsset(
+            name = "app-release.apk",
+            downloadUrl = "https://github.com/kaushal06-cpu/Mnemora/releases/download/build-61/app-release.apk",
+            sizeBytes = 12_000_000L,
+        )
+        val debug = GitHubReleaseAsset(
+            name = "app-debug.apk",
+            downloadUrl = "https://github.com/kaushal06-cpu/Mnemora/releases/download/build-61/app-debug.apk",
+            sizeBytes = 14_000_000L,
+        )
+        assertEquals(release, AppUpdateRules.selectApkAsset(listOf(debug, release)))
+        assertEquals(debug, AppUpdateRules.selectApkAsset(listOf(debug)))
+    }
 }

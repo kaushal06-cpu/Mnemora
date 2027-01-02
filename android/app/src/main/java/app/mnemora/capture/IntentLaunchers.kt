@@ -37,6 +37,7 @@ object IntentLaunchers {
         "Opera" to "com.opera.browser",
         "DuckDuckGo" to "com.duckduckgo.mobile.android",
         "WhatsApp" to "com.whatsapp",
+        "WhatsApp Business" to "com.whatsapp.w4b",
         "Telegram" to "org.telegram.messenger",
         "Google" to "com.google.android.googlequicksearchbox",
         "Google Photos" to "com.google.android.apps.photos",
@@ -188,6 +189,21 @@ object IntentLaunchers {
     ) {
         val pkg = resolvePackage(appLabel, packageName)
         val cleanQuery = query.trim()
+
+        // WhatsApp has no public deep-link for opening a saved chat by display name, so use
+        // Accessibility-guided search & tap when enabled so the exact chat opens automatically.
+        if ((appLabel.equals("WhatsApp", ignoreCase = true) ||
+                pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b") &&
+            cleanQuery.isNotBlank() &&
+            PermissionHelpers.isAccessibilityServiceEnabled(context)
+        ) {
+            AutoFindController.startWhatsAppChat(
+                context = context,
+                contactName = cleanQuery,
+                packageName = pkg,
+            )
+            return
+        }
 
         if (appLabel == "YouTube" && isInstalled(context, "com.google.android.youtube")) {
             val intent = Intent(Intent.ACTION_SEARCH).apply {

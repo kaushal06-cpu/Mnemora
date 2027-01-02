@@ -1277,13 +1277,26 @@ fun ScreenItemDetailDialog(
                             if (!exactQueryText.isNullOrBlank()) {
                                 OutlinedButton(
                                     onClick = {
-                                        IntentLaunchers.searchInApp(
-                                            context = context,
-                                            appLabel = activeItem.appLabel,
-                                            query = exactQueryText,
-                                            fallbackUrl = searchUrl,
-                                            packageName = activeItem.packageName,
-                                        )
+                                        val isWaChat = activeItem.appLabel.equals("WhatsApp", ignoreCase = true) ||
+                                            activeItem.packageName in setOf("com.whatsapp", "com.whatsapp.w4b")
+                                        val waContact = activeItem.accountOrChannel?.takeIf { it.isNotBlank() }
+                                            ?: activeItem.title?.takeIf { it.isNotBlank() }
+                                        if (isWaChat && waContact != null) {
+                                            AutoFindController.startWhatsAppChat(
+                                                context = context,
+                                                contactName = waContact,
+                                                messageSnippet = activeItem.caption,
+                                                packageName = activeItem.packageName,
+                                            )
+                                        } else {
+                                            IntentLaunchers.searchInApp(
+                                                context = context,
+                                                appLabel = activeItem.appLabel,
+                                                query = exactQueryText,
+                                                fallbackUrl = searchUrl,
+                                                packageName = activeItem.packageName,
+                                            )
+                                        }
                                     },
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
