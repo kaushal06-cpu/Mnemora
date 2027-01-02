@@ -296,12 +296,13 @@ object EngagementMetricsRules {
             if (!isSaved && (lower == "saved" || savedStateIndicators.any { lower.contains(it) })) {
                 isSaved = true
             }
-            if (views == null) views = matchFirst(text, viewsPatterns)
-            if (likes == null) likes = matchFirst(text, likesPatterns)
-            if (comments == null) comments = matchFirst(text, commentsPatterns)
-            if (shares == null) shares = matchFirst(text, sharesPatterns)
-            if (reposts == null) reposts = matchFirst(text, repostsPatterns)
-            if (saved == null) saved = matchFirst(text, savedPatterns)
+            val parsed = extractNonOverlappingMetrics(text)
+            if (views == null) views = parsed["views"]?.second
+            if (likes == null) likes = parsed["likes"]?.second
+            if (comments == null) comments = parsed["comments"]?.second
+            if (shares == null) shares = parsed["shares"]?.second
+            if (reposts == null) reposts = parsed["reposts"]?.second
+            if (saved == null) saved = parsed["saved"]?.second
             if (views != null && likes != null && comments != null && shares != null && reposts != null && saved != null && isSaved) break
         }
 
@@ -600,12 +601,13 @@ object EngagementMetricsRules {
         val text = rawQuery.trim()
         if (text.isBlank()) return EngagementSearchFilter()
         val lower = text.lowercase(Locale.US)
-        val views = matchFirst(text, viewsPatterns)
-        val likes = matchFirst(text, likesPatterns)
-        val comments = matchFirst(text, commentsPatterns)
-        val shares = matchFirst(text, sharesPatterns)
-        val reposts = matchFirst(text, repostsPatterns)
-        val saved = matchFirst(text, savedPatterns)
+        val parsed = extractNonOverlappingMetrics(text)
+        val views = parsed["views"]?.second
+        val likes = parsed["likes"]?.second
+        val comments = parsed["comments"]?.second
+        val shares = parsed["shares"]?.second
+        val reposts = parsed["reposts"]?.second
+        val saved = parsed["saved"]?.second
         val requireSaved = saved == null && Regex("""\b(?:saved|bookmarked|bookmarks)\b""").containsMatchIn(lower)
         return EngagementSearchFilter(
             likes = likes?.first,
@@ -625,11 +627,64 @@ object EngagementMetricsRules {
     }
 
     fun stripEngagementPhrases(rawQuery: String): String {
+        val ranges = extractNonOverlappingMetrics(rawQuery).values.map { it.first }.sortedByDescending { it.first }
+        if (ranges.isNotEmpty()) {
+            val sb = StringBuilder(rawQuery)
+            for (r in ranges) {
+                val start = r.first.coerceAtLeast(0)
+                val end = (r.last + 1).coerceAtMost(sb.length)
+                if (start < end) sb.replace(start, end, " ")
+            }
+            return sb.toString().replace(Regex("""\s+"""), " ").trim()
+        }
         var residual = rawQuery
         for (regex in viewsPatterns + likesPatterns + commentsPatterns + sharesPatterns + repostsPatterns + savedPatterns) {
             residual = residual.replace(regex, " ")
         }
         return residual.replace(Regex("""\s+"""), " ").trim()
+    }
+
+    private fun extractNonOverlappingMetrics(text: String): Map<String, Pair<IntRange, Pair<Long, String>>> {
+        data class Candidate(
+            val kind: String,
+            val range: IntRange,
+            val value: Pair<Long, String>,
+        )
+        val candidates = mutableListOf<Candidate>()
+        val groups = listOf(
+            "views" to viewsPatterns,
+            "likes" to likesPatterns,
+            "comments" to commentsPatterns,
+            "shares" to sharesPatterns,
+            "reposts" to repostsPatterns,
+            "saved" to savedPatterns,
+        )
+        for ((kind, patterns) in groups) {
+            for (regex in patterns) {
+                for (m in regex.findAll(text)) {
+                    val num = m.groupValues.getOrNull(1)?.takeIf { it.isNotBlank() } ?: continue
+                    val suf = m.groupValues.getOrNull(2)?.takeIf { it.isNotBlank() }
+                    val parsed = parseCount(num, suf) ?: continue
+                    val rawFormatted = formatRawCount(num, suf)
+                    candidates += Candidate(kind = kind, range = m.range, value = parsed to rawFormatted)
+                }
+            }
+        }
+        if (candidates.isEmpty()) return emptyMap()
+        val sorted = candidates.sortedWith(
+            compareBy<Candidate> { it.range.first }
+                .thenByDescending { it.range.last - it.range.first },
+        )
+        val claimed = mutableListOf<IntRange>()
+        val result = linkedMapOf<String, Pair<IntRange, Pair<Long, String>>>()
+        for (cand in sorted) {
+            if (cand.kind in result) continue
+            val overlaps = claimed.any { existing -> cand.range.first <= existing.last && cand.range.last >= existing.first }
+            if (overlaps) continue
+            claimed += cand.range
+            result[cand.kind] = cand.range to cand.value
+        }
+        return result
     }
 
     fun matchesItemSearch(

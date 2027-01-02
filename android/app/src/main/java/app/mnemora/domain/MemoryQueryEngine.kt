@@ -410,7 +410,7 @@ object MemoryQueryEngine {
 
         val lowerQ = trimmed.lowercase()
         val asksNotification = lowerQ.contains("notification") || lowerQ.contains("alert") || lowerQ.contains("notified")
-        val notifMatches = if (!hasEngagementFilter && notifications.isNotEmpty() && parsed.contentTypes.isEmpty() && parsed.colourWords.isEmpty()) {
+        val notifMatches = if (!hasEngagementFilter && askedEngagementSort == null && !wantsSavedOnly && notifications.isNotEmpty() && parsed.contentTypes.isEmpty() && parsed.colourWords.isEmpty()) {
             val notifKeywords = parsed.keywords.filterNot { it in setOf("notification", "notifications", "alert", "alerts", "notified") }
             notifications.mapNotNull { n ->
                 if (parsed.startEpochMs != null && n.postedAtMs < parsed.startEpochMs) return@mapNotNull null
@@ -450,7 +450,7 @@ object MemoryQueryEngine {
             }
         } else emptyList()
 
-        val mergedMatches = (itemMatches + notifMatches).sortedByDescending { it.startTimeMs }
+        val mergedMatches = if (askedEngagementSort != null) itemMatches else (itemMatches + notifMatches).sortedByDescending { it.startTimeMs }
 
         // If no screen items or notifications matched and query has no colour/keyword/content-type restriction, fall back to app switches.
         val combinedMatches = if (mergedMatches.isEmpty() &&

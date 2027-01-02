@@ -154,7 +154,8 @@ object QuestionParser {
         "short", "shorts", "pin", "pins", "screenshot", "screenshots", "page", "pages",
         "now", "is", "are", "using", "latest", "recent", "currently", "current", "just",
         "post", "posts", "most", "movie", "movies", "film", "films", "series", "show", "shows",
-        "episode", "episodes",
+        "episode", "episodes", "item", "items", "record", "records", "content", "thing", "things",
+        "stuff", "one", "ones", "across", "app", "apps",
     )
 
     fun parse(
