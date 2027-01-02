@@ -1164,7 +1164,7 @@ class MnemoraDomainTest {
         assertEquals(89L, parsed.comments)
         assertEquals(18L, parsed.shares)
         assertEquals(9L, parsed.reposts)
-        assertEquals("1,234 likes · 89 comments · 18 shares · 9 reposts", parsed.formatSummary())
+        assertEquals("1,234 likes · 18 shares · 89 comments · 9 reposts", parsed.formatSummary())
 
         val ytMetrics = EngagementMetricsRules.extractFromLines(
             listOf(
