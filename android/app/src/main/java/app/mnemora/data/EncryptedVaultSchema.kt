@@ -47,6 +47,17 @@ data class MemoryEventEntity(
     val mediaDurationMs: Long? = null,
     val mediaPositionMs: Long? = null,
     val fileName: String? = null,
+    val viewsCount: Long? = null,
+    val viewsRaw: String? = null,
+    val likesCount: Long? = null,
+    val likesRaw: String? = null,
+    val commentsCount: Long? = null,
+    val commentsRaw: String? = null,
+    val sharesCount: Long? = null,
+    val sharesRaw: String? = null,
+    val repostsCount: Long? = null,
+    val repostsRaw: String? = null,
+    val postedDateText: String? = null,
 )
 
 @Entity(

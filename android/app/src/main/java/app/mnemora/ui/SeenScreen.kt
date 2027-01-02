@@ -64,6 +64,7 @@ import app.mnemora.domain.CaptureCompleteness
 import app.mnemora.domain.CaptureCompletenessRules
 import app.mnemora.domain.CapturedNotificationRecord
 import app.mnemora.domain.ContextReconstructor
+import app.mnemora.domain.ExactFindAdapterRegistry
 import app.mnemora.domain.NavigationTier
 import app.mnemora.domain.NotificationCaptureRules
 import app.mnemora.domain.ScreenItemRecord
@@ -150,7 +151,16 @@ internal fun AutoFindBestCandidateBanner(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val accent = if (summary.exactMatch) Verdigris else Weld
+    val headerText = when {
+        summary.exactMatch -> "Exact match verified (${summary.appLabel} · ${summary.tabName ?: summary.contentType})"
+        summary.alternativeCandidates.size > 1 ->
+            "${summary.alternativeCandidates.size} candidates fit — choose one (${summary.appLabel})"
+        !summary.failedStep.isNullOrBlank() ->
+            "Stopped at ${summary.failedStep} (${summary.appLabel})"
+        else -> "Closest match seen (${summary.appLabel} · ${summary.tabName ?: "feed"})"
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -165,16 +175,12 @@ internal fun AutoFindBestCandidateBanner(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = if (summary.exactMatch) {
-                    "Auto-Find matched ${summary.appLabel} ${summary.contentType}"
-                } else {
-                    "Closest match seen (${summary.appLabel} · ${summary.tabName ?: "feed"})"
-                },
+                text = headerText,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = accent,
                 modifier = Modifier.weight(1f),
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             DisableSelection {
@@ -192,11 +198,84 @@ internal fun AutoFindBestCandidateBanner(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        if (!summary.exactMatch && !summary.rejectionReason.isNullOrBlank() && summary.rejectionReason != summary.comparisonLine) {
+            Text(
+                text = "Reason: ${summary.rejectionReason}",
+                style = MaterialTheme.typography.labelSmall,
+                color = Madder,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         if (summary.matchedFields.isNotEmpty()) {
             Text(
                 text = "Matched: ${summary.matchedFields.joinToString(", ")}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (summary.alternativeCandidates.size > 1) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                summary.alternativeCandidates.take(5).forEachIndexed { idx, candidate ->
+                    val line = buildString {
+                        append("${idx + 1}. ")
+                        append(candidate.captionSnippet?.takeIf { it.isNotBlank() } ?: candidate.label)
+                        if (!candidate.postedDateText.isNullOrBlank()) append(" (${candidate.postedDateText})")
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.75f))
+                            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
+                            .clickable {
+                                val copy = buildString {
+                                    append(candidate.label)
+                                    if (!candidate.captionSnippet.isNullOrBlank()) append(" — ${candidate.captionSnippet}")
+                                    if (candidate.comparisonLine.isNotBlank()) append("\n${candidate.comparisonLine}")
+                                }
+                                IntentLaunchers.copyToClipboard(
+                                    context = context,
+                                    label = "Mnemora candidate",
+                                    text = copy,
+                                    toastMessage = "Candidate ${idx + 1} copied so you can open it in ${summary.appLabel}.",
+                                )
+                            }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = line,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (candidate.comparisonLine.isNotBlank()) {
+                            Text(
+                                text = candidate.comparisonLine,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (!summary.exactMatch && summary.adapterLimits.isNotEmpty()) {
+            Text(
+                text = "App limit: ${summary.adapterLimits.first()}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1261,7 +1340,8 @@ fun ScreenItemDetailDialog(
                     ItemDetailField("Account / channel / chat", activeItem.accountOrChannel.orEmpty())
                     ItemDetailField("Caption / snippet", activeItem.caption.orEmpty())
                     ItemDetailField("Search words", activeItem.searchWords.orEmpty())
-                    ItemDetailField("Likes / comments / shares / reposts", activeItem.engagement?.formatSummary().orEmpty())
+                    ItemDetailField("Views / likes / shares / comments / reposts", activeItem.engagement?.formatSummary().orEmpty())
+                    ItemDetailField("Posted date", activeItem.postedDateText.orEmpty())
                     ItemDetailField("Capture status", completeness.shortNote())
                     ItemDetailField("Navigation tier", BrowserAndLinkRules.navigationTierLabel(navTier))
                     ItemDetailField("Folder", activeItem.folder.orEmpty())
@@ -1465,12 +1545,23 @@ fun ScreenItemDetailDialog(
                                 !activeItem.title.isNullOrBlank() ||
                                 !activeItem.caption.isNullOrBlank()
                             ) {
-                                Text(
-                                    text = app.mnemora.domain.AutoFindMatcher.describeStrategyHint(
+                                val exactAdapter = ExactFindAdapterRegistry.forApp(activeItem.packageName, activeItem.appLabel)
+                                val strictSection = exactAdapter?.strictSectionFor(activeItem.contentType)
+                                val strictHint = if (exactAdapter != null) {
+                                    if (strictSection != null) {
+                                        "Strict path: Account header -> $strictSection only (no fallback sections)"
+                                    } else {
+                                        "No dedicated section for ${activeItem.appLabel} ${activeItem.contentType}"
+                                    }
+                                } else {
+                                    app.mnemora.domain.AutoFindMatcher.describeStrategyHint(
                                         appLabel = activeItem.appLabel,
                                         contentType = activeItem.contentType,
                                         caption = activeItem.caption,
-                                    ),
+                                    )
+                                }
+                                Text(
+                                    text = strictHint,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Woad,
                                 )
@@ -1497,6 +1588,8 @@ fun ScreenItemDetailDialog(
                                                     targetEngagement = activeItem.engagement,
                                                     searchQuery = exactQueryText,
                                                     profileUrl = openAccountUrl,
+                                                    capturedAtMs = activeItem.startTimeMs,
+                                                    postedDateText = activeItem.postedDateText,
                                                 ),
                                             )
                                         }

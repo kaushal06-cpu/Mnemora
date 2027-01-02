@@ -321,9 +321,12 @@ object AppAdapterRegistry {
             val keySet = viewIds.keys.map { it.lowercase() }
             val isAd = keySet.any { it.contains("ad_badge") || it.contains("sponsored") } ||
                 clean.any { it.equals("Sponsored", ignoreCase = true) || it.equals("Ad", ignoreCase = true) }
-            val isShort = !isAd && (
-                clean.any { it.equals("Shorts", ignoreCase = true) } ||
-                    keySet.any { it.contains("reel") }
+            val hasRegularVideoPlayerId = keySet.any {
+                it.contains("player_video_title") || it.contains("watch_player") || it.contains("video_player")
+            }
+            val isShort = !isAd && !hasRegularVideoPlayerId && (
+                keySet.any { it.contains("reel") || it.contains("shorts_player") } ||
+                    (clean.any { it.equals("Shorts", ignoreCase = true) } && !clean.any { it.endsWith("views", ignoreCase = true) })
                 )
             val account = findByIdContains(
                 viewIds,
@@ -423,9 +426,9 @@ object AppAdapterRegistry {
                         it.equals("Your story", ignoreCase = true)
                 }
                 )
-            val isReel = !isStory && (
+            val isReel = !isStory && !isAd && (
                 keySet.any { it.contains("clips") || it.contains("reel_player") || it.contains("clips_author") } ||
-                    visibleTexts.any { it.contains("Original audio", ignoreCase = true) || it.startsWith("Reel by ", ignoreCase = true) }
+                    visibleTexts.any { it.startsWith("Reel by ", ignoreCase = true) }
                 )
             val isVideo = !isStory && !isReel && visibleTexts.any {
                 it.startsWith("Video by ", ignoreCase = true)
@@ -644,10 +647,14 @@ object AppAdapterRegistry {
                 texts = visibleTexts + viewIds.values,
                 requiredDomainHint = "lnkd.in/",
             )
+            val isVideo = !isAd && !isProfile && keySet.any {
+                it.contains("video_player") || it.contains("feed_video") || it.contains("media_video")
+            }
             val contentType = when {
                 !search.isNullOrBlank() -> "search"
                 isAd -> "ad"
                 isProfile -> "profile"
+                isVideo -> "video"
                 else -> "post"
             }
             return AdapterExtraction(
@@ -679,12 +686,13 @@ object AppAdapterRegistry {
             } || lowerClean.any {
                 it == "communities" || it == "announcements" || it.contains("community announcement")
             }
-            val isChannelOrUpdates = !isCommunity && (
-                keySet.any {
-                    it.contains("newsletter") || it.contains("channel_") || it.contains("updates_tab") || it.contains("status_list")
-                } || lowerClean.any {
-                    it == "updates" || it == "channels" || it == "following" || it == "find channels"
-                }
+            val isChannel = !isCommunity && (
+                keySet.any { it.contains("newsletter") || it.contains("channel_") } ||
+                    lowerClean.any { it == "channels" || it == "following" || it == "find channels" }
+                )
+            val isStatus = !isCommunity && !isChannel && (
+                keySet.any { it.contains("status_list") || it.contains("updates_tab") || it.contains("status_playback") } ||
+                    lowerClean.any { it == "status" || it == "updates" }
                 )
             val contact = findByIdContains(
                 viewIds,
@@ -725,7 +733,8 @@ object AppAdapterRegistry {
             val contentType = when {
                 !search.isNullOrBlank() -> "search"
                 isCommunity -> "community"
-                isChannelOrUpdates -> "story"
+                isChannel -> "channel"
+                isStatus -> "status"
                 else -> "chat"
             }
             return AdapterExtraction(
@@ -733,7 +742,7 @@ object AppAdapterRegistry {
                 contentType = contentType,
                 title = contact,
                 caption = messageSnippet?.take(200),
-                folder = if (isCommunity) "Communities" else if (isChannelOrUpdates) "Updates" else null,
+                folder = if (isCommunity) "Communities" else if (isChannel || isStatus) "Updates" else null,
                 accountOrChat = contact,
                 urlOrDeepLink = null, // Never guess a phone number or wa.me link
                 linkOrigin = "not_captured",
@@ -783,9 +792,16 @@ object AppAdapterRegistry {
                 texts = visibleTexts + viewIds.values,
                 requiredDomainHint = "redd.it/",
             )
+            val keySet = viewIds.keys.map { it.lowercase() }
+            val isVideo = keySet.any { it.contains("video_player") || it.contains("media_video") || it.contains("player_view") }
             return AdapterExtraction(
                 appLabel = label,
-                contentType = if (!search.isNullOrBlank()) "search" else if (subreddit != null) "post" else "page",
+                contentType = when {
+                    !search.isNullOrBlank() -> "search"
+                    isVideo -> "video"
+                    subreddit != null -> "post"
+                    else -> "page"
+                },
                 title = title,
                 caption = clean.firstOrNull { it != title && it != subreddit && it.length >= 12 },
                 folder = null,
@@ -837,8 +853,16 @@ object AppAdapterRegistry {
         override fun extract(visibleTexts: List<String>, viewIds: Map<String, String>): AdapterExtraction {
             val search = findByIdContains(viewIds, "search_src_text", "search_edit_text", "search_box")
             val clean = cleanTexts(visibleTexts).filter { it != search }
+            val keySet = viewIds.keys.map { it.lowercase() }
             val isAd = clean.any { it.equals("Sponsored", ignoreCase = true) }
-            val isReel = !isAd && clean.any { it.equals("Reels", ignoreCase = true) || it.startsWith("Reel by ", ignoreCase = true) }
+            val isStory = !isAd && keySet.any { it.contains("story_viewer") || it.contains("stories_viewer") }
+            val isReel = !isAd && !isStory && (
+                keySet.any { it.contains("reel_player") || it.contains("reels_viewer") || it.contains("clips") } ||
+                    visibleTexts.any { it.startsWith("Reel by ", ignoreCase = true) }
+                )
+            val isVideo = !isAd && !isStory && !isReel && keySet.any {
+                it.contains("video_player") || it.contains("watch_player")
+            }
             val author = findByIdContains(viewIds, "author_name", "actor_name", "profile_name", ignoreKeysContaining = listOf("timestamp", "subtitle"))
                 ?: clean.firstOrNull { it.length in 2..60 && !it.equals("Sponsored", true) && !it.endsWith("ago", true) }
             val caption = findByIdContains(viewIds, "story_message", "post_text", "caption", "description")
@@ -853,7 +877,9 @@ object AppAdapterRegistry {
             val contentType = when {
                 !search.isNullOrBlank() -> "search"
                 isAd -> "ad"
+                isStory -> "story"
                 isReel -> "reel"
+                isVideo -> "video"
                 else -> "post"
             }
             return AdapterExtraction(

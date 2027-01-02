@@ -17,35 +17,42 @@ data class EngagementMetrics(
     val sharesRaw: String? = null,
     val reposts: Long? = null,
     val repostsRaw: String? = null,
+    val views: Long? = null,
+    val viewsRaw: String? = null,
 ) {
     fun isEmpty(): Boolean =
-        likes == null && comments == null && shares == null && reposts == null
+        views == null && likes == null && shares == null && comments == null && reposts == null
 
-    fun metricCount(): Int = listOf(likes, comments, shares, reposts).count { it != null }
+    fun metricCount(): Int = listOf(views, likes, shares, comments, reposts).count { it != null }
 
     fun formatSummary(): String = listOfNotNull(
+        formatOne(views, viewsRaw, "view", "views"),
         formatOne(likes, likesRaw, "like", "likes"),
-        formatOne(comments, commentsRaw, "comment", "comments"),
         formatOne(shares, sharesRaw, "share", "shares"),
+        formatOne(comments, commentsRaw, "comment", "comments"),
         formatOne(reposts, repostsRaw, "repost", "reposts"),
     ).joinToString(" · ")
 
     fun toSearchableText(): String = buildString {
+        if (views != null) {
+            append(views).append(" views ").append(formatComma(views)).append(" views ")
+            viewsRaw?.let { append(it.lowercase(Locale.US)).append(" views ") }
+        }
         if (likes != null) {
             append(likes).append(" likes ").append(formatComma(likes)).append(" likes ")
-            likesRaw?.let { append(it.lowercase()).append(" likes ") }
-        }
-        if (comments != null) {
-            append(comments).append(" comments ").append(formatComma(comments)).append(" comments ")
-            commentsRaw?.let { append(it.lowercase()).append(" comments ") }
+            likesRaw?.let { append(it.lowercase(Locale.US)).append(" likes ") }
         }
         if (shares != null) {
             append(shares).append(" shares ").append(formatComma(shares)).append(" shares ")
-            sharesRaw?.let { append(it.lowercase()).append(" shares ") }
+            sharesRaw?.let { append(it.lowercase(Locale.US)).append(" shares ") }
+        }
+        if (comments != null) {
+            append(comments).append(" comments ").append(formatComma(comments)).append(" comments ")
+            commentsRaw?.let { append(it.lowercase(Locale.US)).append(" comments ") }
         }
         if (reposts != null) {
             append(reposts).append(" reposts ").append(formatComma(reposts)).append(" reposts ")
-            repostsRaw?.let { append(it.lowercase()).append(" reposts ") }
+            repostsRaw?.let { append(it.lowercase(Locale.US)).append(" reposts ") }
         }
     }.trim()
 
@@ -60,20 +67,24 @@ data class EngagementMetrics(
             sharesRaw = other.sharesRaw ?: sharesRaw,
             reposts = other.reposts ?: reposts,
             repostsRaw = other.repostsRaw ?: repostsRaw,
+            views = other.views ?: views,
+            viewsRaw = other.viewsRaw ?: viewsRaw,
         )
     }
 
+    fun isViewsApproximate(): Boolean = EngagementMetricsRules.isAbbreviatedRaw(viewsRaw)
     fun isLikesApproximate(): Boolean = EngagementMetricsRules.isAbbreviatedRaw(likesRaw)
     fun isCommentsApproximate(): Boolean = EngagementMetricsRules.isAbbreviatedRaw(commentsRaw)
     fun isSharesApproximate(): Boolean = EngagementMetricsRules.isAbbreviatedRaw(sharesRaw)
     fun isRepostsApproximate(): Boolean = EngagementMetricsRules.isAbbreviatedRaw(repostsRaw)
 
     fun hasAnyApproximate(): Boolean =
-        isLikesApproximate() || isCommentsApproximate() || isSharesApproximate() || isRepostsApproximate()
+        isViewsApproximate() || isLikesApproximate() || isCommentsApproximate() ||
+            isSharesApproximate() || isRepostsApproximate()
 
     private fun formatOne(count: Long?, raw: String?, singular: String, plural: String): String? {
         if (count == null && raw.isNullOrBlank()) return null
-        val display = raw?.trim()?.takeIf { it.isNotBlank() } ?: formatComma(count ?: 0L)
+        val display = raw?.trim()?.takeIf { it.isNotBlank() } ?: formatComma(count ?: return null)
         val unit = if (count == 1L) singular else plural
         val prefix = if (EngagementMetricsRules.isAbbreviatedRaw(raw)) "≈" else ""
         return "$prefix$display $unit"
@@ -96,13 +107,16 @@ data class EngagementSearchFilter(
     val reposts: Long? = null,
     val repostsRaw: String? = null,
     val rawTokens: List<String> = emptyList(),
+    val views: Long? = null,
+    val viewsRaw: String? = null,
 ) {
     fun isEmpty(): Boolean =
-        likes == null && comments == null && shares == null && reposts == null && rawTokens.isEmpty()
+        views == null && likes == null && comments == null && shares == null && reposts == null && rawTokens.isEmpty()
 
     fun matches(metrics: EngagementMetrics?): Boolean {
         if (isEmpty()) return true
         if (metrics == null || metrics.isEmpty()) return false
+        if (views != null && !countMatches(metrics.views, metrics.viewsRaw, views, viewsRaw)) return false
         if (likes != null && !countMatches(metrics.likes, metrics.likesRaw, likes, likesRaw)) return false
         if (comments != null && !countMatches(metrics.comments, metrics.commentsRaw, comments, commentsRaw)) return false
         if (shares != null && !countMatches(metrics.shares, metrics.sharesRaw, shares, sharesRaw)) return false
@@ -131,8 +145,15 @@ data class EngagementSearchFilter(
  * AND adjacent sibling pairs (e.g. ["Like", "12.5K"] or ["342", "comments"]).
  */
 object EngagementMetricsRules {
-    private const val NUM_TOKEN = """(\d{1,3}(?:,\d{2,3})+|\d+(?:\.\d+)?)\s*([kKmMbB])?"""
-    private val bareCountRegex = Regex("""^\s*$NUM_TOKEN\s*$""")
+    private const val NUM_TOKEN = """(\d{1,3}(?:,\d{2,3})+|\d+(?:\.\d+)?)\s*(lakhs?|lacs?|crores?|cr|[kKmMbB])?\b"""
+    private val bareCountRegex = Regex("""^\s*$NUM_TOKEN\s*$""", RegexOption.IGNORE_CASE)
+    private val indianOrCompactSuffixRegex = Regex("""(lakhs?|lacs?|crores?|cr|[kKmMbB])$""", RegexOption.IGNORE_CASE)
+
+    private val viewsPatterns = listOf(
+        Regex("""(?:view|play)\s+(?:count|number)\s*(?:is|:)?\s*$NUM_TOKEN""", RegexOption.IGNORE_CASE),
+        Regex("""\b$NUM_TOKEN\s*(?:views?|plays?)\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:views?|plays?)\s*[,:\n-]?\s*$NUM_TOKEN\b""", RegexOption.IGNORE_CASE),
+    )
 
     private val likesPatterns = listOf(
         Regex("""along\s+with\s+$NUM_TOKEN\s+other\s+people""", RegexOption.IGNORE_CASE),
@@ -162,13 +183,14 @@ object EngagementMetricsRules {
         Regex("""\b(?:reposts?|repost|retweets?|retweet|reshares?|reshare)\s*[,:\n-]?\s*$NUM_TOKEN\b""", RegexOption.IGNORE_CASE),
     )
 
+    private val viewLabelKeywords = setOf("view", "views", "view count", "play", "plays", "play count")
     private val likeLabelKeywords = setOf("like", "likes", "liked", "like button", "like this video", "like this reel", "like this post", "reaction", "reactions", "upvote", "upvotes")
     private val commentLabelKeywords = setOf("comment", "comments", "comment button", "view comments", "reply", "replies")
     private val shareLabelKeywords = setOf("share", "shares", "share button", "send", "sends", "forward", "forwards")
     private val repostLabelKeywords = setOf("repost", "reposts", "repost button", "reshare", "reshares", "retweet", "retweets")
 
     private val noiseLineRegex = Regex(
-        """^(?:view\s+all\s+[\d.,kKmMbB]+\s+comments?|liked\s+by\s+.+|like\s+this\s+video\s+along\s+with\s+.+|comment,?\s+[\d.,kKmMbB]+\s+comments?|share,?\s+[\d.,kKmMbB]+\s+shares?|repost,?\s+[\d.,kKmMbB]+\s+reposts?|[\d.,kKmMbB]+\s*(?:likes?|comments?|replies|shares?|sends?|reposts?|retweets?|reshares?|reactions?|upvotes?|views?)|double\s+tap\s+to\s+play|video\s+player|tap\s+to\s+unmute|tap\s+to\s+pause|audio\s+is\s+muted|go\s+to\s+channel|show\s+transcript|more\s+actions|click\s+here\s+to\s+get\s+older\s+messages|messages\s+and\s+calls\s+are\s+end-to-end\s+encrypted|you\s+reacted.*|read\s+more|copy\s+link)$""",
+        """^(?:view\s+all\s+[\d.,kKmMbB]+\s+comments?|liked\s+by\s+.+|like\s+this\s+video\s+along\s+with\s+.+|comment,?\s+[\d.,kKmMbB]+\s+comments?|share,?\s+[\d.,kKmMbB]+\s+shares?|repost,?\s+[\d.,kKmMbB]+\s+reposts?|[\d.,kKmMbB]+(?:\s*(?:lakhs?|lacs?|crores?|cr))?\s*(?:likes?|comments?|replies|shares?|sends?|reposts?|retweets?|reshares?|reactions?|upvotes?|views?|plays?)|double\s+tap\s+to\s+play|video\s+player|tap\s+to\s+unmute|tap\s+to\s+pause|audio\s+is\s+muted|go\s+to\s+channel|show\s+transcript|more\s+actions|click\s+here\s+to\s+get\s+older\s+messages|messages\s+and\s+calls\s+are\s+end-to-end\s+encrypted|you\s+reacted.*|read\s+more|copy\s+link)$""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -182,26 +204,38 @@ object EngagementMetricsRules {
         val normalized = numberPart.replace(",", "").trim()
         val base = normalized.toDoubleOrNull() ?: return null
         if (base < 0.0 || !base.isFinite()) return null
-        val mult = when (suffixPart?.uppercase(Locale.US)) {
+        val mult = when (suffixPart?.trim()?.uppercase(Locale.US)) {
             "K" -> 1_000.0
             "M" -> 1_000_000.0
             "B" -> 1_000_000_000.0
-            else -> 1.0
+            "LAKH", "LAKHS", "LAC", "LACS" -> 100_000.0
+            "CRORE", "CRORES", "CR" -> 10_000_000.0
+            null, "" -> 1.0
+            else -> return null
         }
         return kotlin.math.round(base * mult).toLong().takeIf { it >= 0L }
     }
 
     fun extractBareCount(rawText: String?): Pair<Long, String>? {
-        val text = rawText?.trim()?.takeIf { it.isNotEmpty() && it.length <= 24 } ?: return null
+        val text = rawText?.trim()?.takeIf { it.isNotEmpty() && it.length <= 28 } ?: return null
         val m = bareCountRegex.matchEntire(text) ?: return null
         val num = m.groupValues.getOrNull(1)?.takeIf { it.isNotBlank() } ?: return null
         val suf = m.groupValues.getOrNull(2)?.takeIf { it.isNotBlank() }
         val parsed = parseCount(num, suf) ?: return null
-        val rawFormatted = if (suf != null) "$num${suf.uppercase(Locale.US)}" else num
+        val rawFormatted = formatRawCount(num, suf)
         return parsed to rawFormatted
     }
 
+    private fun formatRawCount(num: String, suf: String?): String {
+        if (suf.isNullOrBlank()) return num
+        return when (val upper = suf.trim().uppercase(Locale.US)) {
+            "K", "M", "B" -> "$num$upper"
+            else -> "$num ${suf.trim().lowercase(Locale.US)}"
+        }
+    }
+
     fun extractFromLines(lines: List<String>): EngagementMetrics {
+        var views: Pair<Long, String>? = null
         var likes: Pair<Long, String>? = null
         var comments: Pair<Long, String>? = null
         var shares: Pair<Long, String>? = null
@@ -215,11 +249,12 @@ object EngagementMetricsRules {
         for (raw in expanded) {
             val text = raw.trim().replace('\n', ' ')
             if (text.isEmpty() || text.length > 260) continue
+            if (views == null) views = matchFirst(text, viewsPatterns)
             if (likes == null) likes = matchFirst(text, likesPatterns)
             if (comments == null) comments = matchFirst(text, commentsPatterns)
             if (shares == null) shares = matchFirst(text, sharesPatterns)
             if (reposts == null) reposts = matchFirst(text, repostsPatterns)
-            if (likes != null && comments != null && shares != null && reposts != null) break
+            if (views != null && likes != null && comments != null && shares != null && reposts != null) break
         }
 
         return EngagementMetrics(
@@ -231,6 +266,8 @@ object EngagementMetricsRules {
             sharesRaw = shares?.second,
             reposts = reposts?.first,
             repostsRaw = reposts?.second,
+            views = views?.first,
+            viewsRaw = views?.second,
         )
     }
 
@@ -239,6 +276,7 @@ object EngagementMetricsRules {
      * appear in adjacent sibling/child nodes (e.g. ["Like", "12.5K"] or ["342", "Comments"]).
      */
     fun extractFromOrderedPairs(orderedLines: List<String>): EngagementMetrics {
+        var views: Pair<Long, String>? = null
         var likes: Pair<Long, String>? = null
         var comments: Pair<Long, String>? = null
         var shares: Pair<Long, String>? = null
@@ -292,6 +330,7 @@ object EngagementMetricsRules {
             val count = matchedCount ?: continue
             matchedIdx?.let { usedCountIndices.add(it) }
             when (kind) {
+                "views" -> if (views == null) views = count
                 "likes" -> if (likes == null) likes = count
                 "comments" -> if (comments == null) comments = count
                 "shares" -> if (shares == null) shares = count
@@ -308,10 +347,13 @@ object EngagementMetricsRules {
             sharesRaw = shares?.second,
             reposts = reposts?.first,
             repostsRaw = reposts?.second,
+            views = views?.first,
+            viewsRaw = views?.second,
         )
     }
 
     private fun classifyMetricKeyword(lower: String): String? = when {
+        lower in viewLabelKeywords -> "views"
         lower in likeLabelKeywords || lower.startsWith("like this ") -> "likes"
         lower in commentLabelKeywords || lower.startsWith("view all ") && lower.endsWith("comments") -> "comments"
         lower in shareLabelKeywords -> "shares"
@@ -322,8 +364,8 @@ object EngagementMetricsRules {
     /**
      * Full multi-strategy extractor combining:
      * 1. Inline text / content-description patterns (handles YouTube, IG, FB, X, LinkedIn, Reddit, Threads, TikTok).
-     * 2. View-ID paired bare counts (clips_like_count, comment_count, direct_share_count, repost_count, digg_count, etc.).
-     * 3. Ordered sibling/child label-to-number pairs (["Like", "12.5K"], ["342", "Comments"]).
+     * 2. View-ID paired bare counts (view_count, play_count, clips_like_count, comment_count, direct_share_count, repost_count, etc.).
+     * 3. Ordered sibling/child label-to-number pairs (["Views", "1.5 lakh"], ["Like", "12.5K"], ["342", "Comments"]).
      */
     fun extractFromLinesAndViewIds(
         lines: List<String>,
@@ -333,6 +375,8 @@ object EngagementMetricsRules {
         val fromLines = extractFromLines(lines + viewIds.values)
         val fromPairs = extractFromOrderedPairs(orderedLines)
 
+        var views = (fromLines.views?.let { it to (fromLines.viewsRaw ?: it.toString()) })
+            ?: fromPairs.views?.let { it to (fromPairs.viewsRaw ?: it.toString()) }
         var likes = (fromLines.likes?.let { it to (fromLines.likesRaw ?: it.toString()) })
             ?: fromPairs.likes?.let { it to (fromPairs.likesRaw ?: it.toString()) }
         var comments = (fromLines.comments?.let { it to (fromLines.commentsRaw ?: it.toString()) })
@@ -348,9 +392,17 @@ object EngagementMetricsRules {
             if (value.isEmpty() || value.length > 140) continue
             val isNegativeContext = id.contains("timestamp") || id.contains("follower") ||
                 id.contains("following") || id.contains("duration") || id.contains("position") ||
-                id.contains("subscriber") || id.contains("view_count")
+                id.contains("subscriber") || id.contains("member_count")
             if (isNegativeContext) continue
 
+            if (views == null && (
+                    id.contains("view_count") || id.contains("views_count") || id.contains("play_count") ||
+                        id.contains("video_views") || id.contains("reel_view") || id.contains("clips_view") ||
+                        id.contains("metadata_views")
+                    )
+            ) {
+                views = extractBareCount(value) ?: matchFirst(value, viewsPatterns)
+            }
             if (likes == null && (
                     id.contains("like_count") || id.contains("likes_count") || id.contains("like_button") ||
                         id.contains("clips_like") || id.contains("reel_like") || id.contains("like_text") ||
@@ -388,7 +440,7 @@ object EngagementMetricsRules {
             ) {
                 reposts = extractBareCount(value) ?: matchFirst(value, repostsPatterns)
             }
-            if (likes != null && comments != null && shares != null && reposts != null) break
+            if (views != null && likes != null && comments != null && shares != null && reposts != null) break
         }
 
         return EngagementMetrics(
@@ -400,10 +452,12 @@ object EngagementMetricsRules {
             sharesRaw = shares?.second,
             reposts = reposts?.first,
             repostsRaw = reposts?.second,
+            views = views?.first,
+            viewsRaw = views?.second,
         )
     }
 
-    /** Formats a concise target-vs-live comparison line for the Auto-Find HUD. */
+    /** Formats a concise target-vs-live comparison line in strict order: Views, Likes, Shares, Comments, Reposts. */
     fun formatComparison(target: EngagementMetrics?, live: EngagementMetrics?): String {
         if ((target == null || target.isEmpty()) && (live == null || live.isEmpty())) return ""
         val parts = mutableListOf<String>()
@@ -418,32 +472,47 @@ object EngagementMetricsRules {
             }
             parts += "$tag $wDisp/$gDisp$mark"
         }
+        addOne("V", target?.views, target?.viewsRaw, live?.views, live?.viewsRaw)
         addOne("L", target?.likes, target?.likesRaw, live?.likes, live?.likesRaw)
-        addOne("C", target?.comments, target?.commentsRaw, live?.comments, live?.commentsRaw)
         addOne("S", target?.shares, target?.sharesRaw, live?.shares, live?.sharesRaw)
+        addOne("C", target?.comments, target?.commentsRaw, live?.comments, live?.commentsRaw)
         addOne("R", target?.reposts, target?.repostsRaw, live?.reposts, live?.repostsRaw)
         return parts.joinToString(" · ")
     }
 
     /** Formats a concise checklist of saved engagement numbers Auto-Find will compare. */
     fun formatTargetChecklist(target: EngagementMetrics?): String {
-        if (target == null || target.isEmpty()) return "No likes/comments/shares/reposts captured yet"
+        if (target == null || target.isEmpty()) return "No views/likes/shares/comments/reposts captured (unknown)"
         return buildList {
+            target.views?.let { add("Views: ${target.viewsRaw ?: it}") }
             target.likes?.let { add("Likes: ${target.likesRaw ?: it}") }
-            target.comments?.let { add("Comments: ${target.commentsRaw ?: it}") }
             target.shares?.let { add("Shares: ${target.sharesRaw ?: it}") }
+            target.comments?.let { add("Comments: ${target.commentsRaw ?: it}") }
             target.reposts?.let { add("Reposts: ${target.repostsRaw ?: it}") }
         }.joinToString(" · ")
     }
 
     fun isAbbreviatedRaw(raw: String?): Boolean {
         val trimmed = raw?.trim() ?: return false
-        return trimmed.isNotEmpty() && trimmed.last().uppercaseChar() in setOf('K', 'M', 'B')
+        return trimmed.isNotEmpty() && indianOrCompactSuffixRegex.containsMatchIn(trimmed)
+    }
+
+    fun abbreviationToleranceStep(raw: String?): Long {
+        val m = raw?.trim()?.let { indianOrCompactSuffixRegex.find(it) } ?: return 0L
+        return when (m.groupValues.getOrNull(1)?.uppercase(Locale.US)) {
+            "K" -> 50L
+            "M" -> 50_000L
+            "B" -> 50_000_000L
+            "LAKH", "LAKHS", "LAC", "LACS" -> 5_000L
+            "CRORE", "CRORES", "CR" -> 500_000L
+            else -> 0L
+        }
     }
 
     fun parseSearchFilter(rawQuery: String): EngagementSearchFilter {
         val text = rawQuery.trim()
         if (text.isBlank()) return EngagementSearchFilter()
+        val views = matchFirst(text, viewsPatterns)
         val likes = matchFirst(text, likesPatterns)
         val comments = matchFirst(text, commentsPatterns)
         val shares = matchFirst(text, sharesPatterns)
@@ -457,12 +526,14 @@ object EngagementMetricsRules {
             sharesRaw = shares?.second,
             reposts = reposts?.first,
             repostsRaw = reposts?.second,
+            views = views?.first,
+            viewsRaw = views?.second,
         )
     }
 
     fun stripEngagementPhrases(rawQuery: String): String {
         var residual = rawQuery
-        for (regex in likesPatterns + commentsPatterns + sharesPatterns + repostsPatterns) {
+        for (regex in viewsPatterns + likesPatterns + commentsPatterns + sharesPatterns + repostsPatterns) {
             residual = residual.replace(regex, " ")
         }
         return residual.replace(Regex("""\s+"""), " ").trim()
@@ -476,7 +547,8 @@ object EngagementMetricsRules {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return true
         val engagementFilter = parseSearchFilter(trimmed)
-        if (engagementFilter.likes != null ||
+        if (engagementFilter.views != null ||
+            engagementFilter.likes != null ||
             engagementFilter.comments != null ||
             engagementFilter.shares != null ||
             engagementFilter.reposts != null
@@ -515,7 +587,7 @@ object EngagementMetricsRules {
             val num = m.groupValues.getOrNull(1)?.takeIf { it.isNotBlank() } ?: continue
             val suf = m.groupValues.getOrNull(2)?.takeIf { it.isNotBlank() }
             val parsed = parseCount(num, suf) ?: continue
-            val rawFormatted = if (suf != null) "$num${suf.uppercase(Locale.US)}" else num
+            val rawFormatted = formatRawCount(num, suf)
             return parsed to rawFormatted
         }
         return null

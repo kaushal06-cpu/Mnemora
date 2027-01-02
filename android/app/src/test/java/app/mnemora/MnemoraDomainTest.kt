@@ -6,6 +6,7 @@ import app.mnemora.domain.AppSwitchFormatter
 import app.mnemora.domain.AppSwitchRecord
 import app.mnemora.domain.AppSwitchSequence
 import app.mnemora.domain.AppUpdateRules
+import app.mnemora.domain.AutoFindCandidateChoice
 import app.mnemora.domain.AutoFindMatcher
 import app.mnemora.domain.AutoFindTarget
 import app.mnemora.domain.BrowserAndLinkRules
@@ -16,6 +17,14 @@ import app.mnemora.domain.ContextReconstructor
 import app.mnemora.domain.DayBookBuilder
 import app.mnemora.domain.EngagementMetrics
 import app.mnemora.domain.EngagementMetricsRules
+import app.mnemora.domain.ExactFindActionSafety
+import app.mnemora.domain.ExactFindAdapterRegistry
+import app.mnemora.domain.ExactFindOutcome
+import app.mnemora.domain.ExactFindPipeline
+import app.mnemora.domain.ExactFindScreenSnapshot
+import app.mnemora.domain.ExactFindSessionLog
+import app.mnemora.domain.ExactFindShortlistItem
+import app.mnemora.domain.ExactFindStep
 import app.mnemora.domain.GitHubReleaseAsset
 import app.mnemora.domain.GoogleAppNameResolver
 import app.mnemora.domain.HashingAndSafety
@@ -23,6 +32,7 @@ import app.mnemora.domain.ImageAnalysisResult
 import app.mnemora.domain.IntruderAlertRecord
 import app.mnemora.domain.IntruderAlertRules
 import app.mnemora.domain.LocalSemanticEngine
+import app.mnemora.domain.MetricCompareStatus
 import app.mnemora.domain.NavigationTier
 import app.mnemora.domain.MemoryQueryAnswer
 import app.mnemora.domain.MemoryQueryEngine
@@ -2127,5 +2137,239 @@ class MnemoraDomainTest {
         assertEquals(1, seq[0].stepNumber)
         assertEquals(2, seq[1].stepNumber)
         assertEquals(3, seq[2].stepNumber)
+    }
+
+    @Test
+    fun exactFindViewsIndianUnitsAndStrictOrderWork() {
+        // 1. Unknown counts stay null (never coerced to 0).
+        val onlyViews = EngagementMetricsRules.extractFromLines(listOf("1.5 lakh views"))
+        assertEquals(150_000L, onlyViews.views)
+        assertEquals("1.5 lakh", onlyViews.viewsRaw)
+        assertNull(onlyViews.likes)
+        assertNull(onlyViews.shares)
+        assertNull(onlyViews.comments)
+        assertNull(onlyViews.reposts)
+        assertEquals(1, onlyViews.metricCount())
+
+        // 2. Indian units (lakh, lac, cr, crore) parse accurately and mark approximate.
+        assertEquals(200_000L, EngagementMetricsRules.extractFromLines(listOf("2 lac views")).views)
+        assertEquals(12_000_000L, EngagementMetricsRules.extractFromLines(listOf("1.2 cr views")).views)
+        assertEquals(30_000_000L, EngagementMetricsRules.extractFromLines(listOf("3 crore plays")).views)
+        assertTrue(onlyViews.isViewsApproximate())
+        assertEquals(5_000L, EngagementMetricsRules.abbreviationToleranceStep("1.5 lakh"))
+        assertEquals(500_000L, EngagementMetricsRules.abbreviationToleranceStep("1.2 cr"))
+
+        // 3. Strict display order: Views -> Likes -> Shares -> Comments -> Reposts.
+        val want = EngagementMetrics(
+            views = 150_000L, viewsRaw = "1.5 lakh",
+            likes = 12_400L, likesRaw = "12.4K",
+            shares = 85L, sharesRaw = "85",
+            comments = 320L, commentsRaw = "320",
+            reposts = null,
+        )
+        val live = EngagementMetrics(
+            views = 152_000L, viewsRaw = "152000",
+            likes = 12_450L, likesRaw = "12.4K",
+            shares = 86L, sharesRaw = "86",
+            comments = 321L, commentsRaw = "321",
+            reposts = 4L, repostsRaw = "4",
+        )
+        val line = EngagementMetricsRules.formatComparison(want, live)
+        val vIdx = line.indexOf("V ")
+        val lIdx = line.indexOf("L ")
+        val sIdx = line.indexOf("S ")
+        val cIdx = line.indexOf("C ")
+        assertTrue(vIdx in 0 until lIdx)
+        assertTrue(lIdx < sIdx)
+        assertTrue(sIdx < cIdx)
+        assertTrue(EngagementMetricsRules.formatTargetChecklist(want).startsWith("Views: 1.5 lakh · Likes: 12.4K · Shares: 85 · Comments: 320"))
+        assertFalse(EngagementMetricsRules.formatTargetChecklist(want).contains("Reposts"))
+    }
+
+    @Test
+    fun exactFindPipelineCompareRankOutcomeAndSafetyWork() {
+        // 1. Date extraction.
+        assertEquals("3 days ago", ExactFindPipeline.extractPostedDateText(listOf("@creator", "3 days ago")))
+        assertEquals("14 Jan 2025", ExactFindPipeline.extractPostedDateText(listOf("Posted 14 Jan 2025")))
+        assertNull(ExactFindPipeline.extractPostedDateText(listOf("No date here")))
+
+        // 2. Single metric comparison: MATCH, NEAR_GROWTH, MISMATCH, UNKNOWN.
+        assertEquals(
+            MetricCompareStatus.UNKNOWN,
+            ExactFindPipeline.compareSingleMetric(null, null, 500L, "500"),
+        )
+        assertEquals(
+            MetricCompareStatus.UNKNOWN,
+            ExactFindPipeline.compareSingleMetric(1_200L, "1.2K", null, null),
+        )
+        assertEquals(
+            MetricCompareStatus.MATCH,
+            ExactFindPipeline.compareSingleMetric(150_000L, "1.5 lakh", 150_000L, "150000"),
+        )
+        assertEquals(
+            MetricCompareStatus.NEAR_GROWTH,
+            ExactFindPipeline.compareSingleMetric(1_200L, "1.2K", 1_300L, "1.3K"),
+        )
+        assertEquals(
+            MetricCompareStatus.MISMATCH,
+            ExactFindPipeline.compareSingleMetric(1_200L, "1.2K", 900L, "900"),
+        )
+
+        // 3. Candidate comparison enforces account verification and strict mismatch reasons.
+        val target = AutoFindTarget(
+            packageName = "com.instagram.android",
+            appLabel = "Instagram",
+            contentType = "reel",
+            accountOrChannel = "@creator_one",
+            title = null,
+            caption = "Sunset drone shot over hills",
+            targetEngagement = EngagementMetrics(
+                views = 150_000L, viewsRaw = "1.5 lakh",
+                likes = 12_400L, likesRaw = "12.4K",
+                shares = 85L, sharesRaw = "85",
+                comments = 320L, commentsRaw = "320",
+            ),
+            searchQuery = null,
+            postedDateText = "3 days ago",
+        )
+        val snap = ExactFindScreenSnapshot(
+            visibleTexts = listOf("@creator_one", "Sunset drone shot over hills", "3 days ago"),
+            liveEngagement = EngagementMetrics(
+                views = 151_000L, viewsRaw = "1.5 lakh",
+                likes = 12_440L, likesRaw = "12.4K",
+                shares = 86L, sharesRaw = "86",
+                comments = 322L, commentsRaw = "322",
+            ),
+            postedDateText = "3 days ago",
+        )
+        val unverified = ExactFindPipeline.compareCandidate(target, snap, accountVerified = false)
+        assertFalse(unverified.isCandidateFit)
+        assertEquals("account_not_verified", unverified.rejectionReason)
+
+        val verified = ExactFindPipeline.compareCandidate(target, snap, accountVerified = true)
+        assertTrue(verified.isCandidateFit)
+        assertNull(verified.rejectionReason)
+        assertTrue(verified.dateMatched)
+        assertEquals(listOf("views", "likes", "shares", "comments", "reposts"), verified.orderedStatuses().map { it.first })
+        assertEquals(MetricCompareStatus.UNKNOWN, verified.repostsStatus)
+
+        val badViews = ExactFindPipeline.compareCandidate(
+            target = target,
+            snapshot = snap.copy(liveEngagement = snap.liveEngagement?.copy(views = 10_000L, viewsRaw = "10K")),
+            accountVerified = true,
+        )
+        assertFalse(badViews.isCandidateFit)
+        assertEquals("views_mismatch", badViews.rejectionReason)
+
+        // 4. Shortlist ranking prioritizes views first over likes/caption.
+        val ranked = ExactFindPipeline.rankShortlist(
+            target = target,
+            items = listOf(
+                ExactFindShortlistItem(
+                    fingerprint = "wrong-views",
+                    label = "A",
+                    captionSnippet = "Sunset drone shot over hills",
+                    engagement = EngagementMetrics(views = 5_000L, viewsRaw = "5K", likes = 12_400L, likesRaw = "12.4K"),
+                    postedDateText = null,
+                    rankScore = 0.0,
+                ),
+                ExactFindShortlistItem(
+                    fingerprint = "right-views",
+                    label = "B",
+                    captionSnippet = "Different caption",
+                    engagement = EngagementMetrics(views = 150_000L, viewsRaw = "1.5 lakh"),
+                    postedDateText = null,
+                    rankScore = 0.0,
+                ),
+            ),
+        )
+        assertEquals("right-views", ranked.first().fingerprint)
+
+        // 5. Outcome rules: 1 verified -> ExactMatch, 2+ -> AmbiguousMatches, 0 -> Failed(step, reason).
+        val c1 = AutoFindCandidateChoice("@creator_one", "Sunset drone", "3 days ago", "V 1.5 lakh/1.5 lakh✓", snap.liveEngagement, verified.score)
+        val c2 = AutoFindCandidateChoice("@creator_one", "Sunset drone copy", "3 days ago", "V 1.5 lakh/1.5 lakh✓", snap.liveEngagement, verified.score - 0.5)
+        assertTrue(
+            ExactFindPipeline.decideOutcome(true, listOf(c1 to verified), ExactFindStep.OPEN_AND_VERIFY, "")
+                is ExactFindOutcome.ExactMatch,
+        )
+        val amb = ExactFindPipeline.decideOutcome(true, listOf(c1 to verified, c2 to verified), ExactFindStep.OPEN_AND_VERIFY, "")
+        assertTrue(amb is ExactFindOutcome.AmbiguousMatches)
+        assertEquals(2, (amb as ExactFindOutcome.AmbiguousMatches).candidates.size)
+        val failed = ExactFindPipeline.decideOutcome(true, emptyList(), ExactFindStep.OPEN_SECTION, "Reels tab missing")
+        assertTrue(failed is ExactFindOutcome.Failed)
+        assertEquals(ExactFindStep.OPEN_SECTION, (failed as ExactFindOutcome.Failed).step)
+
+        val unverifiedOutcome = ExactFindPipeline.decideOutcome(false, listOf(c1 to verified), ExactFindStep.OPEN_AND_VERIFY, "No header")
+        assertTrue(unverifiedOutcome is ExactFindOutcome.Failed)
+        assertEquals(ExactFindStep.OPEN_APP_AND_ACCOUNT, (unverifiedOutcome as ExactFindOutcome.Failed).step)
+
+        // 6. Action safety blocks social/mutation actions and WhatsApp profile photos.
+        assertTrue(ExactFindActionSafety.isForbiddenInteraction("Like", "", ""))
+        assertTrue(ExactFindActionSafety.isForbiddenInteraction("", "Comment on post", ""))
+        assertTrue(ExactFindActionSafety.isForbiddenInteraction("", "", "com.instagram.android:id/clips_share_button"))
+        assertTrue(ExactFindActionSafety.isForbiddenInteraction("Follow", "", ""))
+        assertTrue(ExactFindActionSafety.isForbiddenInteraction("Subscribe", "", ""))
+        assertTrue(ExactFindActionSafety.isForbiddenInteraction("Send", "", ""))
+        assertTrue(ExactFindActionSafety.isForbiddenInteraction("", "Profile photo", "com.whatsapp:id/contact_photo"))
+        assertFalse(ExactFindActionSafety.isForbiddenInteraction("Reels", "Reels tab", "com.instagram.android:id/profile_tab_clips"))
+
+        // 7. Session log records step and rejection reason.
+        val log = ExactFindSessionLog()
+        log.record(ExactFindStep.COMPARE_METRICS, "candidate_rejected", "views mismatch", "views_mismatch", 1_000L)
+        assertEquals(1, log.snapshot().size)
+        assertEquals("views_mismatch", log.snapshot().first().rejectionReason)
+    }
+
+    @Test
+    fun allSevenExactFindAdaptersHaveStrictSectionsLimitsAndHeaderVerification() {
+        assertEquals(7, ExactFindAdapterRegistry.all.size)
+        ExactFindAdapterRegistry.all.forEach { adapter ->
+            assertTrue("${adapter.appLabel} must disclose limits", adapter.knownLimits.isNotEmpty())
+        }
+
+        // Strict single-section mapping (no fallback list; ephemeral stories return null).
+        assertEquals("Reels", ExactFindAdapterRegistry.instagram.strictSectionFor("reel"))
+        assertEquals("Posts", ExactFindAdapterRegistry.instagram.strictSectionFor("post"))
+        assertNull(ExactFindAdapterRegistry.instagram.strictSectionFor("story"))
+
+        assertEquals("Reels", ExactFindAdapterRegistry.facebook.strictSectionFor("reel"))
+        assertEquals("Videos", ExactFindAdapterRegistry.facebook.strictSectionFor("video"))
+        assertEquals("Posts", ExactFindAdapterRegistry.facebook.strictSectionFor("post"))
+        assertNull(ExactFindAdapterRegistry.facebook.strictSectionFor("story"))
+
+        assertEquals("Shorts", ExactFindAdapterRegistry.youtube.strictSectionFor("short"))
+        assertEquals("Shorts", ExactFindAdapterRegistry.youtube.strictSectionFor("reel"))
+        assertEquals("Videos", ExactFindAdapterRegistry.youtube.strictSectionFor("video"))
+        assertEquals("Posts", ExactFindAdapterRegistry.youtube.strictSectionFor("post"))
+
+        assertEquals("Posts", ExactFindAdapterRegistry.linkedin.strictSectionFor("post"))
+        assertEquals("Posts", ExactFindAdapterRegistry.linkedin.strictSectionFor("video"))
+
+        assertEquals("Created", ExactFindAdapterRegistry.pinterest.strictSectionFor("pin"))
+        assertEquals("Saved", ExactFindAdapterRegistry.pinterest.strictSectionFor("board"))
+
+        assertEquals("Posts", ExactFindAdapterRegistry.reddit.strictSectionFor("post"))
+        assertEquals("Posts", ExactFindAdapterRegistry.reddit.strictSectionFor("video"))
+
+        assertEquals("Chats", ExactFindAdapterRegistry.whatsapp.strictSectionFor("chat"))
+        assertEquals("Updates", ExactFindAdapterRegistry.whatsapp.strictSectionFor("channel"))
+        assertEquals("Communities", ExactFindAdapterRegistry.whatsapp.strictSectionFor("community"))
+        assertTrue(ExactFindAdapterRegistry.whatsapp.usesConversationNavigation)
+
+        // Header verification rejects conflicting handles and matches saved accounts.
+        val igSnap = ExactFindScreenSnapshot(
+            visibleTexts = listOf("@creator_one", "Posts", "Reels"),
+            orderedLines = listOf("@creator_one", "Posts", "Reels"),
+            viewIds = mapOf("com.instagram.android:id/profile_header_username" to "creator_one"),
+        )
+        assertTrue(ExactFindAdapterRegistry.instagram.verifyAccountHeader("@creator_one", igSnap))
+        assertFalse(ExactFindAdapterRegistry.instagram.verifyAccountHeader("@other_creator", igSnap))
+
+        val redditSnap = ExactFindScreenSnapshot(
+            visibleTexts = listOf("r/androiddev", "Posts"),
+            orderedLines = listOf("r/androiddev", "Posts"),
+        )
+        assertTrue(ExactFindAdapterRegistry.reddit.verifyAccountHeader("r/androiddev", redditSnap))
+        assertFalse(ExactFindAdapterRegistry.reddit.verifyAccountHeader("r/kotlin", redditSnap))
     }
 }

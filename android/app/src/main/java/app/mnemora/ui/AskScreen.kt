@@ -325,6 +325,8 @@ fun AskScreen(
                                         searchWords = sourceItem?.searchWords,
                                     ),
                                     profileUrl = if (match.linkOrigin == "profile_handle") match.urlOrDeepLink else null,
+                                    capturedAtMs = sourceItem?.startTimeMs,
+                                    postedDateText = sourceItem?.postedDateText,
                                 ),
                             )
                         }

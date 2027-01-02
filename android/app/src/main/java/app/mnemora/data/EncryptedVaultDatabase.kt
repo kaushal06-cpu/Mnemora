@@ -22,7 +22,7 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         CaptureMetaEntity::class,
         CapturedNotificationEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class EncryptedVaultDatabase : RoomDatabase() {
@@ -72,6 +72,22 @@ abstract class EncryptedVaultDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE memory_events ADD COLUMN viewsCount INTEGER")
+                db.execSQL("ALTER TABLE memory_events ADD COLUMN viewsRaw TEXT")
+                db.execSQL("ALTER TABLE memory_events ADD COLUMN likesCount INTEGER")
+                db.execSQL("ALTER TABLE memory_events ADD COLUMN likesRaw TEXT")
+                db.execSQL("ALTER TABLE memory_events ADD COLUMN commentsCount INTEGER")
+                db.execSQL("ALTER TABLE memory_events ADD COLUMN commentsRaw TEXT")
+                db.execSQL("ALTER TABLE memory_events ADD COLUMN sharesCount INTEGER")
+                db.execSQL("ALTER TABLE memory_events ADD COLUMN sharesRaw TEXT")
+                db.execSQL("ALTER TABLE memory_events ADD COLUMN repostsCount INTEGER")
+                db.execSQL("ALTER TABLE memory_events ADD COLUMN repostsRaw TEXT")
+                db.execSQL("ALTER TABLE memory_events ADD COLUMN postedDateText TEXT")
+            }
+        }
+
         @Volatile
         private var instance: EncryptedVaultDatabase? = null
 
@@ -91,7 +107,7 @@ abstract class EncryptedVaultDatabase : RoomDatabase() {
                 DB_NAME,
             )
                 .openHelperFactory(factory)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
         }
     }

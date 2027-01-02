@@ -16,6 +16,8 @@ data class AutoFindTarget(
     val targetEngagement: EngagementMetrics?,
     val searchQuery: String?,
     val profileUrl: String? = null,
+    val capturedAtMs: Long? = null,
+    val postedDateText: String? = null,
 ) {
     fun primaryAccountQuery(): String? = accountOrChannel
         ?.trim()
@@ -45,6 +47,15 @@ data class AutoFindMatchScore(
     val rejectionReason: String? = null,
 )
 
+data class AutoFindCandidateChoice(
+    val label: String,
+    val captionSnippet: String? = null,
+    val postedDateText: String? = null,
+    val comparisonLine: String = "",
+    val engagement: EngagementMetrics? = null,
+    val matchScore: Double = 0.0,
+)
+
 data class AutoFindCandidateSummary(
     val appLabel: String,
     val contentType: String,
@@ -55,6 +66,10 @@ data class AutoFindCandidateSummary(
     val comparisonLine: String,
     val score: Double,
     val exactMatch: Boolean,
+    val failedStep: String? = null,
+    val rejectionReason: String? = null,
+    val alternativeCandidates: List<AutoFindCandidateChoice> = emptyList(),
+    val adapterLimits: List<String> = emptyList(),
 )
 
 /**
@@ -373,21 +388,15 @@ object AutoFindMatcher {
         val approxStep = if (EngagementMetricsRules.isAbbreviatedRaw(targetRaw) ||
             EngagementMetricsRules.isAbbreviatedRaw(liveRaw)
         ) {
-            maxOf(abbreviationToleranceStep(targetRaw), abbreviationToleranceStep(liveRaw))
+            maxOf(
+                EngagementMetricsRules.abbreviationToleranceStep(targetRaw),
+                EngagementMetricsRules.abbreviationToleranceStep(liveRaw),
+            )
         } else {
             0L
         }
         val maxDrift = maxOf(maxPercentDrift, approxStep)
         return diff in 1L..maxDrift
-    }
-
-    private fun abbreviationToleranceStep(raw: String?): Long = when (
-        raw?.trim()?.lastOrNull()?.uppercaseChar()
-    ) {
-        'K' -> 50L
-        'M' -> 50_000L
-        'B' -> 50_000_000L
-        else -> 0L
     }
 
     fun engagementValueMatches(
@@ -412,12 +421,7 @@ object AutoFindMatcher {
             val approx = if (targetApprox) targetValue else liveValue
             val exact = if (targetApprox) liveValue else targetValue
             val approxRaw = if (targetApprox) targetRaw else liveRaw
-            val step = when (approxRaw?.trim()?.lastOrNull()?.uppercaseChar()) {
-                'K' -> 50L
-                'M' -> 50_000L
-                'B' -> 50_000_000L
-                else -> 0L
-            }
+            val step = EngagementMetricsRules.abbreviationToleranceStep(approxRaw)
             return step > 0L && abs(approx - exact) <= step
         }
         return false

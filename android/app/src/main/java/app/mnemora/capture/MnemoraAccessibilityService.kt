@@ -298,22 +298,27 @@ class MnemoraAccessibilityService : AccessibilityService() {
                 store.saveCaptureCheckReport(report)
             }
             val activeActivityClass = lastActivityClassByPkg[windowPkg]
+            val orderedLines = if (adapter.appLabel in ENGAGEMENT_ORDERED_APPS) {
+                val dm = resources.displayMetrics
+                collectEngagementOrderedLines(root, dm.widthPixels, dm.heightPixels, MAX_NODES_PER_PASS)
+            } else {
+                emptyList()
+            }
             var extracted = adapter.extract(texts, viewIds, activeActivityClass)
             // For reel/short/video/post apps, compute engagement using visual DFS node order so
-            // sibling label+count pairs (e.g. ["Like", "12.5K"], ["Comment", "342"]) are never scrambled.
-            if (adapter.appLabel in ENGAGEMENT_ORDERED_APPS) {
-                val dm = resources.displayMetrics
-                val orderedLines = collectEngagementOrderedLines(root, dm.widthPixels, dm.heightPixels, MAX_NODES_PER_PASS)
-                if (orderedLines.isNotEmpty()) {
-                    val orderedEng = app.mnemora.domain.EngagementMetricsRules
-                        .extractFromLinesAndViewIds(texts, viewIds, orderedLines)
-                        .takeUnless { it.isEmpty() }
-                    if (orderedEng != null) {
-                        val merged = orderedEng.mergeWith(extracted.engagement)
-                        extracted = extracted.copy(engagement = merged)
-                    }
+            // sibling label+count pairs (e.g. ["Views", "1.5 lakh"], ["Like", "12.5K"]) are never scrambled.
+            if (orderedLines.isNotEmpty()) {
+                val orderedEng = app.mnemora.domain.EngagementMetricsRules
+                    .extractFromLinesAndViewIds(orderedLines, viewIds, orderedLines)
+                    .takeUnless { it.isEmpty() }
+                if (orderedEng != null) {
+                    val merged = orderedEng.mergeWith(extracted.engagement)
+                    extracted = extracted.copy(engagement = merged)
                 }
             }
+            val capturedPostedDate = app.mnemora.domain.ExactFindPipeline.extractPostedDateText(
+                if (orderedLines.isNotEmpty()) orderedLines else texts,
+            )
             if (!AppAdapterRegistry.hasCuratedAdapter(windowPkg) &&
                 resolvedAppLabel.isNotBlank() &&
                 resolvedAppLabel != windowPkg &&
@@ -409,11 +414,13 @@ class MnemoraAccessibilityService : AccessibilityService() {
                         prev.engagement
                     }
                     val engChanged = mergedEng != prev.engagement
-                    if (posChanged || engChanged) {
+                    val dateChanged = prev.postedDateText.isNullOrBlank() && !capturedPostedDate.isNullOrBlank()
+                    if (posChanged || engChanged || dateChanged) {
                         val updated = prev.copy(
                             mediaDurationMs = mediaSnap?.durationMs ?: prev.mediaDurationMs,
                             mediaPositionMs = mediaSnap?.positionMs ?: prev.mediaPositionMs,
                             engagement = mergedEng,
+                            postedDateText = prev.postedDateText ?: capturedPostedDate,
                         )
                         activeItem = updated
                         store.upsertScreenItem(updated)
@@ -450,6 +457,7 @@ class MnemoraAccessibilityService : AccessibilityService() {
                 skimmed = false,
                 uncertain = extracted.uncertain,
                 engagement = extracted.engagement,
+                postedDateText = capturedPostedDate,
             )
 
             activeItem = newItem

@@ -609,6 +609,8 @@ class AppSwitchStore private constructor(private val appContext: Context) {
             root.put(
                 id,
                 JSONObject().apply {
+                    m.views?.let { put("v", it) }
+                    m.viewsRaw?.let { put("vr", it) }
                     m.likes?.let { put("l", it) }
                     m.likesRaw?.let { put("lr", it) }
                     m.comments?.let { put("c", it) }
@@ -1416,14 +1418,16 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                             val id = keys.next()
                             val o = obj.optJSONObject(id) ?: continue
                             val metrics = app.mnemora.domain.EngagementMetrics(
-                                likes = if (o.has("l")) o.optLong("l") else null,
+                                likes = if (o.has("l") && !o.isNull("l")) o.optLong("l") else null,
                                 likesRaw = o.optString("lr").takeIf { it.isNotBlank() },
-                                comments = if (o.has("c")) o.optLong("c") else null,
+                                comments = if (o.has("c") && !o.isNull("c")) o.optLong("c") else null,
                                 commentsRaw = o.optString("cr").takeIf { it.isNotBlank() },
-                                shares = if (o.has("s")) o.optLong("s") else null,
+                                shares = if (o.has("s") && !o.isNull("s")) o.optLong("s") else null,
                                 sharesRaw = o.optString("sr").takeIf { it.isNotBlank() },
-                                reposts = if (o.has("r")) o.optLong("r") else null,
+                                reposts = if (o.has("r") && !o.isNull("r")) o.optLong("r") else null,
                                 repostsRaw = o.optString("rr").takeIf { it.isNotBlank() },
+                                views = if (o.has("v") && !o.isNull("v")) o.optLong("v") else null,
+                                viewsRaw = o.optString("vr").takeIf { it.isNotBlank() },
                             )
                             if (!metrics.isEmpty()) {
                                 engagementByItemId[id] = metrics
@@ -1434,7 +1438,14 @@ class AppSwitchStore private constructor(private val appContext: Context) {
 
                 val itemEntities = activeDao.getRecentScreenItems()
                 _screenItems.value = itemEntities.map { ent ->
-                    ent.toScreenItemDomain().copy(engagement = engagementByItemId[ent.id])
+                    val domain = ent.toScreenItemDomain()
+                    val legacy = engagementByItemId[ent.id]
+                    val mergedEng = when {
+                        domain.engagement != null && legacy != null -> legacy.mergeWith(domain.engagement)
+                        domain.engagement != null -> domain.engagement
+                        else -> legacy
+                    }
+                    domain.copy(engagement = mergedEng?.takeUnless { it.isEmpty() })
                 }
 
                 val loadedAnalyses = mutableMapOf<String, app.mnemora.domain.ImageAnalysisResult>()
@@ -1693,6 +1704,19 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         mediaPositionMs = mediaPositionMs,
         skimmed = skimmed,
         uncertain = uncertain,
+        engagement = app.mnemora.domain.EngagementMetrics(
+            likes = likesCount,
+            likesRaw = likesRaw,
+            comments = commentsCount,
+            commentsRaw = commentsRaw,
+            shares = sharesCount,
+            sharesRaw = sharesRaw,
+            reposts = repostsCount,
+            repostsRaw = repostsRaw,
+            views = viewsCount,
+            viewsRaw = viewsRaw,
+        ).takeUnless { it.isEmpty() },
+        postedDateText = postedDateText,
     )
 
     private fun AppSwitchRecord.toEntity(): MemoryEventEntity = MemoryEventEntity(
@@ -1738,6 +1762,17 @@ class AppSwitchStore private constructor(private val appContext: Context) {
         skimmed = skimmed,
         uncertain = uncertain,
         eventKind = eventKind,
+        viewsCount = engagement?.views,
+        viewsRaw = engagement?.viewsRaw,
+        likesCount = engagement?.likes,
+        likesRaw = engagement?.likesRaw,
+        commentsCount = engagement?.comments,
+        commentsRaw = engagement?.commentsRaw,
+        sharesCount = engagement?.shares,
+        sharesRaw = engagement?.sharesRaw,
+        repostsCount = engagement?.reposts,
+        repostsRaw = engagement?.repostsRaw,
+        postedDateText = postedDateText,
     )
 
     private fun CaptureGapEntity.toDomain(): CaptureGapRecord = CaptureGapRecord(
