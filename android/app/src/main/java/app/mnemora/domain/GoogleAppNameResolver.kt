@@ -269,7 +269,7 @@ object GoogleAppNameResolver {
                     t.startsWith("google ai studio -") || t.startsWith("google ai studio |") ||
                     t.endsWith(" - google ai studio") || t.endsWith(" | google ai studio") ||
                     t.contains("aistudio.google.") -> return "Google AI Studio"
-                t == "google gemini" || t.startsWith("google gemini ") ||
+                t == "gemini" || t == "google gemini" || t.startsWith("google gemini ") ||
                     t.endsWith(" - google gemini") || t.endsWith(" - gemini") ||
                     t.contains("gemini.google.") -> return "Gemini"
                 t == "notebooklm" || t.startsWith("notebooklm ") || t.startsWith("notebooklm -") ||
