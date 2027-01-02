@@ -67,7 +67,6 @@ class MainActivity : FragmentActivity() {
     private var initialLockResolved by mutableStateOf(false)
     private var promptActive: Boolean = false
     private var awaitingCredentialActivity: Boolean = false
-    private var awaitingScreenConsent: Boolean = false
     private var activeBiometricPrompt: BiometricPrompt? = null
     private var consecutiveAuthFailures: Int = 0
     private var lastIntruderCaptureMs: Long? = null
@@ -102,44 +101,27 @@ class MainActivity : FragmentActivity() {
     private val screenCaptureConsentLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
-        awaitingScreenConsent = false
         if (result.resultCode == RESULT_OK && result.data != null) {
             ScreenVideoRecorderService.start(this, result.resultCode, result.data!!)
         } else {
             ScreenRecordingStore.get(this).updateRuntimeState {
-                it.copy(
-                    status = app.mnemora.domain.RecordingStatus.READY,
-                    lastError = "Screen recording cancelled — grant the Android prompt to record.",
-                    fileStatus = "Cancelled",
-                )
+                it.copy(lastError = "Screen recording cancelled — grant the Android prompt to record.")
             }
         }
     }
 
     fun requestStartScreenRecording() {
-        val recStore = ScreenRecordingStore.get(this)
-        if (ScreenVideoRecorderService.sessionActive || recStore.runtimeState.value.isRecording) {
-            return
-        }
         val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager ?: run {
-            recStore.updateRuntimeState {
-                it.copy(
-                    status = app.mnemora.domain.RecordingStatus.ERROR,
-                    lastError = "Screen recording is not supported on this device.",
-                )
+            ScreenRecordingStore.get(this).updateRuntimeState {
+                it.copy(lastError = "Screen recording is not supported on this device.")
             }
             return
         }
-        awaitingScreenConsent = true
         runCatching {
             screenCaptureConsentLauncher.launch(mgr.createScreenCaptureIntent())
         }.onFailure { err ->
-            awaitingScreenConsent = false
-            recStore.updateRuntimeState {
-                it.copy(
-                    status = app.mnemora.domain.RecordingStatus.ERROR,
-                    lastError = "Could not open screen capture prompt: ${err.message}",
-                )
+            ScreenRecordingStore.get(this).updateRuntimeState {
+                it.copy(lastError = "Could not open screen capture prompt: ${err.message}")
             }
         }
     }
@@ -375,7 +357,7 @@ class MainActivity : FragmentActivity() {
         super.onStop()
         AppUpdateManager.isAppInForeground = false
         val store = AppSwitchStore.get(this)
-        if (!isChangingConfigurations && !awaitingCredentialActivity && !awaitingScreenConsent &&
+        if (!isChangingConfigurations && !awaitingCredentialActivity &&
             (store.isBiometricLockEnabled() || store.hasAppPinConfigured())
         ) {
             runCatching { activeBiometricPrompt?.cancelAuthentication() }
@@ -509,68 +491,6 @@ class MainActivity : FragmentActivity() {
             BiometricManager.BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED ->
                 "Security update required for biometric unlock."
             else -> "Biometric status unavailable (code $status)."
-        }
-    }
-
-    fun authenticateOwner(
-        title: String,
-        subtitle: String,
-        onRequireAppPin: (() -> Unit)? = null,
-        onResult: (ok: Boolean, message: String) -> Unit,
-    ) {
-        val store = AppSwitchStore.get(this)
-        val (mask, status) = resolveBestAuthenticators()
-        if (status != BiometricManager.BIOMETRIC_SUCCESS) {
-            if (launchDeviceCredentialFallback(title, subtitle, onResult)) {
-                return
-            }
-            if (store.hasAppPinConfigured() && onRequireAppPin != null) {
-                onRequireAppPin()
-                return
-            }
-            // No Android lock and no Mnemora PIN configured on this device.
-            onResult(true, "No device lock enrolled.")
-            return
-        }
-        promptActive = true
-        val executor = ContextCompat.getMainExecutor(this)
-        val prompt = BiometricPrompt(
-            this,
-            executor,
-            object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    promptActive = false
-                    consecutiveAuthFailures = 0
-                    onResult(true, "Verified.")
-                }
-
-                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    promptActive = false
-                    if (errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON && store.hasAppPinConfigured() && onRequireAppPin != null) {
-                        onRequireAppPin()
-                    } else if (errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON) {
-                        launchDeviceCredentialFallback(title, subtitle, onResult)
-                    } else {
-                        onResult(false, "Authentication cancelled: $errString")
-                    }
-                }
-
-                override fun onAuthenticationFailed() {
-                    consecutiveAuthFailures += 1
-                }
-            },
-        )
-        try {
-            prompt.authenticate(buildPromptInfo(title, subtitle, mask))
-        } catch (err: Throwable) {
-            promptActive = false
-            if (!launchDeviceCredentialFallback(title, subtitle, onResult)) {
-                if (store.hasAppPinConfigured() && onRequireAppPin != null) {
-                    onRequireAppPin()
-                } else {
-                    onResult(false, "Authentication error: ${err.message ?: "unavailable"}")
-                }
-            }
         }
     }
 

@@ -6,7 +6,4 @@
     <string name="capture_channel_name">Mnemora Capture Status</string>
     <string name="capture_channel_desc">Persistent notification showing whether automatic recording is running or paused, with a Pause/Resume button.</string>
     <string name="media_listener_label">Mnemora Media Metadata</string>
-    <string name="protected_recorder_title">Mnemora Protected</string>
-    <string name="protected_recorder_channel_name">Mnemora Protected Recording</string>
-    <string name="protected_recorder_channel_desc">Shows recording status, elapsed time, Pause/Resume, and Stop controls while screen recording is active. Android SystemUI controls OS recording indicators.</string>
 </resources>
