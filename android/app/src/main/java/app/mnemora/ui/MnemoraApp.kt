@@ -6,8 +6,13 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,6 +29,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
@@ -49,6 +55,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -321,10 +328,15 @@ fun MnemoraApp(vm: MnemoraViewModel = viewModel()) {
             color = MaterialTheme.colorScheme.background,
         ) {
             MnemoraSelectionContainer {
-                Crossfade(
+                AnimatedContent(
                     targetState = currentTab,
-                    animationSpec = tween(durationMillis = 160),
-                    label = "tab_crossfade",
+                    transitionSpec = {
+                        val forward = targetState.ordinal >= initialState.ordinal
+                        val offset = if (forward) 28 else -28
+                        (fadeIn(tween(180)) + slideInHorizontally(tween(200)) { offset })
+                            .togetherWith(fadeOut(tween(120)) + slideOutHorizontally(tween(160)) { -offset / 2 })
+                    },
+                    label = "tab_smooth_transition",
                 ) { tab ->
                     when (tab) {
                         LoomTab.TODAY -> Phase1DayBookScreen(
@@ -366,6 +378,7 @@ fun MnemoraApp(vm: MnemoraViewModel = viewModel()) {
                             onOpenFlow = { vm.selectTab(LoomTab.FLOW) },
                             onOpenSeenItems = { vm.openSeenSection("ITEMS") },
                             onOpenSeenAlerts = { vm.openSeenSection("NOTIFICATIONS") },
+                            onOpenRecordings = { vm.openSeenSection("RECORDINGS") },
                         )
 
                         LoomTab.FLOW -> FlowGraphScreen(
@@ -467,6 +480,7 @@ private fun Phase1DayBookScreen(
     onOpenFlow: () -> Unit = {},
     onOpenSeenItems: () -> Unit = {},
     onOpenSeenAlerts: () -> Unit = {},
+    onOpenRecordings: () -> Unit = {},
 ) {
     var newestFirst by remember { mutableStateOf(true) }
     var hideNoise by remember { mutableStateOf(true) }
@@ -596,6 +610,169 @@ private fun Phase1DayBookScreen(
                     permissions = permissions,
                     accessibilityConnected = health.accessibilityConnected,
                 )
+            }
+        }
+
+        item(key = "today-rec-banner") {
+            ScreenRecordingLiveBanner(onOpenRecordings = onOpenRecordings)
+        }
+
+        item(key = "today-clipboard-link") {
+            val todayLifecycle = LocalLifecycleOwner.current
+            val latestItems by rememberUpdatedState(allScreenItems)
+            var clipUrl by remember { mutableStateOf<Pair<String, String?>?>(null) }
+            var dismissedUrl by remember { mutableStateOf<String?>(null) }
+            DisposableEffect(todayLifecycle) {
+                fun checkClipboard() {
+                    val raw = IntentLaunchers.readClipboardText(context)
+                    val parsed = app.mnemora.domain.BrowserAndLinkRules.extractShareableAnyUrl(raw)
+                    val alreadySaved = parsed != null && latestItems.take(25).any { it.urlOrDeepLink == parsed.first }
+                    clipUrl = if (parsed != null && !alreadySaved && parsed.first != dismissedUrl) parsed else null
+                }
+                checkClipboard()
+                val obs = LifecycleEventObserver { _, ev ->
+                    if (ev == Lifecycle.Event.ON_RESUME) checkClipboard()
+                }
+                todayLifecycle.lifecycle.addObserver(obs)
+                onDispose { todayLifecycle.lifecycle.removeObserver(obs) }
+            }
+            val pendingClip = clipUrl
+            if (pendingClip != null) {
+                val (url, appHint) = pendingClip
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Woad.copy(alpha = 0.1f), RoundedCornerShape(8.dp))
+                        .border(1.dp, Woad.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "Copied exact link detected${if (appHint != null) " ($appHint)" else ""}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Woad,
+                    )
+                    Text(
+                        text = url,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    DisableSelection {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val attached = if (appHint != null) {
+                                        store.attachExactLinkToRecentItem(url, appHint, windowMs = 24 * 60 * 60_000L) ||
+                                            store.attachExactLinkToRecentAnyPage(url, windowMs = 24 * 60 * 60_000L)
+                                    } else {
+                                        store.attachExactLinkToRecentAnyPage(url, windowMs = 24 * 60 * 60_000L)
+                                    }
+                                    Toast.makeText(
+                                        context,
+                                        if (attached) "Exact link attached to your recent item!" else "No recent item found to attach this link to.",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                    dismissedUrl = url
+                                    clipUrl = null
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Text("Attach to recent item", style = MaterialTheme.typography.labelSmall)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    dismissedUrl = url
+                                    clipUrl = null
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Text("Dismiss", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val starredQuickLaunch = allScreenItems.filter { it.id in starredIds }.take(8)
+        if (starredQuickLaunch.isNotEmpty()) {
+            item(key = "today-starred-quick-launch") {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Starred quick-launch (${starredQuickLaunch.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(starredQuickLaunch, key = { "star-ql-${it.id}" }) { sItem ->
+                            val sDirect = sItem.urlOrDeepLink?.takeIf {
+                                sItem.linkOrigin != "profile_handle" &&
+                                    app.mnemora.domain.BrowserAndLinkRules.isDirectContentUrl(it)
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        if (sDirect != null) {
+                                            IntentLaunchers.openLink(context, sItem.appLabel, sDirect, sItem.packageName)
+                                        } else {
+                                            val acctUrl = app.mnemora.domain.BrowserAndLinkRules.buildOpenAccountUrl(
+                                                sItem.appLabel,
+                                                sItem.accountOrChannel,
+                                                sItem.contentType,
+                                            )
+                                            app.mnemora.capture.AutoFindController.start(
+                                                context,
+                                                app.mnemora.domain.AutoFindTarget(
+                                                    packageName = sItem.packageName,
+                                                    appLabel = sItem.appLabel,
+                                                    contentType = sItem.contentType,
+                                                    accountOrChannel = sItem.accountOrChannel,
+                                                    title = sItem.title,
+                                                    caption = sItem.caption,
+                                                    targetEngagement = sItem.engagement,
+                                                    searchQuery = app.mnemora.domain.BrowserAndLinkRules.buildExactContentQuery(
+                                                        sItem.appLabel,
+                                                        sItem.contentType,
+                                                        sItem.title,
+                                                        sItem.accountOrChannel,
+                                                        sItem.caption,
+                                                        sItem.searchWords,
+                                                    ),
+                                                    profileUrl = acctUrl,
+                                                    directUrl = sDirect,
+                                                    capturedAtMs = sItem.startTimeMs,
+                                                    postedDateText = sItem.postedDateText,
+                                                ),
+                                            )
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = "${sItem.appLabel} · ${sItem.contentType}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Woad,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    text = (sItem.title ?: sItem.accountOrChannel ?: sItem.caption ?: "Saved item").take(26),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -1360,6 +1537,9 @@ private fun Phase1SettingsScreen(
             AppearanceCard(store = store)
         }
         item {
+            ScreenRecordingSettingsCard(context = context)
+        }
+        item {
             HealthCard(
                 health = health,
                 permissions = permissions,
@@ -1418,6 +1598,43 @@ private fun Phase1SettingsScreen(
                     ) {
                         Text("Default browser")
                     }
+                }
+                OutlinedButton(
+                    onClick = {
+                        val linked = items.filter {
+                            !it.urlOrDeepLink.isNullOrBlank() &&
+                                app.mnemora.domain.BrowserAndLinkRules.isSafeWebUrl(it.urlOrDeepLink)
+                        }
+                        if (linked.isEmpty()) {
+                            Toast.makeText(context, "No exact links saved yet to export.", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val exportText = buildString {
+                                appendLine("Mnemora Exact Links Backup (${linked.size} items)")
+                                appendLine()
+                                linked.take(200).forEach { entry ->
+                                    appendLine("[${entry.appLabel} · ${entry.contentType}] ${entry.title ?: entry.accountOrChannel ?: "Untitled"}")
+                                    entry.accountOrChannel?.takeIf { it.isNotBlank() }?.let { appendLine("Account: $it") }
+                                    entry.engagement?.formatSummary()?.takeIf { it.isNotBlank() }?.let { appendLine("Counts: $it") }
+                                    appendLine("Link: ${entry.urlOrDeepLink}")
+                                    appendLine("Saved: ${AppSwitchFormatter.formatFullTimestamp(entry.startTimeMs, entry.timezoneId)}")
+                                    appendLine()
+                                }
+                            }
+                            runCatching {
+                                val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(android.content.Intent.EXTRA_SUBJECT, "Mnemora Exact Links Backup")
+                                    putExtra(android.content.Intent.EXTRA_TEXT, exportText)
+                                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                context.startActivity(android.content.Intent.createChooser(sendIntent, "Export exact links").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }.onFailure {
+                                IntentLaunchers.copyToClipboard(context, "Mnemora exact links", exportText, "Exact links copied to clipboard.")
+                            }
+                        }
+                    },
+                ) {
+                    Text("Export exact links backup (${items.count { !it.urlOrDeepLink.isNullOrBlank() && app.mnemora.domain.BrowserAndLinkRules.isSafeWebUrl(it.urlOrDeepLink) }})")
                 }
                 if (externalBrowsers.isNotEmpty()) {
                     Text(
@@ -2472,13 +2689,11 @@ private fun AppUpdateBanner(context: Context) {
                             }
                         }
                         updateState.status == UpdateStatus.FAILED -> {
-                            OutlinedButton(
-                                onClick = {
-                                    IntentLaunchers.openLink(context, null, info.releasePageUrl, null)
-                                },
+                            Button(
+                                onClick = { AppUpdateManager.clearUpdateCacheAndCheckAsync(context) },
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                             ) {
-                                Text("Open GitHub release")
+                                Text("Retry update")
                             }
                         }
                         else -> {
@@ -2570,7 +2785,7 @@ private fun AppUpdatesCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Auto-download & install on Wi-Fi",
+                    text = "Auto-download & install when app opens",
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.weight(1f),
                 )
@@ -2687,15 +2902,6 @@ private fun AppUpdatesCard(
                 ) {
                     Text("Allow automatic installs (Install unknown apps)")
                 }
-            }
-            OutlinedButton(
-                onClick = {
-                    val targetUrl = info?.releasePageUrl ?: AppUpdateRules.RELEASES_PAGE_URL
-                    IntentLaunchers.openLink(context, null, targetUrl, null)
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("Open GitHub Releases")
             }
         }
     }

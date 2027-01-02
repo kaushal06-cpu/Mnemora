@@ -16,6 +16,7 @@ data class AutoFindTarget(
     val targetEngagement: EngagementMetrics?,
     val searchQuery: String?,
     val profileUrl: String? = null,
+    val directUrl: String? = null,
     val capturedAtMs: Long? = null,
     val postedDateText: String? = null,
 ) {

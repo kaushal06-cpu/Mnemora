@@ -17,21 +17,27 @@ class AttachLinkActivity : Activity() {
         super.onCreate(savedInstanceState)
         if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
-            val parsed = BrowserAndLinkRules.extractShareableSocialUrl(sharedText)
+            val parsed = BrowserAndLinkRules.extractShareableAnyUrl(sharedText)
             if (parsed == null) {
                 Toast.makeText(
                     this,
-                    "Share a link from YouTube, Instagram, Facebook, LinkedIn, Pinterest, Reddit, X, Threads, TikTok, or Spotify to attach it.",
+                    "Share any valid web, post, reel, or video link to attach it to your recent item.",
                     Toast.LENGTH_LONG,
                 ).show()
             } else {
                 val (url, appLabel) = parsed
                 val store = AppSwitchStore.get(this)
-                val attached = store.attachExactLinkToRecentItem(url, appLabel, windowMs = 2 * 60 * 60_000L)
-                val message = if (attached) {
-                    "Attached exact $appLabel link to your recent captured item."
+                val attached = if (appLabel != null) {
+                    store.attachExactLinkToRecentItem(url, appLabel, windowMs = 2 * 60 * 60_000L) ||
+                        store.attachExactLinkToRecentAnyPage(url, windowMs = 30 * 60_000L)
                 } else {
-                    "No recent $appLabel item found in the last 2 hours to attach this link to. Nothing created."
+                    store.attachExactLinkToRecentAnyPage(url, windowMs = 2 * 60 * 60_000L)
+                }
+                val labelText = appLabel ?: "web page"
+                val message = if (attached) {
+                    "Attached exact $labelText link to your recent captured item."
+                } else {
+                    "No recent $labelText item found in the last 2 hours to attach this link to. Nothing created."
                 }
                 Toast.makeText(this, message, Toast.LENGTH_LONG).show()
             }

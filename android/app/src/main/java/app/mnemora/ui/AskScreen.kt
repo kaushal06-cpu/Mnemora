@@ -324,7 +324,19 @@ fun AskScreen(
                                         caption = sourceItem?.caption ?: match.description,
                                         searchWords = sourceItem?.searchWords,
                                     ),
-                                    profileUrl = if (match.linkOrigin == "profile_handle") match.urlOrDeepLink else null,
+                                    profileUrl = if (match.linkOrigin == "profile_handle") {
+                                        match.urlOrDeepLink
+                                    } else {
+                                        BrowserAndLinkRules.buildOpenAccountUrl(
+                                            appLabel = match.appLabel,
+                                            accountOrChannel = match.accountOrChannel ?: sourceItem?.accountOrChannel,
+                                            contentType = match.contentType,
+                                        )
+                                    },
+                                    directUrl = match.urlOrDeepLink?.takeIf {
+                                        match.linkOrigin != "profile_handle" &&
+                                            BrowserAndLinkRules.isDirectContentUrl(it)
+                                    },
                                     capturedAtMs = sourceItem?.startTimeMs,
                                     postedDateText = sourceItem?.postedDateText,
                                 ),
@@ -498,8 +510,14 @@ private fun QueryMatchRow(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (!match.urlOrDeepLink.isNullOrBlank() && BrowserAndLinkRules.isSafeWebUrl(match.urlOrDeepLink)) {
+                    val isDirect = match.linkOrigin != "profile_handle" && BrowserAndLinkRules.isDirectContentUrl(match.urlOrDeepLink)
                     OutlinedButton(onClick = { onOpenUrl(match.urlOrDeepLink) }) {
-                        Text("Open ($badge)")
+                        Text(
+                            if (isDirect && match.contentType == "page") "Open exact page"
+                            else if (isDirect) "Open exact link"
+                            else "Open ($badge)",
+                            maxLines = 1,
+                        )
                     }
                 }
                 OutlinedButton(onClick = onFindInApp) {
@@ -511,17 +529,43 @@ private fun QueryMatchRow(
                     )
                 }
             }
-            if (match.contentType != "notification" &&
-                match.packageName != "app.mnemora" &&
-                (!match.accountOrChannel.isNullOrBlank() || match.title.isNotBlank())
-            ) {
-                OutlinedButton(onClick = onAutoFind) {
-                    Text(
-                        if (autoFindRunning) "Stop auto-find"
-                        else "Auto-find exact ${match.contentType} (beta)",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+            if (match.contentType != "notification" && match.packageName != "app.mnemora") {
+                val context = androidx.compose.ui.platform.LocalContext.current
+                val accountUrl = remember(match.appLabel, match.accountOrChannel, match.contentType) {
+                    BrowserAndLinkRules.buildOpenAccountUrl(
+                        appLabel = match.appLabel,
+                        accountOrChannel = match.accountOrChannel,
+                        contentType = match.contentType,
                     )
+                }
+                if (!match.accountOrChannel.isNullOrBlank()) {
+                    OutlinedButton(
+                        onClick = {
+                            if (!accountUrl.isNullOrBlank()) {
+                                IntentLaunchers.openLink(context, match.appLabel, accountUrl, match.packageName)
+                            } else {
+                                IntentLaunchers.searchInApp(
+                                    context = context,
+                                    appLabel = match.appLabel,
+                                    query = match.accountOrChannel,
+                                    fallbackUrl = BrowserAndLinkRules.buildSearchUrl(match.appLabel, match.accountOrChannel),
+                                    packageName = match.packageName,
+                                )
+                            }
+                        },
+                    ) {
+                        Text("Open exact account", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                if (!match.accountOrChannel.isNullOrBlank() || match.title.isNotBlank() || !match.description.isNullOrBlank()) {
+                    OutlinedButton(onClick = onAutoFind) {
+                        Text(
+                            if (autoFindRunning) "Stop auto-find"
+                            else "Find exact ${match.contentType}",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
             if (!reconstructed.isEmpty()) {

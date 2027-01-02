@@ -532,6 +532,13 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                 _switches.value = normalized
                 lastError = null
                 emitHealthLocked()
+                ScreenRecordingStore.get(appContext).recordMarkerIfActive(
+                    appLabel = label,
+                    packageName = packageName,
+                    contentType = null,
+                    title = null,
+                    timestampMs = startTimeMs,
+                )
             }
         }
         return true
@@ -585,6 +592,13 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                     .take(1_000)
                 _screenItems.value = updated
                 emitHealthLocked()
+                ScreenRecordingStore.get(appContext).recordMarkerIfActive(
+                    appLabel = enrichedItem.appLabel,
+                    packageName = enrichedItem.packageName,
+                    contentType = enrichedItem.contentType,
+                    title = enrichedItem.title ?: enrichedItem.accountOrChannel ?: enrichedItem.caption?.take(60),
+                    timestampMs = enrichedItem.startTimeMs,
+                )
             }
         }
     }
@@ -785,6 +799,33 @@ class AppSwitchStore private constructor(private val appContext: Context) {
             .sortedByDescending { it.startTimeMs }
         val target = candidates.firstOrNull { it.urlOrDeepLink.isNullOrBlank() || it.linkOrigin == "not_captured" }
             ?: candidates.firstOrNull()
+            ?: return false
+        val cleanUrl = app.mnemora.domain.BrowserAndLinkRules.cleanCanonicalUrl(url) ?: url
+        updateItemLink(target.id, cleanUrl, "exact_share", "exact link attached")
+        return true
+    }
+
+    fun attachExactLinkToRecentAnyPage(
+        url: String,
+        nowMs: Long = System.currentTimeMillis(),
+        windowMs: Long = 2 * 60 * 60_000L,
+    ): Boolean {
+        val windowStart = nowMs - windowMs
+        val browserLabels = setOf(
+            "Chrome", "Brave", "Firefox", "Edge", "Samsung Internet", "Opera", "DuckDuckGo",
+            "Google", "Google Go", "Google AI Studio", "Gemini", "Google Slides", "Google Docs",
+            "Google Sheets", "Google Forms", "Google Drive", "Google Drive Folder", "NotebookLM",
+            "Google Colab", "Files by Google",
+        )
+        val recent = _screenItems.value
+            .filter { it.startTimeMs >= windowStart }
+            .sortedByDescending { it.startTimeMs }
+        val target = recent.firstOrNull {
+            (it.urlOrDeepLink.isNullOrBlank() || it.linkOrigin == "not_captured") &&
+                (it.contentType == "page" || it.appLabel in browserLabels)
+        }
+            ?: recent.firstOrNull { it.contentType == "page" || it.appLabel in browserLabels }
+            ?: recent.firstOrNull { it.urlOrDeepLink.isNullOrBlank() || it.linkOrigin == "not_captured" }
             ?: return false
         val cleanUrl = app.mnemora.domain.BrowserAndLinkRules.cleanCanonicalUrl(url) ?: url
         updateItemLink(target.id, cleanUrl, "exact_share", "exact link attached")

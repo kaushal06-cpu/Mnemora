@@ -42,8 +42,12 @@ import app.mnemora.domain.QueryIntent
 import app.mnemora.domain.QuestionParser
 import app.mnemora.domain.CapturedNotificationRecord
 import app.mnemora.domain.NotificationCaptureRules
+import app.mnemora.domain.RecordingAppMarker
+import app.mnemora.domain.RecordingQuality
 import app.mnemora.domain.ScreenItemRecord
 import app.mnemora.domain.ScreenItemRules
+import app.mnemora.domain.ScreenRecordingRecord
+import app.mnemora.domain.ScreenRecordingRules
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -2489,5 +2493,139 @@ class MnemoraDomainTest {
         assertFalse(ExactFindActionSafety.isAllowedStoryRingNode("Follow", "", "", isConversationApp = false))
         assertFalse(ExactFindActionSafety.isAllowedStoryRingNode("Send message", "", "com.instagram.android:id/reply_composer", isConversationApp = false))
         assertTrue(ExactFindActionSafety.isForbiddenInteraction("", "Profile photo", "com.whatsapp:id/contact_photo"))
+    }
+
+    @Test
+    fun screenRecordingRulesTimelineAndPruningWork() {
+        // 1. Scaled dimensions preserve aspect ratio and stay even for H.264 encoders.
+        val (w, h) = ScreenRecordingRules.computeScaledSize(1080, 2400, RecordingQuality.BALANCED_720P)
+        assertEquals(0, w % 2)
+        assertEquals(0, h % 2)
+        assertTrue(w <= 720 && h <= 1280)
+
+        // 2. Oldest clips are pruned first while active clip is never deleted.
+        val c1 = ScreenRecordingRecord("r1", "/tmp/r1.mp4", 1_000L, 11_000L, 10_000L, 400L, 720, 1280, 30, "720p")
+        val c2 = ScreenRecordingRecord("r2", "/tmp/r2.mp4", 12_000L, 22_000L, 10_000L, 400L, 720, 1280, 30, "720p")
+        val c3 = ScreenRecordingRecord("r3", "/tmp/r3.mp4", 23_000L, 33_000L, 10_000L, 400L, 720, 1280, 30, "720p")
+        val pruned = ScreenRecordingRules.selectClipsToPrune(listOf(c1, c2, c3), maxBytes = 850L, activeFilePath = "/tmp/r3.mp4")
+        assertEquals(listOf("r1"), pruned.map { it.id })
+
+        // 3. Timestamp seek finds exact clip and clamped offset.
+        val hit = ScreenRecordingRules.findRecordingForTimestamp(listOf(c1, c2, c3), timestampMs = 17_000L)
+        assertNotNull(hit)
+        assertEquals("r2", hit?.recording?.id)
+        assertEquals(5_000L, hit?.offsetMs)
+        assertNull(ScreenRecordingRules.findRecordingForTimestamp(listOf(c1, c2), timestampMs = 99_000L))
+
+        // 4. Marker deduplication avoids spam for identical consecutive screens.
+        val markers = listOf(
+            RecordingAppMarker(offsetMs = 0L, timestampMs = 1_000L, appLabel = "Instagram", packageName = "com.instagram.android", contentType = "reel", title = "Sunset"),
+        )
+        assertFalse(ScreenRecordingRules.shouldAppendMarker(markers, "Instagram", "reel", "Sunset", 2_000L))
+        assertTrue(ScreenRecordingRules.shouldAppendMarker(markers, "Instagram", "reel", "Coffee", 2_500L))
+        assertTrue(ScreenRecordingRules.shouldAppendMarker(markers, "YouTube", "video", "Tutorial", 3_000L))
+
+        // 5. Formatting helpers.
+        assertEquals("0:05", ScreenRecordingRules.formatOffsetClock(5_000L))
+        assertEquals("1:05:09", ScreenRecordingRules.formatOffsetClock(3_909_000L))
+        assertEquals("1.5 MB", ScreenRecordingRules.formatFileSize((1.5 * 1024 * 1024).toLong()))
+    }
+
+    @Test
+    fun googleAppResolutionAndDirectUrlRulesWork() {
+        // 1. Package-level distinction across Google apps.
+        assertEquals("Google AI Studio", GoogleAppNameResolver.resolveExactLabel("com.android.chrome", "Chrome", url = "https://aistudio.google.com/prompts/new_chat"))
+        assertEquals("Gemini", GoogleAppNameResolver.resolveExactLabel("com.google.android.apps.bard", "Gemini"))
+        assertEquals("Gemini", GoogleAppNameResolver.resolveExactLabel("com.android.chrome", "Chrome", url = "https://gemini.google.com/app/abc123"))
+        assertEquals("NotebookLM", GoogleAppNameResolver.resolveExactLabel("com.google.android.apps.labs.language.tailwind", "NotebookLM"))
+        assertEquals("Google Slides", GoogleAppNameResolver.resolveExactLabel("com.google.android.apps.docs.editors.punch", "Google Slides"))
+        assertEquals("Google Docs", GoogleAppNameResolver.resolveExactLabel("com.google.android.apps.docs.editors.kix", "Google Docs"))
+        assertEquals("Google Sheets", GoogleAppNameResolver.resolveExactLabel("com.google.android.apps.docs.editors.trix", "Google Sheets"))
+        assertEquals("Files by Google", GoogleAppNameResolver.resolveExactLabel("com.google.android.apps.nbu.files", "Files by Google"))
+        assertEquals("Google Drive Folder", GoogleAppNameResolver.resolveExactLabel("com.android.chrome", "Chrome", url = "https://drive.google.com/drive/folders/xyz"))
+        assertEquals("Google Drive", GoogleAppNameResolver.resolveExactLabel("com.android.chrome", "Chrome", url = "https://drive.google.com/file/d/xyz/view"))
+        assertEquals("Google Chat", GoogleAppNameResolver.resolveExactLabel("com.google.android.apps.dynamite", "Google Chat"))
+        assertEquals("Google Cloud", GoogleAppNameResolver.resolveExactLabel("com.google.android.apps.cloudconsole", "Google Cloud"))
+        assertEquals("Firebase Studio", GoogleAppNameResolver.resolveExactLabel("com.android.chrome", "Chrome", url = "https://firebase.studio/project/1"))
+        assertEquals("Google Scholar", GoogleAppNameResolver.resolveExactLabel("com.android.chrome", "Chrome", url = "https://scholar.google.com/scholar?q=kotlin"))
+        assertEquals("Google Slides", GoogleAppNameResolver.resolveExactLabel("com.android.chrome", "Chrome", url = "https://slides.new"))
+        assertEquals("Chrome", GoogleAppNameResolver.resolveExactLabel("com.chrome.canary", "Chrome", url = "https://example.com/article"))
+
+        // 2. Title fallback skips browser toolbar noise and ignores "Ask Gemini" shortcuts.
+        assertEquals(
+            "Google AI Studio",
+            GoogleAppNameResolver.resolveExactLabel(
+                packageName = "com.android.chrome",
+                fallbackLabel = "Chrome",
+                url = null,
+                visibleTexts = listOf("Close", "Share", "More options", "4", "Home", "Google AI Studio - Build"),
+            ),
+        )
+        assertEquals(
+            "Chrome",
+            GoogleAppNameResolver.resolveExactLabel(
+                packageName = "com.android.chrome",
+                fallbackLabel = "Chrome",
+                url = null,
+                visibleTexts = listOf("New tab", "Ask Gemini", "Search or type web address"),
+            ),
+        )
+
+        // 3. Generic bare-domain canonicalization + truncation rejection.
+        assertEquals("https://aistudio.google.com/prompts/12345", BrowserAndLinkRules.cleanCanonicalUrl("aistudio.google.com/prompts/12345"))
+        assertEquals("https://docs.google.com/presentation/d/abc/edit", BrowserAndLinkRules.cleanCanonicalUrl("docs.google.com/presentation/d/abc/edit"))
+        assertEquals("https://github.com/kaushal06-cpu/Mnemora", BrowserAndLinkRules.cleanCanonicalUrl("github.com/kaushal06-cpu/Mnemora"))
+        assertNull(BrowserAndLinkRules.cleanCanonicalUrl("aistudio.google.com/prompts/abc…"))
+
+        // 4. Direct content URL distinguishes exact items from homepages/search pages.
+        assertTrue(BrowserAndLinkRules.isDirectContentUrl("https://www.instagram.com/reel/ABC123/"))
+        assertTrue(BrowserAndLinkRules.isDirectContentUrl("https://www.youtube.com/shorts/dQw4w9WgXcQ"))
+        assertTrue(BrowserAndLinkRules.isDirectContentUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
+        assertTrue(BrowserAndLinkRules.isDirectContentUrl("https://www.linkedin.com/posts/user_topic-12345"))
+        assertTrue(BrowserAndLinkRules.isDirectContentUrl("https://www.pinterest.com/pin/123456789/"))
+        assertTrue(BrowserAndLinkRules.isDirectContentUrl("https://x.com/user/status/987654321"))
+        assertTrue(BrowserAndLinkRules.isDirectContentUrl("https://www.reddit.com/r/androiddev/comments/xyz/post/"))
+        assertTrue(BrowserAndLinkRules.isDirectContentUrl("https://aistudio.google.com/prompts/12345"))
+        assertFalse(BrowserAndLinkRules.isDirectContentUrl("https://www.instagram.com/creator_one/"))
+        assertFalse(BrowserAndLinkRules.isDirectContentUrl("https://www.youtube.com/results?search_query=kotlin"))
+        assertFalse(BrowserAndLinkRules.isDirectContentUrl("https://www.google.com/search?q=mnemora"))
+        assertFalse(BrowserAndLinkRules.isDirectContentUrl("https://example.com/"))
+
+        // 5. Universal share/clipboard extractor accepts social, Google, and generic web pages.
+        val igPair = BrowserAndLinkRules.extractShareableAnyUrl("Check this https://www.instagram.com/reel/ABC123/?igsh=xyz")
+        assertEquals("https://www.instagram.com/reel/ABC123/", igPair?.first)
+        assertEquals("Instagram", igPair?.second)
+        val aiStudioPair = BrowserAndLinkRules.extractShareableAnyUrl("aistudio.google.com/prompts/my-prompt")
+        assertEquals("https://aistudio.google.com/prompts/my-prompt", aiStudioPair?.first)
+        assertEquals("Google AI Studio", aiStudioPair?.second)
+        val genericPair = BrowserAndLinkRules.extractShareableAnyUrl("Read https://developer.android.com/guide?utm_source=x")
+        assertEquals("https://developer.android.com/guide", genericPair?.first)
+        assertNull(genericPair?.second)
+    }
+
+    @Test
+    fun allAppsEngagementChecklistCoversAllFiveMetrics() {
+        val target = EngagementMetrics(
+            views = 150_000L, viewsRaw = "1.5 lakh",
+            likes = 12_400L, likesRaw = "12.4K",
+            shares = 410L, sharesRaw = "410",
+            comments = 98L, commentsRaw = "98",
+            reposts = 27L, repostsRaw = "27",
+        )
+        val checklist = EngagementMetricsRules.formatTargetChecklist(target)
+        assertEquals("Views: 1.5 lakh · Likes: 12.4K · Shares: 410 · Comments: 98 · Reposts: 27", checklist)
+        // Verify AutoFindTarget supports directUrl.
+        val afTarget = AutoFindTarget(
+            packageName = "com.android.chrome",
+            appLabel = "Google AI Studio",
+            contentType = "page",
+            accountOrChannel = null,
+            title = "Prompt",
+            caption = null,
+            targetEngagement = target,
+            searchQuery = null,
+            directUrl = "https://aistudio.google.com/prompts/123",
+        )
+        assertEquals("https://aistudio.google.com/prompts/123", afTarget.directUrl)
     }
 }
