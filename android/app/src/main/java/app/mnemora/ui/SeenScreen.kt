@@ -1122,7 +1122,15 @@ fun ScreenItemCard(
             searchWords = item.searchWords,
         )
     }
-    val canAutoFind = !item.accountOrChannel.isNullOrBlank() ||
+    val directUrl = remember(item.urlOrDeepLink, item.linkOrigin) {
+        item.urlOrDeepLink?.takeIf {
+            item.linkOrigin != "profile_handle" &&
+                BrowserAndLinkRules.isSafeWebUrl(it) &&
+                BrowserAndLinkRules.isDirectContentUrl(it)
+        }
+    }
+    val canAutoFind = !directUrl.isNullOrBlank() ||
+        !item.accountOrChannel.isNullOrBlank() ||
         !item.title.isNullOrBlank() ||
         !item.caption.isNullOrBlank() ||
         !item.searchWords.isNullOrBlank()
@@ -1275,13 +1283,35 @@ fun ScreenItemCard(
         }
         // Direct one-tap action bar right on the card so Exact Reel / Exact Account / Watch Video
         // are always visible without digging into the detail dialog.
-        if (canAutoFind || !openAccountUrl.isNullOrBlank() || recordingMatch != null) {
+        if (directUrl != null || canAutoFind || !openAccountUrl.isNullOrBlank() || recordingMatch != null) {
             DisableSelection {
                 LazyRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (canAutoFind) {
+                    if (directUrl != null) {
+                        item(key = "card-link-${item.id}") {
+                            Button(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    IntentLaunchers.openLink(
+                                        context = context,
+                                        appLabel = item.appLabel,
+                                        url = directUrl,
+                                        packageName = item.packageName,
+                                    )
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = if (item.contentType == "page") "Open exact page" else "Open exact ${item.contentType}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                    if (canAutoFind && directUrl == null) {
                         item(key = "card-af-${item.id}") {
                             Button(
                                 onClick = {
@@ -1301,6 +1331,7 @@ fun ScreenItemCard(
                                                 targetEngagement = item.engagement,
                                                 searchQuery = exactQueryText,
                                                 profileUrl = openAccountUrl,
+                                                directUrl = directUrl,
                                                 capturedAtMs = item.startTimeMs,
                                                 postedDateText = item.postedDateText,
                                             ),
@@ -1749,7 +1780,7 @@ fun ScreenItemDetailDialog(
                                     } else {
                                         Toast.makeText(
                                             context,
-                                            "Copy a link from YouTube, Instagram, LinkedIn, Facebook, Pinterest, or Reddit first.",
+                                            "Copy any web, post, reel, or video link first.",
                                             Toast.LENGTH_LONG,
                                         ).show()
                                     }
@@ -1835,6 +1866,10 @@ fun ScreenItemDetailDialog(
                                                     targetEngagement = activeItem.engagement,
                                                     searchQuery = exactQueryText,
                                                     profileUrl = openAccountUrl,
+                                                    directUrl = activeItem.urlOrDeepLink?.takeIf {
+                                                        activeItem.linkOrigin != "profile_handle" &&
+                                                            BrowserAndLinkRules.isDirectContentUrl(it)
+                                                    },
                                                     capturedAtMs = activeItem.startTimeMs,
                                                     postedDateText = activeItem.postedDateText,
                                                 ),

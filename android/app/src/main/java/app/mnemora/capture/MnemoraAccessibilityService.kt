@@ -415,8 +415,21 @@ class MnemoraAccessibilityService : AccessibilityService() {
                     }
                     val engChanged = mergedEng != prev.engagement
                     val dateChanged = prev.postedDateText.isNullOrBlank() && !capturedPostedDate.isNullOrBlank()
-                    if (posChanged || engChanged || dateChanged) {
+                    val newUrl = extracted.urlOrDeepLink
+                    val betterUrl = !newUrl.isNullOrBlank() &&
+                        app.mnemora.domain.BrowserAndLinkRules.isSafeWebUrl(newUrl) &&
+                        (prev.urlOrDeepLink.isNullOrBlank() ||
+                            prev.linkOrigin in setOf(null, "not_captured", "chrome_bar_partial") ||
+                            (app.mnemora.domain.BrowserAndLinkRules.isDirectContentUrl(newUrl) &&
+                                !app.mnemora.domain.BrowserAndLinkRules.isDirectContentUrl(prev.urlOrDeepLink)))
+                    val betterLabel = extracted.appLabel.isNotBlank() &&
+                        extracted.appLabel != prev.appLabel &&
+                        prev.appLabel in setOf("Chrome", "Google", "Google Go", "Brave", "Firefox", "Edge", "Samsung Internet", "Opera", "DuckDuckGo")
+                    if (posChanged || engChanged || dateChanged || betterUrl || betterLabel) {
                         val updated = prev.copy(
+                            appLabel = if (betterLabel) extracted.appLabel else prev.appLabel,
+                            urlOrDeepLink = if (betterUrl) newUrl else prev.urlOrDeepLink,
+                            linkOrigin = if (betterUrl) extracted.linkOrigin else prev.linkOrigin,
                             mediaDurationMs = mediaSnap?.durationMs ?: prev.mediaDurationMs,
                             mediaPositionMs = mediaSnap?.positionMs ?: prev.mediaPositionMs,
                             engagement = mergedEng,
@@ -790,7 +803,10 @@ class MnemoraAccessibilityService : AccessibilityService() {
     companion object {
         private const val USAGE_SYNC_INTERVAL_MS = 5 * 60_000L
         private val ENGAGEMENT_ORDERED_APPS = setOf(
-            "Instagram", "YouTube", "TikTok", "Facebook", "Threads", "LinkedIn", "X", "Reddit", "Pinterest", "Quora",
+            "Instagram", "YouTube", "YouTube Music", "TikTok", "Facebook", "Threads",
+            "LinkedIn", "X", "Reddit", "Pinterest", "Quora", "Snapchat", "Telegram",
+            "Discord", "Spotify", "Chrome", "Brave", "Firefox", "Edge",
+            "Samsung Internet", "Opera", "DuckDuckGo", "Google",
         )
         private const val CONTENT_THROTTLE_MS = 20L
         private const val AUTO_FIND_THROTTLE_MS = 25L

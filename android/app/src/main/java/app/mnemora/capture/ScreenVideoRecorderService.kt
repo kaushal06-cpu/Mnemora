@@ -357,11 +357,15 @@ class ScreenVideoRecorderService : Service() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Screen Video Recording",
-            NotificationManager.IMPORTANCE_LOW,
+            "Screen Video Recording (Minimized)",
+            NotificationManager.IMPORTANCE_MIN,
         ).apply {
-            description = "Shown while Mnemora records your phone screen locally into video clips."
+            description = "Minimized local recording indicator. Android SystemUI controls the OS screen-cast status icon."
             setShowBadge(false)
+            enableLights(false)
+            enableVibration(false)
+            setSound(null, null)
+            lockscreenVisibility = Notification.VISIBILITY_SECRET
         }
         nm.createNotificationChannel(channel)
     }
@@ -403,6 +407,7 @@ class ScreenVideoRecorderService : Service() {
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setVisibility(Notification.VISIBILITY_SECRET)
             .addAction(
                 Notification.Action.Builder(
                     Icon.createWithResource(
@@ -424,7 +429,7 @@ class ScreenVideoRecorderService : Service() {
     }
 
     companion object {
-        const val CHANNEL_ID = "mnemora_screen_video"
+        const val CHANNEL_ID = "mnemora_screen_video_min"
         const val NOTIFICATION_ID = 1042
         const val ACTION_START = "app.mnemora.action.START_SCREEN_VIDEO"
         const val ACTION_PAUSE = "app.mnemora.action.PAUSE_SCREEN_VIDEO"
