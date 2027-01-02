@@ -547,7 +547,7 @@ private fun QueryMatchRow(
                         Text("Open exact account", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                if (!match.accountOrChannel.isNullOrBlank() || match.title.isNotBlank() || match.description.isNotBlank()) {
+                if (!match.accountOrChannel.isNullOrBlank() || match.title.isNotBlank() || !match.description.isNullOrBlank()) {
                     OutlinedButton(onClick = onAutoFind) {
                         Text(
                             if (autoFindRunning) "Stop auto-find"
