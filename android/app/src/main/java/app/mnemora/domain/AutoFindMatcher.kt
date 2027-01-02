@@ -353,7 +353,7 @@ object AutoFindMatcher {
     fun engagementValueNearDrift(targetValue: Long, liveValue: Long): Boolean {
         if (liveValue < targetValue) return false
         val diff = liveValue - targetValue
-        val maxDrift = (targetValue * 0.02).toLong().coerceIn(2L, 50L)
+        val maxDrift = (targetValue * 0.10).toLong().coerceAtLeast(5L)
         return diff in 1L..maxDrift
     }
 
