@@ -42,6 +42,7 @@ data class AutoFindMatchScore(
     val matchedMetricCount: Int = 0,
     val targetMetricCount: Int = 0,
     val mismatchedMetricCount: Int = 0,
+    val rejectionReason: String? = null,
 )
 
 data class AutoFindCandidateSummary(
@@ -227,7 +228,7 @@ object AutoFindMatcher {
     ): AutoFindMatchScore {
         val joined = visibleTexts.joinToString(" ").lowercase(Locale.US)
         if (joined.isBlank() && (liveEngagement == null || liveEngagement.isEmpty())) {
-            return AutoFindMatchScore(0.0, false, emptyList())
+            return AutoFindMatchScore(0.0, false, emptyList(), rejectionReason = "empty_screen")
         }
 
         val matchedFields = mutableListOf<String>()
@@ -290,7 +291,7 @@ object AutoFindMatcher {
                     matchedMetricCount++
                     score += 3.5
                     matchedFields += label
-                } else if (engagementValueNearDrift(wantVal, liveVal)) {
+                } else if (engagementValueNearDrift(wantVal, liveVal, wantRaw, liveRaw)) {
                     closeDriftCount++
                     score += 1.5
                     matchedFields += "$label(~)"
@@ -336,6 +337,14 @@ object AutoFindMatcher {
             else -> false
         }
 
+        val rejectionReason = when {
+            isExactMatch -> null
+            hasConflictingHandle -> "wrong_account_handle"
+            wrongAccount -> "account_not_matched"
+            clearMetricMismatch -> "metric_mismatch"
+            else -> "insufficient_evidence"
+        }
+
         return AutoFindMatchScore(
             score = score.coerceAtLeast(0.0),
             isExactMatch = isExactMatch,
@@ -343,18 +352,42 @@ object AutoFindMatcher {
             matchedMetricCount = matchedMetricCount,
             targetMetricCount = targetMetricCount,
             mismatchedMetricCount = mismatchedMetricCount,
+            rejectionReason = rejectionReason,
         )
     }
 
     /**
      * Small positive live-drift helper for posts/reels that gained a few likes/comments/shares
-     * since capture time (e.g. 342 -> 346). Used strictly alongside other exact metric matches.
+     * since capture time (e.g. 342 -> 346, 1.2K -> 1.3K). Used strictly alongside other exact
+     * metric matches.
      */
-    fun engagementValueNearDrift(targetValue: Long, liveValue: Long): Boolean {
+    fun engagementValueNearDrift(
+        targetValue: Long,
+        liveValue: Long,
+        targetRaw: String? = null,
+        liveRaw: String? = null,
+    ): Boolean {
         if (liveValue < targetValue) return false
         val diff = liveValue - targetValue
-        val maxDrift = (targetValue * 0.10).toLong().coerceAtLeast(5L)
+        val maxPercentDrift = (targetValue * 0.10).toLong().coerceAtLeast(5L)
+        val approxStep = if (EngagementMetricsRules.isAbbreviatedRaw(targetRaw) ||
+            EngagementMetricsRules.isAbbreviatedRaw(liveRaw)
+        ) {
+            maxOf(abbreviationToleranceStep(targetRaw), abbreviationToleranceStep(liveRaw))
+        } else {
+            0L
+        }
+        val maxDrift = maxOf(maxPercentDrift, approxStep)
         return diff in 1L..maxDrift
+    }
+
+    private fun abbreviationToleranceStep(raw: String?): Long = when (
+        raw?.trim()?.lastOrNull()?.uppercaseChar()
+    ) {
+        'K' -> 50L
+        'M' -> 50_000L
+        'B' -> 50_000_000L
+        else -> 0L
     }
 
     fun engagementValueMatches(
