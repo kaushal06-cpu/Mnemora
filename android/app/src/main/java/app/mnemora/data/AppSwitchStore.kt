@@ -29,6 +29,8 @@ data class ImageAnalysisRunResult(
     val failed: Int,
     val lastError: String? = null,
     val busy: Boolean = false,
+    val newlyAnalyzedItems: List<ScreenItemRecord> = emptyList(),
+    val readyItems: List<ScreenItemRecord> = emptyList(),
 )
 
 /**
@@ -633,6 +635,9 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                     m.sharesRaw?.let { put("sr", it) }
                     m.reposts?.let { put("r", it) }
                     m.repostsRaw?.let { put("rr", it) }
+                    m.saved?.let { put("sv", it) }
+                    m.savedRaw?.let { put("svr", it) }
+                    if (m.isSaved) put("sb", true)
                 },
             )
         }
@@ -1144,21 +1149,24 @@ class AppSwitchStore private constructor(private val appContext: Context) {
     fun runPendingImageAnalysisDetailed(): ImageAnalysisRunResult {
         val snapshotItems = _screenItems.value.filter { !it.encryptedSnapshotPath.isNullOrBlank() }
         val existingSnapshot = _imageAnalyses.value
-        val alreadyCount = snapshotItems.count { item ->
+        val alreadyReadyItems = snapshotItems.filter { item ->
             val key = item.uniqueImageId ?: item.id
             existingSnapshot.containsKey(key)
         }
         if (!imageAnalysisRunning.compareAndSet(false, true)) {
             return ImageAnalysisRunResult(
                 newlyAnalyzed = 0,
-                alreadyAnalyzed = alreadyCount,
+                alreadyAnalyzed = alreadyReadyItems.size,
                 totalWithSnapshots = snapshotItems.size,
                 failed = 0,
                 busy = true,
+                readyItems = alreadyReadyItems,
             )
         }
         try {
             val existingMap = _imageAnalyses.value.toMutableMap()
+            val newlyItems = mutableListOf<ScreenItemRecord>()
+            val allReadyItems = mutableListOf<ScreenItemRecord>()
             var analyzed = 0
             var already = 0
             var failed = 0
@@ -1168,6 +1176,7 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                 val encPath = item.encryptedSnapshotPath ?: continue
                 if (existingMap.containsKey(imgId)) {
                     already++
+                    allReadyItems.add(item)
                     continue
                 }
                 var decodeFailedMsg: String? = null
@@ -1204,6 +1213,8 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                         }
                     }
                     analyzed++
+                    newlyItems.add(item)
+                    allReadyItems.add(item)
                 } catch (e: Throwable) {
                     failed++
                     lastError = e.message ?: "On-device image analysis failed."
@@ -1217,6 +1228,8 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                 totalWithSnapshots = snapshotItems.size,
                 failed = failed,
                 lastError = lastError,
+                newlyAnalyzedItems = newlyItems,
+                readyItems = allReadyItems,
             )
         } finally {
             imageAnalysisRunning.set(false)
@@ -1469,6 +1482,9 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                                 repostsRaw = o.optString("rr").takeIf { it.isNotBlank() },
                                 views = if (o.has("v") && !o.isNull("v")) o.optLong("v") else null,
                                 viewsRaw = o.optString("vr").takeIf { it.isNotBlank() },
+                                saved = if (o.has("sv") && !o.isNull("sv")) o.optLong("sv") else null,
+                                savedRaw = o.optString("svr").takeIf { it.isNotBlank() },
+                                isSaved = o.optBoolean("sb", false),
                             )
                             if (!metrics.isEmpty()) {
                                 engagementByItemId[id] = metrics

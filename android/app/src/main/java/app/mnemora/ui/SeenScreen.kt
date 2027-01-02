@@ -85,6 +85,14 @@ private val PINNED_SEEN_APPS = listOf(
     "Pinterest",
     "Reddit",
     "YouTube",
+    "Chrome",
+    "Google",
+    "Google AI Studio",
+    "Gemini",
+    "Google Drive",
+    "Google Slides",
+    "Files by Google",
+    "NetMirror",
 )
 
 private fun matchesSelectedApp(appLabel: String, packageName: String, selectedApp: String?): Boolean {
@@ -98,14 +106,21 @@ private fun matchesSelectedApp(appLabel: String, packageName: String, selectedAp
         (target == "linkedin" && pkgLower == "com.linkedin.android") ||
         (target == "pinterest" && pkgLower == "com.pinterest") ||
         (target == "reddit" && pkgLower == "com.reddit.frontpage") ||
-        (target == "youtube" && pkgLower == "com.google.android.youtube")
+        (target == "youtube" && pkgLower == "com.google.android.youtube") ||
+        (target == "files by google" && pkgLower == "com.google.android.apps.nbu.files") ||
+        (target == "gemini" && pkgLower in setOf("com.google.android.apps.bard", "com.google.android.apps.gemini")) ||
+        (target == "google drive" && (pkgLower == "com.google.android.apps.docs" || labelLower == "google drive folder")) ||
+        (target == "google slides" && pkgLower in setOf("com.google.android.apps.docs.editors.slides", "com.google.android.apps.docs.editors.punch")) ||
+        (target == "netmirror" && pkgLower.contains("netmirror"))
 }
 
 private enum class SeenItemFilter(val label: String) {
     ALL("All"),
+    SAVED("Saved"),
     STARRED("Starred"),
     TAGGED("Tagged"),
     EXACT("Exact links"),
+    MOVIE_SERIES("Movies & Series"),
     VIDEO("Videos"),
     REEL("Reels"),
     POST("Posts"),
@@ -399,10 +414,13 @@ fun SeenScreen(
             val tags = itemTags[item.id].orEmpty()
             val matchesFilter = when (activeFilter) {
                 SeenItemFilter.ALL -> true
+                SeenItemFilter.SAVED -> item.engagement?.isSaved == true || item.engagement?.saved != null
                 SeenItemFilter.STARRED -> item.id in starredIds
                 SeenItemFilter.TAGGED -> tags.isNotEmpty()
                 SeenItemFilter.EXACT -> !item.urlOrDeepLink.isNullOrBlank() &&
                     BrowserAndLinkRules.linkBadgeLabel(item.urlOrDeepLink, item.linkOrigin) in setOf("exact", "matched")
+                SeenItemFilter.MOVIE_SERIES -> item.contentType in setOf("movie", "series") ||
+                    BrowserAndLinkRules.isStreamingPackageOrLabel(item.packageName, item.appLabel)
                 SeenItemFilter.VIDEO -> item.contentType == "video"
                 SeenItemFilter.REEL -> item.contentType == "reel"
                 SeenItemFilter.POST -> item.contentType == "post"
@@ -658,7 +676,7 @@ fun SeenScreen(
                     OutlinedTextField(
                         value = itemQuery,
                         onValueChange = { itemQuery = it },
-                        label = { Text("Search account, caption, likes, comments, shares, reposts") },
+                        label = { Text("Search link, domain, saved, views, likes, shares, comments, reposts, movies") },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         trailingIcon = if (itemQuery.isNotEmpty()) {
@@ -677,11 +695,16 @@ fun SeenScreen(
                                 val count = remember(visibleItems, filter, starredIds, itemTags) {
                                     when (filter) {
                                         SeenItemFilter.ALL -> visibleItems.size
+                                        SeenItemFilter.SAVED -> visibleItems.count { it.engagement?.isSaved == true || it.engagement?.saved != null }
                                         SeenItemFilter.STARRED -> visibleItems.count { it.id in starredIds }
                                         SeenItemFilter.TAGGED -> visibleItems.count { !itemTags[it.id].isNullOrEmpty() }
                                         SeenItemFilter.EXACT -> visibleItems.count {
                                             !it.urlOrDeepLink.isNullOrBlank() &&
                                                 BrowserAndLinkRules.linkBadgeLabel(it.urlOrDeepLink, it.linkOrigin) in setOf("exact", "matched")
+                                        }
+                                        SeenItemFilter.MOVIE_SERIES -> visibleItems.count {
+                                            it.contentType in setOf("movie", "series") ||
+                                                BrowserAndLinkRules.isStreamingPackageOrLabel(it.packageName, it.appLabel)
                                         }
                                         SeenItemFilter.VIDEO -> visibleItems.count { it.contentType == "video" }
                                         SeenItemFilter.REEL -> visibleItems.count { it.contentType == "reel" }

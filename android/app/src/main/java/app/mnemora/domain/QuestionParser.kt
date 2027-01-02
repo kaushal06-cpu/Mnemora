@@ -31,6 +31,8 @@ data class StructuredMemoryQuery(
     val keywords: List<String> = emptyList(),
     val returnAll: Boolean,
     val intent: QueryIntent,
+    val requireSaved: Boolean = false,
+    val engagementKeywords: List<String> = emptyList(),
 )
 
 /**
@@ -40,8 +42,80 @@ data class StructuredMemoryQuery(
  */
 object QuestionParser {
 
+    // Ordered longest-first so specific Google products match before generic "google".
     private val appTerms = listOf(
+        "google ai studio" to "Google AI Studio",
+        "google drive folder" to "Google Drive Folder",
+        "google password manager" to "Google Password Manager",
+        "google arts & culture" to "Google Arts & Culture",
+        "google play store" to "Google Play Store",
+        "google play books" to "Google Play Books",
+        "google play games" to "Google Play Games",
+        "google authenticator" to "Google Authenticator",
+        "google apps script" to "Google Apps Script",
+        "google classroom" to "Google Classroom",
+        "google calendar" to "Google Calendar",
+        "google contacts" to "Google Contacts",
+        "google drawings" to "Google Drawings",
+        "google messages" to "Google Messages",
+        "google translate" to "Google Translate",
+        "google assistant" to "Google Assistant",
+        "google workspace" to "Google Workspace",
+        "google analytics" to "Google Analytics",
+        "google finance" to "Google Finance",
+        "google flights" to "Google Flights",
         "google photos" to "Google Photos",
+        "google slides" to "Google Slides",
+        "google sheets" to "Google Sheets",
+        "google forms" to "Google Forms",
+        "google docs" to "Google Docs",
+        "google drive" to "Google Drive",
+        "google files" to "Files by Google",
+        "files by google" to "Files by Google",
+        "google cloud" to "Google Cloud",
+        "google colab" to "Google Colab",
+        "google earth" to "Google Earth",
+        "google fonts" to "Google Fonts",
+        "google keep" to "Google Keep",
+        "google labs" to "Google Labs",
+        "google lens" to "Google Lens",
+        "google maps" to "Google Maps",
+        "google meet" to "Google Meet",
+        "google chat" to "Google Chat",
+        "google news" to "Google News",
+        "google one" to "Google One",
+        "google pay" to "Google Pay",
+        "google scholar" to "Google Scholar",
+        "google sites" to "Google Sites",
+        "google stitch" to "Google Stitch",
+        "google tasks" to "Google Tasks",
+        "google trends" to "Google Trends",
+        "google tv" to "Google TV",
+        "google wallet" to "Google Wallet",
+        "google fit" to "Google Fit",
+        "google home" to "Google Home",
+        "google go" to "Google Go",
+        "firebase studio" to "Firebase Studio",
+        "youtube music" to "YouTube Music",
+        "youtube studio" to "YouTube Studio",
+        "youtube kids" to "YouTube Kids",
+        "ai studio" to "Google AI Studio",
+        "notebooklm" to "NotebookLM",
+        "firebase" to "Firebase",
+        "gemini" to "Gemini",
+        "gmail" to "Gmail",
+        "netmirror" to "NetMirror",
+        "jiohotstar" to "JioHotstar",
+        "jiocinema" to "JioCinema",
+        "prime video" to "Prime Video",
+        "crunchyroll" to "Crunchyroll",
+        "hotstar" to "Hotstar",
+        "netflix" to "Netflix",
+        "sonyliv" to "SonyLIV",
+        "stremio" to "Stremio",
+        "mx player" to "MX Player",
+        "zee5" to "Zee5",
+        "vlc" to "VLC",
         "gallery" to "Gallery",
         "chrome" to "Chrome",
         "google" to "Google",
@@ -63,6 +137,13 @@ object QuestionParser {
         "pink", "brown", "black", "white", "gray", "grey", "dark", "bright",
     )
 
+    private val engagementTerms = setOf(
+        "like", "likes", "liked", "comment", "comments", "commented",
+        "share", "shares", "shared", "repost", "reposts", "reposted",
+        "retweet", "retweets", "reshare", "reshares", "reaction", "reactions",
+        "view", "views", "viewed", "save", "saves", "saved", "bookmark", "bookmarked", "bookmarks",
+    )
+
     private val stopWords = setOf(
         "what", "which", "where", "when", "who", "did", "was", "were", "the", "a", "an",
         "i", "my", "me", "on", "in", "at", "of", "to", "for", "with", "from", "by",
@@ -72,8 +153,8 @@ object QuestionParser {
         "photo", "photos", "picture", "pictures", "video", "videos", "reel", "reels",
         "short", "shorts", "pin", "pins", "screenshot", "screenshots", "page", "pages",
         "now", "is", "are", "using", "latest", "recent", "currently", "current", "just",
-        "like", "likes", "comment", "comments", "share", "shares", "repost", "reposts",
-        "retweet", "retweets", "reshare", "reshares", "reaction", "reactions", "post", "posts",
+        "post", "posts", "most", "movie", "movies", "film", "films", "series", "show", "shows",
+        "episode", "episodes",
     )
 
     fun parse(
@@ -145,12 +226,12 @@ object QuestionParser {
         }
 
         val apps = mutableListOf<String>()
+        var remainingForApps = lower
         for ((term, name) in appTerms) {
-            if (lower.contains(term)) {
-                if (name == "Google" && lower.contains("google photos") && !lower.contains("search")) {
-                    continue
-                }
+            if (remainingForApps.contains(term)) {
                 if (name !in apps) apps.add(name)
+                // Consume matched specific Google product phrase so generic "google" isn't added too.
+                remainingForApps = remainingForApps.replace(term, " ")
             }
         }
         if (Regex("""\bon x\b|\bfrom x\b|\bin x\b""").containsMatchIn(lower) && "X" !in apps) {
@@ -204,19 +285,30 @@ object QuestionParser {
             if (Regex("""\b(receipts?|invoices?)\b""").containsMatchIn(lower)) {
                 types.add("receipt")
             }
+            if (Regex("""\b(movies?|films?)\b""").containsMatchIn(lower)) {
+                types.add("movie")
+            }
+            if (Regex("""\b(series|shows?|episodes?|seasons?)\b""").containsMatchIn(lower)) {
+                types.add("series")
+            }
         }
 
+        val hasExactUrlOrDomain = Regex("""(?:https?://|[a-z0-9-]+\.(?:com|org|net|io|ai|dev|app|in|co|tv|me|gg|cc|ws|to|google)(?:/|\b))""", RegexOption.IGNORE_CASE)
+            .containsMatchIn(lower)
         val tokens = lower
-            .replace(Regex("""[^a-z0-9\s]"""), " ")
+            .replace(if (hasExactUrlOrDomain) Regex("""[^a-z0-9@._:/?=&\s-]""") else Regex("""[^a-z0-9@\s]"""), " ")
             .split(Regex("""\s+"""))
             .filter { it.length >= 2 }
 
         val appWordSet = apps.flatMap { it.lowercase().split(" ") }.toSet()
         val colours = tokens.filter { it in colourTerms }.map { if (it == "grey") "gray" else it }.distinct()
+        val foundEngagement = tokens.filter { it in engagementTerms }.distinct()
+        val requireSaved = Regex("""\b(?:saved|bookmarked|bookmarks)\b""").containsMatchIn(lower)
         val keywords = tokens.filter { tok ->
             tok !in stopWords &&
                 tok !in appWordSet &&
                 tok !in colourTerms &&
+                tok !in engagementTerms &&
                 !tok.all { it.isDigit() }
         }.distinct()
 
@@ -235,6 +327,8 @@ object QuestionParser {
             keywords = keywords,
             returnAll = returnAll,
             intent = intent,
+            requireSaved = requireSaved,
+            engagementKeywords = foundEngagement,
         )
     }
 }
