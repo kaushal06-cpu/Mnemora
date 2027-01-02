@@ -206,19 +206,6 @@ object AppUpdateManager {
         val prev = _state.value
 
         if (!force && prev.lastCheckedMs != null && (nowMs - prev.lastCheckedMs) < AUTO_CHECK_THROTTLE_MS) {
-            if (autoInstallWhenReady && prev.status == UpdateStatus.READY_TO_INSTALL && isAppInForeground &&
-                appCtx.packageManager.canRequestPackageInstalls()
-            ) {
-                if (canSilentSelfUpdate(appCtx)) {
-                    installReadyApk(appCtx, silentAttempt = true)
-                } else {
-                    installReadyApk(appCtx, silentAttempt = false)
-                }
-            } else if (prev.status == UpdateStatus.AVAILABLE && prev.availableUpdate != null &&
-                (autoDownloadOnAnyNetwork || (autoDownloadOnWifi && isOnUnmeteredWifi(appCtx)))
-            ) {
-                downloadUpdateAsync(appCtx, prev.availableUpdate, autoInstallAfterDownload = autoInstallWhenReady)
-            }
             return prev.availableUpdate
         }
         if (!force && !store.isAutoUpdateEnabled()) {
@@ -779,8 +766,8 @@ object AppUpdateManager {
         ).firstOrNull()?.take(12)?.uppercase() ?: "unknown"
         val targetLabel = if (buildNumber > 0) "Build #$buildNumber" else "This update"
         return "$targetLabel uses a different signing key ($incomingKey vs installed $installedKey). " +
-            "To switch onto the fixed key without losing history: save an Encrypted backup in Settings, uninstall once, install the signed $targetLabel build, then restore your backup. " +
-            "For permanent automatic updates, keep the 4 ANDROID_KEYSTORE_* secrets configured in CI."
+            "To switch onto the fixed key without losing history: save an Encrypted backup in Settings, uninstall once, install $targetLabel from GitHub Releases, then restore your backup. " +
+            "For permanent automatic updates, add the 4 ANDROID_KEYSTORE_* secrets in GitHub Settings."
     }
 
     private fun extractSignerDigests(signingInfo: android.content.pm.SigningInfo?): Set<String> {
