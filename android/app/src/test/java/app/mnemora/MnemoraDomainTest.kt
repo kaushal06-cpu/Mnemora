@@ -2372,4 +2372,71 @@ class MnemoraDomainTest {
         assertTrue(ExactFindAdapterRegistry.reddit.verifyAccountHeader("r/androiddev", redditSnap))
         assertFalse(ExactFindAdapterRegistry.reddit.verifyAccountHeader("r/kotlin", redditSnap))
     }
+
+    @Test
+    fun extendedAdaptersGridViewsAndImmediateMatchWork() {
+        // 1. All-apps registry covers X, Threads, TikTok, Telegram, Messenger, Spotify, and any other app via fallback.
+        assertEquals("Media", ExactFindAdapterRegistry.forAppOrDefault("com.twitter.android", "X").strictSectionFor("video"))
+        assertEquals("Posts", ExactFindAdapterRegistry.forAppOrDefault("com.twitter.android", "X").strictSectionFor("post"))
+        assertEquals("Threads", ExactFindAdapterRegistry.forAppOrDefault("com.instagram.barcelona", "Threads").strictSectionFor("post"))
+        assertEquals("Videos", ExactFindAdapterRegistry.forAppOrDefault("com.zhiliaoapp.musically", "TikTok").strictSectionFor("reel"))
+        assertTrue(ExactFindAdapterRegistry.forAppOrDefault("org.telegram.messenger", "Telegram").usesConversationNavigation)
+        assertTrue(ExactFindAdapterRegistry.forAppOrDefault("com.facebook.orca", "Messenger").usesConversationNavigation)
+        assertEquals("Tracks", ExactFindAdapterRegistry.forAppOrDefault("com.spotify.music", "Spotify").strictSectionFor("video"))
+        val generic = ExactFindAdapterRegistry.forAppOrDefault("com.example.someapp", "SomeApp")
+        assertEquals("Reels", generic.strictSectionFor("reel"))
+        assertEquals("Posts", generic.strictSectionFor("post"))
+        assertTrue(generic.knownLimits.isNotEmpty())
+
+        // 2. Pinterest Saved tab is allowed for section navigation while Save/Saved action buttons stay blocked.
+        assertTrue(ExactFindAdapterRegistry.pinterest.isSectionTabNode("Saved", "Saved", "Saved tab", ""))
+        assertTrue(ExactFindActionSafety.isForbiddenInteraction("Saved", "", ""))
+        assertTrue(ExactFindActionSafety.isForbiddenInteraction("Save", "", ""))
+        assertTrue(ExactFindActionSafety.isForbiddenInteraction("Saved", "", "com.pinterest:id/save_button", allowNavigationTabLabel = true))
+
+        // 3. Reels/Shorts grid view-count extractor reads compact & Indian counts and skips clock durations.
+        assertEquals(150_000L, ExactFindPipeline.extractGridViewCount(listOf("1.5 lakh"))?.first)
+        assertEquals(12_400L, ExactFindPipeline.extractGridViewCount(listOf("12.4K"))?.first)
+        assertEquals(3_000_000L, ExactFindPipeline.extractGridViewCount(listOf("0:42", "3M"))?.first)
+        assertEquals(84_500L, ExactFindPipeline.extractGridViewCount(emptyList(), mapOf("com.instagram.android:id/clips_play_count" to "84.5K"))?.first)
+        assertNull(ExactFindPipeline.extractGridViewCount(listOf("0:42", "1:15")))
+
+        // 4. Strong immediate match accepts MATCH + NEAR_GROWTH (0 mismatches) and rejects drops/mismatches.
+        val target = AutoFindTarget(
+            packageName = "com.instagram.android",
+            appLabel = "Instagram",
+            contentType = "reel",
+            accountOrChannel = "@creator_one",
+            title = null,
+            caption = "Morning coffee ritual",
+            targetEngagement = EngagementMetrics(views = 12_000L, viewsRaw = "12K", likes = 500L, likesRaw = "500"),
+            searchQuery = null,
+        )
+        val grownComp = ExactFindPipeline.compareCandidate(
+            target = target,
+            snapshot = ExactFindScreenSnapshot(
+                visibleTexts = listOf("@creator_one", "Morning coffee ritual"),
+                liveEngagement = EngagementMetrics(views = 12_000L, viewsRaw = "12K", likes = 515L, likesRaw = "515"),
+            ),
+            accountVerified = true,
+        )
+        assertTrue(grownComp.isStrongImmediateMatch(targetMetricCount = 2))
+
+        val dropComp = ExactFindPipeline.compareCandidate(
+            target = target,
+            snapshot = ExactFindScreenSnapshot(
+                visibleTexts = listOf("@creator_one", "Morning coffee ritual"),
+                liveEngagement = EngagementMetrics(views = 12_000L, viewsRaw = "12K", likes = 420L, likesRaw = "420"),
+            ),
+            accountVerified = true,
+        )
+        assertFalse(dropComp.isStrongImmediateMatch(targetMetricCount = 2))
+
+        // 5. Account header check finds handle at index 11 past toolbar icons/stats.
+        val deepHeader = ExactFindScreenSnapshot(
+            visibleTexts = listOf("Back", "More", "Share", "120", "posts", "14K", "followers", "300", "following", "Follow", "Message", "creator_one"),
+            orderedLines = listOf("Back", "More", "Share", "120", "posts", "14K", "followers", "300", "following", "Follow", "Message", "creator_one"),
+        )
+        assertTrue(ExactFindAdapterRegistry.instagram.verifyAccountHeader("@creator_one", deepHeader))
+    }
 }

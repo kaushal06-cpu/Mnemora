@@ -68,6 +68,24 @@ data class ExactFindMetricComparison(
         "comments" to commentsStatus,
         "reposts" to repostsStatus,
     )
+
+    /**
+     * True when the open screen has enough verified evidence to accept immediately as the exact item
+     * without continuing to scroll past it.
+     */
+    fun isStrongImmediateMatch(targetMetricCount: Int): Boolean {
+        if (!accountVerified || !isCandidateFit || mismatchCount > 0) return false
+        return when {
+            targetMetricCount >= 2 ->
+                matchedCount >= 2 ||
+                    (matchedCount >= 1 && nearGrowthCount >= 1) ||
+                    (matchedCount + nearGrowthCount >= 2 && (captionOverlap >= 0.40 || dateMatched))
+            targetMetricCount == 1 ->
+                (matchedCount == 1 && (captionOverlap >= 0.35 || dateMatched)) ||
+                    (nearGrowthCount == 1 && captionOverlap >= 0.55 && captionTokenHits >= 2)
+            else -> captionOverlap >= 0.70 && captionTokenHits >= 2
+        }
+    }
 }
 
 data class ExactFindShortlistItem(
@@ -181,15 +199,26 @@ object ExactFindActionSafety {
         "message ", "call ", "video call ",
     )
 
-    fun isForbiddenInteraction(text: String, desc: String, viewId: String): Boolean {
+    private val navigationTabExceptions = setOf("saved")
+
+    fun isForbiddenInteraction(
+        text: String,
+        desc: String,
+        viewId: String,
+        allowNavigationTabLabel: Boolean = false,
+    ): Boolean {
         val t = text.trim().lowercase(Locale.US)
         val d = desc.trim().lowercase(Locale.US)
         val id = viewId.trim().lowercase(Locale.US)
 
-        if (t in forbiddenExactLabels || d in forbiddenExactLabels) return true
-        if (forbiddenTextPrefixes.any { p -> t.startsWith(p) || d.startsWith(p) }) return true
         if (forbiddenIdFragments.any { frag -> id.contains(frag) }) return true
         if (d.contains("profile photo") || d.contains("profile picture")) return true
+
+        val tAllowed = allowNavigationTabLabel && t in navigationTabExceptions
+        val dAllowed = allowNavigationTabLabel && d in navigationTabExceptions
+        if (!tAllowed && t in forbiddenExactLabels) return true
+        if (!dAllowed && d in forbiddenExactLabels) return true
+        if (forbiddenTextPrefixes.any { p -> t.startsWith(p) || d.startsWith(p) }) return true
         return false
     }
 }
@@ -229,6 +258,12 @@ object ExactFindAdapterRegistry {
     val pinterest: ExactFindAppAdapter = PinterestExactAdapter
     val reddit: ExactFindAppAdapter = RedditExactAdapter
     val whatsapp: ExactFindAppAdapter = WhatsAppExactAdapter
+    val x: ExactFindAppAdapter = XExactAdapter
+    val threads: ExactFindAppAdapter = ThreadsExactAdapter
+    val tiktok: ExactFindAppAdapter = TikTokExactAdapter
+    val telegram: ExactFindAppAdapter = TelegramExactAdapter
+    val messenger: ExactFindAppAdapter = MessengerExactAdapter
+    val spotify: ExactFindAppAdapter = SpotifyExactAdapter
 
     val all: List<ExactFindAppAdapter> = listOf(
         instagram,
@@ -240,23 +275,41 @@ object ExactFindAdapterRegistry {
         whatsapp,
     )
 
+    val extended: List<ExactFindAppAdapter> = all + listOf(
+        x,
+        threads,
+        tiktok,
+        telegram,
+        messenger,
+        spotify,
+    )
+
     fun forApp(packageName: String?, appLabel: String?): ExactFindAppAdapter? {
         val pkg = packageName?.trim()?.lowercase(Locale.US)
         if (!pkg.isNullOrBlank()) {
-            all.firstOrNull { adapter -> adapter.packageNames.any { it.lowercase(Locale.US) == pkg } }
+            extended.firstOrNull { adapter -> adapter.packageNames.any { it.lowercase(Locale.US) == pkg } }
                 ?.let { return it }
         }
         val label = appLabel?.trim()?.lowercase(Locale.US)
         if (!label.isNullOrBlank()) {
-            all.firstOrNull { it.appLabel.equals(label, ignoreCase = true) || it.appId == label }
+            extended.firstOrNull { it.appLabel.equals(label, ignoreCase = true) || it.appId == label }
                 ?.let { return it }
         }
         return null
     }
+
+    /** Returns the dedicated adapter when known, or a generic 6-step adapter for any other app. */
+    fun forAppOrDefault(packageName: String?, appLabel: String?): ExactFindAppAdapter =
+        forApp(packageName, appLabel) ?: GenericExactAdapter(
+            appLabel = appLabel?.takeIf { it.isNotBlank() } ?: packageName?.substringAfterLast('.') ?: "App",
+            packageName = packageName,
+        )
 }
 
 private fun defaultNormalizeAccount(raw: String?): String? =
     AutoFindMatcher.normalizeHandle(raw)?.removePrefix("@")?.takeIf { it.length >= 2 }
+
+private val handleAtRegex = Regex("""(?<![a-zA-Z0-9._%+-])@[a-zA-Z0-9._]{2,40}""")
 
 private fun defaultVerifyAccountHeader(
     targetAccount: String,
@@ -279,10 +332,11 @@ private fun defaultVerifyAccountHeader(
         if (compactTarget.length >= 3 && normGot == compactTarget) return true
     }
 
-    // Fallback strictly to the top lines (profile toolbar/header area), never deep feed comments.
-    val topLines = snapshot.orderedLines.take(8)
+    // Scan up to 18 top visible nodes so status bar / back / menu icons / stats never push the
+    // profile handle out of range, while still never matching deep comment text.
+    val topLines = snapshot.orderedLines.take(18)
     val conflictingHandle = topLines.firstOrNull { line ->
-        val m = Regex("""(?<![a-zA-Z0-9._%+-])@[a-zA-Z0-9._]{2,40}""").find(line)?.value
+        val m = handleAtRegex.find(line)?.value
         val clean = m?.removePrefix("@")?.lowercase(Locale.US)
         clean != null && clean != normTarget
     }
@@ -290,11 +344,19 @@ private fun defaultVerifyAccountHeader(
 
     return topLines.any { line ->
         val cleanLine = line.trim().lowercase(Locale.US)
+        val compactLine = cleanLine.replace(Regex("""[^a-z0-9._]"""), "")
         cleanLine == normTarget ||
             cleanLine == "@$normTarget" ||
             cleanLine.startsWith("$normTarget ") ||
-            cleanLine.startsWith("@$normTarget ")
+            cleanLine.startsWith("@$normTarget ") ||
+            (compactTarget.length >= 3 && (compactLine == compactTarget || compactLine == "@$compactTarget"))
     }
+}
+
+private fun sectionAliasMatch(sectionName: String, text: String, desc: String, viewId: String, extraAliases: List<String> = emptyList()): Boolean {
+    if (ExactFindActionSafety.isForbiddenInteraction(text, desc, viewId, allowNavigationTabLabel = true)) return false
+    if (AutoFindMatcher.isTabNodeMatchingName(sectionName, text, desc, viewId)) return true
+    return extraAliases.any { alias -> AutoFindMatcher.isTabNodeMatchingName(alias, text, desc, viewId) }
 }
 
 object InstagramExactAdapter : ExactFindAppAdapter {
@@ -321,12 +383,21 @@ object InstagramExactAdapter : ExactFindAppAdapter {
         defaultVerifyAccountHeader(
             targetAccount = targetAccount,
             snapshot = snapshot,
-            headerIdHints = listOf("profile_header_username", "action_bar_title", "clips_author_username", "row_feed_photo_profile_name"),
+            headerIdHints = listOf(
+                "profile_header_username",
+                "profile_header_full_name",
+                "row_profile_header_username",
+                "action_bar_textview_title",
+                "action_bar_title",
+                "clips_author_username",
+                "reel_viewer_title",
+                "row_feed_photo_profile_name",
+            ),
         )
 
     override fun isSectionTabNode(sectionName: String, text: String, desc: String, viewId: String): Boolean {
-        if (ExactFindActionSafety.isForbiddenInteraction(text, desc, viewId)) return false
-        return AutoFindMatcher.isTabNodeMatchingName(sectionName, text, desc, viewId)
+        val aliases = if (sectionName.equals("Reels", ignoreCase = true)) listOf("Clips") else emptyList()
+        return sectionAliasMatch(sectionName, text, desc, viewId, aliases)
     }
 
     override fun isGridItemNode(contentType: String, text: String, desc: String, viewId: String): Boolean {
@@ -423,8 +494,8 @@ object YouTubeExactAdapter : ExactFindAppAdapter {
         )
 
     override fun isSectionTabNode(sectionName: String, text: String, desc: String, viewId: String): Boolean {
-        if (ExactFindActionSafety.isForbiddenInteraction(text, desc, viewId)) return false
-        return AutoFindMatcher.isTabNodeMatchingName(sectionName, text, desc, viewId)
+        val aliases = if (sectionName.equals("Posts", ignoreCase = true)) listOf("Community") else emptyList()
+        return sectionAliasMatch(sectionName, text, desc, viewId, aliases)
     }
 
     override fun isGridItemNode(contentType: String, text: String, desc: String, viewId: String): Boolean {
@@ -476,8 +547,8 @@ object LinkedInExactAdapter : ExactFindAppAdapter {
         )
 
     override fun isSectionTabNode(sectionName: String, text: String, desc: String, viewId: String): Boolean {
-        if (ExactFindActionSafety.isForbiddenInteraction(text, desc, viewId)) return false
-        return AutoFindMatcher.isTabNodeMatchingName(sectionName, text, desc, viewId)
+        val aliases = if (sectionName.equals("Posts", ignoreCase = true)) listOf("Activity", "Show all posts") else emptyList()
+        return sectionAliasMatch(sectionName, text, desc, viewId, aliases)
     }
 
     override fun isGridItemNode(contentType: String, text: String, desc: String, viewId: String): Boolean {
@@ -523,8 +594,11 @@ object PinterestExactAdapter : ExactFindAppAdapter {
         )
 
     override fun isSectionTabNode(sectionName: String, text: String, desc: String, viewId: String): Boolean {
-        if (ExactFindActionSafety.isForbiddenInteraction(text, desc, viewId)) return false
-        return AutoFindMatcher.isTabNodeMatchingName(sectionName, text, desc, viewId)
+        val aliases = when (sectionName.lowercase(Locale.US)) {
+            "created" -> listOf("Pins", "All Pins")
+            else -> emptyList()
+        }
+        return sectionAliasMatch(sectionName, text, desc, viewId, aliases)
     }
 
     override fun isGridItemNode(contentType: String, text: String, desc: String, viewId: String): Boolean {
@@ -656,6 +730,250 @@ object WhatsAppExactAdapter : ExactFindAppAdapter {
         }
 }
 
+object XExactAdapter : ExactFindAppAdapter {
+    override val appId = "x"
+    override val appLabel = "X"
+    override val packageNames = setOf("com.twitter.android")
+    override val knownLimits = listOf(
+        "X mixes text, image, and video posts under Posts/Media; counts may be abbreviated (K/M).",
+        "View counts are shown on the post detail screen and some feed rows.",
+        "View IDs should be verified via live adb uiautomator dumps for your installed X version.",
+    )
+
+    override fun strictSectionFor(contentType: String): String? = when (contentType.lowercase(Locale.US)) {
+        "video", "reel", "photo" -> "Media"
+        "post", "page", "item" -> "Posts"
+        else -> "Posts"
+    }
+
+    override fun normalizeAccountName(raw: String?): String? = defaultNormalizeAccount(raw)
+
+    override fun verifyAccountHeader(targetAccount: String, snapshot: ExactFindScreenSnapshot): Boolean =
+        defaultVerifyAccountHeader(targetAccount, snapshot, listOf("user_name", "profile_name", "toolbar_title", "screen_name"))
+
+    override fun isSectionTabNode(sectionName: String, text: String, desc: String, viewId: String): Boolean =
+        sectionAliasMatch(sectionName, text, desc, viewId)
+
+    override fun isGridItemNode(contentType: String, text: String, desc: String, viewId: String): Boolean {
+        if (ExactFindActionSafety.isForbiddenInteraction(text, desc, viewId)) return false
+        val id = viewId.lowercase(Locale.US)
+        return id.contains("tweet") || AutoFindMatcher.isGridThumbnailLabel(contentType, text, desc, viewId)
+    }
+
+    override fun isOpenContentScreen(contentType: String, snapshot: ExactFindScreenSnapshot): Boolean =
+        !snapshot.isProfileGrid && (
+            snapshot.viewIds.keys.any { it.lowercase(Locale.US).contains("tweet_text") } ||
+                (snapshot.liveEngagement != null && !snapshot.liveEngagement.isEmpty())
+            )
+}
+
+object ThreadsExactAdapter : ExactFindAppAdapter {
+    override val appId = "threads"
+    override val appLabel = "Threads"
+    override val packageNames = setOf("com.instagram.barcelona")
+    override val knownLimits = listOf(
+        "Threads often hides view counts and shows likes, replies, reposts, and quotes.",
+        "View IDs should be verified via live adb uiautomator dumps for your installed Threads version.",
+    )
+
+    override fun strictSectionFor(contentType: String): String? = when (contentType.lowercase(Locale.US)) {
+        "repost" -> "Reposts"
+        "reply" -> "Replies"
+        else -> "Threads"
+    }
+
+    override fun normalizeAccountName(raw: String?): String? = defaultNormalizeAccount(raw)
+
+    override fun verifyAccountHeader(targetAccount: String, snapshot: ExactFindScreenSnapshot): Boolean =
+        defaultVerifyAccountHeader(targetAccount, snapshot, listOf("username", "profile_header", "author_name"))
+
+    override fun isSectionTabNode(sectionName: String, text: String, desc: String, viewId: String): Boolean =
+        sectionAliasMatch(sectionName, text, desc, viewId, if (sectionName == "Threads") listOf("Posts") else emptyList())
+
+    override fun isGridItemNode(contentType: String, text: String, desc: String, viewId: String): Boolean {
+        if (ExactFindActionSafety.isForbiddenInteraction(text, desc, viewId)) return false
+        return AutoFindMatcher.isGridThumbnailLabel(contentType, text, desc, viewId) ||
+            viewId.lowercase(Locale.US).contains("text_post")
+    }
+
+    override fun isOpenContentScreen(contentType: String, snapshot: ExactFindScreenSnapshot): Boolean =
+        !snapshot.isProfileGrid && (snapshot.liveEngagement != null && !snapshot.liveEngagement.isEmpty())
+}
+
+object TikTokExactAdapter : ExactFindAppAdapter {
+    override val appId = "tiktok"
+    override val appLabel = "TikTok"
+    override val packageNames = setOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill")
+    override val knownLimits = listOf(
+        "TikTok profile grids typically show view counts on thumbnails; player screens show likes, comments, bookmarks, and shares.",
+        "View IDs should be verified via live adb uiautomator dumps for your installed TikTok version.",
+    )
+
+    override fun strictSectionFor(contentType: String): String? = when (contentType.lowercase(Locale.US)) {
+        "repost" -> "Reposts"
+        else -> "Videos"
+    }
+
+    override fun normalizeAccountName(raw: String?): String? = defaultNormalizeAccount(raw)
+
+    override fun verifyAccountHeader(targetAccount: String, snapshot: ExactFindScreenSnapshot): Boolean =
+        defaultVerifyAccountHeader(targetAccount, snapshot, listOf("title", "author", "nickname", "username"))
+
+    override fun isSectionTabNode(sectionName: String, text: String, desc: String, viewId: String): Boolean =
+        sectionAliasMatch(sectionName, text, desc, viewId, if (sectionName == "Videos") listOf("Posts") else emptyList())
+
+    override fun isGridItemNode(contentType: String, text: String, desc: String, viewId: String): Boolean {
+        if (ExactFindActionSafety.isForbiddenInteraction(text, desc, viewId)) return false
+        return AutoFindMatcher.isGridThumbnailLabel(contentType, text, desc, viewId)
+    }
+
+    override fun isOpenContentScreen(contentType: String, snapshot: ExactFindScreenSnapshot): Boolean =
+        !snapshot.isProfileGrid && (snapshot.liveEngagement != null && !snapshot.liveEngagement.isEmpty())
+}
+
+object TelegramExactAdapter : ExactFindAppAdapter {
+    override val appId = "telegram"
+    override val appLabel = "Telegram"
+    override val packageNames = setOf("org.telegram.messenger", "org.telegram.messenger.web")
+    override val usesConversationNavigation = true
+    override val knownLimits = listOf(
+        "Telegram chats have no public likes/shares/comments/reposts counts; channel posts may show views/reactions.",
+        "Avatars/profile photos are skipped strictly.",
+        "View IDs should be verified via live adb uiautomator dumps for your installed Telegram version.",
+    )
+
+    override fun strictSectionFor(contentType: String): String? = when (contentType.lowercase(Locale.US)) {
+        "channel" -> "Channels"
+        else -> "Chats"
+    }
+
+    override fun normalizeAccountName(raw: String?): String? =
+        raw?.trim()?.lowercase(Locale.US)?.replace(Regex("""\s+"""), " ")?.takeIf { it.length >= 2 }
+
+    override fun verifyAccountHeader(targetAccount: String, snapshot: ExactFindScreenSnapshot): Boolean =
+        AutoFindMatcher.isWhatsAppConversationOpen(targetAccount, snapshot.visibleTexts, snapshot.viewIds) ||
+            defaultVerifyAccountHeader(targetAccount, snapshot, listOf("toolbar_title", "chat_title", "action_bar"))
+
+    override fun isSectionTabNode(sectionName: String, text: String, desc: String, viewId: String): Boolean =
+        sectionAliasMatch(sectionName, text, desc, viewId)
+
+    override fun isGridItemNode(contentType: String, text: String, desc: String, viewId: String): Boolean =
+        !ExactFindActionSafety.isForbiddenInteraction(text, desc, viewId)
+
+    override fun isOpenContentScreen(contentType: String, snapshot: ExactFindScreenSnapshot): Boolean =
+        snapshot.viewIds.keys.any {
+            val id = it.lowercase(Locale.US)
+            id.contains("chat_list") || id.contains("toolbar_title") || id.contains("message")
+        }
+}
+
+object MessengerExactAdapter : ExactFindAppAdapter {
+    override val appId = "messenger"
+    override val appLabel = "Messenger"
+    override val packageNames = setOf("com.facebook.orca")
+    override val usesConversationNavigation = true
+    override val knownLimits = listOf(
+        "Messenger chats do not expose public engagement counts.",
+        "View IDs should be verified via live adb uiautomator dumps for your installed Messenger version.",
+    )
+
+    override fun strictSectionFor(contentType: String): String? = "Chats"
+
+    override fun normalizeAccountName(raw: String?): String? =
+        raw?.trim()?.lowercase(Locale.US)?.replace(Regex("""\s+"""), " ")?.takeIf { it.length >= 2 }
+
+    override fun verifyAccountHeader(targetAccount: String, snapshot: ExactFindScreenSnapshot): Boolean =
+        AutoFindMatcher.isWhatsAppConversationOpen(targetAccount, snapshot.visibleTexts, snapshot.viewIds) ||
+            defaultVerifyAccountHeader(targetAccount, snapshot, listOf("toolbar_title", "thread_title"))
+
+    override fun isSectionTabNode(sectionName: String, text: String, desc: String, viewId: String): Boolean =
+        sectionAliasMatch(sectionName, text, desc, viewId)
+
+    override fun isGridItemNode(contentType: String, text: String, desc: String, viewId: String): Boolean =
+        !ExactFindActionSafety.isForbiddenInteraction(text, desc, viewId)
+
+    override fun isOpenContentScreen(contentType: String, snapshot: ExactFindScreenSnapshot): Boolean =
+        !snapshot.isProfileGrid && snapshot.visibleTexts.isNotEmpty()
+}
+
+object SpotifyExactAdapter : ExactFindAppAdapter {
+    override val appId = "spotify"
+    override val appLabel = "Spotify"
+    override val packageNames = setOf("com.spotify.music")
+    override val knownLimits = listOf(
+        "Spotify tracks/episodes expose title, artist, and sometimes play counts instead of likes/comments/shares/reposts.",
+        "View IDs should be verified via live adb uiautomator dumps for your installed Spotify version.",
+    )
+
+    override fun strictSectionFor(contentType: String): String? = when (contentType.lowercase(Locale.US)) {
+        "podcast", "episode" -> "Episodes"
+        else -> "Tracks"
+    }
+
+    override fun normalizeAccountName(raw: String?): String? = defaultNormalizeAccount(raw)
+
+    override fun verifyAccountHeader(targetAccount: String, snapshot: ExactFindScreenSnapshot): Boolean =
+        defaultVerifyAccountHeader(targetAccount, snapshot, listOf("artist", "subtitle", "creator", "header"))
+
+    override fun isSectionTabNode(sectionName: String, text: String, desc: String, viewId: String): Boolean =
+        sectionAliasMatch(sectionName, text, desc, viewId, listOf("Popular", "Songs", "Releases"))
+
+    override fun isGridItemNode(contentType: String, text: String, desc: String, viewId: String): Boolean =
+        !ExactFindActionSafety.isForbiddenInteraction(text, desc, viewId)
+
+    override fun isOpenContentScreen(contentType: String, snapshot: ExactFindScreenSnapshot): Boolean =
+        snapshot.viewIds.keys.any {
+            val id = it.lowercase(Locale.US)
+            id.contains("track_title") || id.contains("song_title") || id.contains("now_playing")
+        }
+}
+
+class GenericExactAdapter(
+    override val appLabel: String,
+    packageName: String?,
+) : ExactFindAppAdapter {
+    override val appId: String = appLabel.lowercase(Locale.US).replace(Regex("""[^a-z0-9]+"""), "_").ifBlank { "generic" }
+    override val packageNames: Set<String> = packageName?.takeIf { it.isNotBlank() }?.let { setOf(it) } ?: emptySet()
+    override val knownLimits = listOf(
+        "$appLabel uses the shared 6-step exact-find adapter; tab names and count visibility depend on the app's UI.",
+        "Share live adb uiautomator dumps for $appLabel if you want dedicated view IDs added.",
+    )
+
+    override fun strictSectionFor(contentType: String): String? = when (contentType.lowercase(Locale.US)) {
+        "reel", "short" -> "Reels"
+        "video" -> "Videos"
+        "post", "photo", "carousel", "article", "document", "item", "page" -> "Posts"
+        "pin" -> "Created"
+        "chat" -> "Chats"
+        "channel", "status" -> "Updates"
+        "community" -> "Communities"
+        "story" -> null
+        else -> "Posts"
+    }
+
+    override fun normalizeAccountName(raw: String?): String? = defaultNormalizeAccount(raw)
+
+    override fun verifyAccountHeader(targetAccount: String, snapshot: ExactFindScreenSnapshot): Boolean =
+        defaultVerifyAccountHeader(targetAccount, snapshot, listOf("username", "profile_name", "author_name", "toolbar_title", "header", "title"))
+
+    override fun isSectionTabNode(sectionName: String, text: String, desc: String, viewId: String): Boolean {
+        val aliases = when (sectionName.lowercase(Locale.US)) {
+            "reels" -> listOf("Shorts", "Clips")
+            "posts" -> listOf("Activity", "Feed")
+            else -> emptyList()
+        }
+        return sectionAliasMatch(sectionName, text, desc, viewId, aliases)
+    }
+
+    override fun isGridItemNode(contentType: String, text: String, desc: String, viewId: String): Boolean {
+        if (ExactFindActionSafety.isForbiddenInteraction(text, desc, viewId)) return false
+        return AutoFindMatcher.isGridThumbnailLabel(contentType, text, desc, viewId)
+    }
+
+    override fun isOpenContentScreen(contentType: String, snapshot: ExactFindScreenSnapshot): Boolean =
+        !snapshot.isProfileGrid && (snapshot.liveEngagement != null && !snapshot.liveEngagement.isEmpty())
+}
+
 object ExactFindPipeline {
     private val relativeDateRegex = Regex(
         """\b(\d+\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks|mo|month|months|y|yr|yrs|year|years)\s+ago)\b""",
@@ -673,6 +991,39 @@ object ExactFindPipeline {
             if (trimmed.isEmpty() || trimmed.length > 80) continue
             relativeDateRegex.find(trimmed)?.groupValues?.getOrNull(1)?.let { return it }
             calendarDateRegex.find(trimmed)?.groupValues?.getOrNull(1)?.let { return it }
+        }
+        return null
+    }
+
+    private val durationClockRegex = Regex("""^\d{1,2}:\d{2}(?::\d{2})?$""")
+    private val gridViewIdHints = listOf("view_count", "views_count", "play_count", "clips_view", "reel_view", "clips_play", "reel_play", "video_views")
+
+    /**
+     * Reads a Reel/Short/Video grid tile's view count from explicit view IDs, inline "X views/plays"
+     * text, or a standalone compact/Indian count badge (ignoring clock durations like "0:42").
+     */
+    fun extractGridViewCount(texts: List<String>, viewIds: Map<String, String> = emptyMap()): Pair<Long, String>? {
+        val full = EngagementMetricsRules.extractFromLinesAndViewIds(texts, viewIds, texts)
+        if (full.views != null) {
+            return full.views to (full.viewsRaw ?: full.views.toString())
+        }
+        for ((rawId, rawVal) in viewIds) {
+            val id = rawId.lowercase(Locale.US)
+            if (gridViewIdHints.any { id.contains(it) }) {
+                val trimmed = rawVal.trim()
+                if (!durationClockRegex.matches(trimmed)) {
+                    EngagementMetricsRules.extractBareCount(trimmed)?.let { return it }
+                }
+            }
+        }
+        for (raw in texts) {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || trimmed.length > 24 || durationClockRegex.matches(trimmed)) continue
+            if (trimmed.contains('%') || trimmed.startsWith('$') || trimmed.startsWith('₹')) continue
+            // Bare count on a video/reel thumbnail (e.g. "12.4K", "1.5 lakh", "3M").
+            EngagementMetricsRules.extractBareCount(trimmed)?.let { (n, label) ->
+                if (n >= 0L) return n to label
+            }
         }
         return null
     }

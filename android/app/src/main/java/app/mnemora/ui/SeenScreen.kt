@@ -1545,20 +1545,12 @@ fun ScreenItemDetailDialog(
                                 !activeItem.title.isNullOrBlank() ||
                                 !activeItem.caption.isNullOrBlank()
                             ) {
-                                val exactAdapter = ExactFindAdapterRegistry.forApp(activeItem.packageName, activeItem.appLabel)
-                                val strictSection = exactAdapter?.strictSectionFor(activeItem.contentType)
-                                val strictHint = if (exactAdapter != null) {
-                                    if (strictSection != null) {
-                                        "Strict path: Account header -> $strictSection only (no fallback sections)"
-                                    } else {
-                                        "No dedicated section for ${activeItem.appLabel} ${activeItem.contentType}"
-                                    }
+                                val exactAdapter = ExactFindAdapterRegistry.forAppOrDefault(activeItem.packageName, activeItem.appLabel)
+                                val strictSection = exactAdapter.strictSectionFor(activeItem.contentType)
+                                val strictHint = if (strictSection != null) {
+                                    "Strict path: Account header -> $strictSection only -> Views/Likes/Shares/Comments/Reposts"
                                 } else {
-                                    app.mnemora.domain.AutoFindMatcher.describeStrategyHint(
-                                        appLabel = activeItem.appLabel,
-                                        contentType = activeItem.contentType,
-                                        caption = activeItem.caption,
-                                    )
+                                    "No dedicated section for ${activeItem.appLabel} ${activeItem.contentType}"
                                 }
                                 Text(
                                     text = strictHint,

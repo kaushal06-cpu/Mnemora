@@ -398,7 +398,8 @@ object EngagementMetricsRules {
             if (views == null && (
                     id.contains("view_count") || id.contains("views_count") || id.contains("play_count") ||
                         id.contains("video_views") || id.contains("reel_view") || id.contains("clips_view") ||
-                        id.contains("metadata_views")
+                        id.contains("clips_play") || id.contains("reel_play") || id.contains("video_view_count") ||
+                        id.contains("metadata_views") || id.contains("watch_count")
                     )
             ) {
                 views = extractBareCount(value) ?: matchFirst(value, viewsPatterns)

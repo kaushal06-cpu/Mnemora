@@ -790,7 +790,7 @@ class MnemoraAccessibilityService : AccessibilityService() {
     companion object {
         private const val USAGE_SYNC_INTERVAL_MS = 5 * 60_000L
         private val ENGAGEMENT_ORDERED_APPS = setOf(
-            "Instagram", "YouTube", "TikTok", "Facebook", "Threads", "LinkedIn", "X", "Reddit",
+            "Instagram", "YouTube", "TikTok", "Facebook", "Threads", "LinkedIn", "X", "Reddit", "Pinterest", "Quora",
         )
         private const val CONTENT_THROTTLE_MS = 20L
         private const val AUTO_FIND_THROTTLE_MS = 25L

@@ -88,6 +88,8 @@ object AutoFindController {
         var waAttempts: Int = 0,
         var accountVerified: Boolean = false,
         var sectionOpened: Boolean = false,
+        var seenGridTileSignatures: MutableSet<String> = mutableSetOf(),
+        var gridScrollCount: Int = 0,
         var lastFingerprint: String? = null,
         var stuckScrollCount: Int = 0,
         val seenFingerprints: MutableSet<String> = mutableSetOf(),
@@ -243,14 +245,77 @@ object AutoFindController {
         return true
     }
 
+    private fun startConversationChat(
+        context: Context,
+        adapter: ExactFindAppAdapter,
+        contactName: String,
+        messageSnippet: String?,
+        packageName: String?,
+        contentType: String,
+    ): Boolean {
+        if (adapter.appId == "whatsapp") {
+            return startWhatsAppChat(
+                context = context,
+                contactName = contactName,
+                messageSnippet = messageSnippet,
+                packageName = packageName,
+                contentType = contentType,
+            )
+        }
+        val cleanContact = contactName.trim()
+        val pkg = packageName?.takeIf { it.isNotBlank() && it != "app.mnemora" }
+            ?: adapter.packageNames.firstOrNull()
+        IntentLaunchers.copyToClipboard(context, "Mnemora chat", cleanContact, toastMessage = null)
+        if (!PermissionHelpers.isAccessibilityServiceEnabled(context)) {
+            showToast(context, "Copied \"$cleanContact\" — turn on Accessibility to open chats automatically.")
+            return IntentLaunchers.openApp(context, pkg, adapter.appLabel)
+        }
+        val nowMs = System.currentTimeMillis()
+        val target = AutoFindTarget(
+            packageName = pkg,
+            appLabel = adapter.appLabel,
+            contentType = contentType,
+            accountOrChannel = cleanContact,
+            title = cleanContact,
+            caption = messageSnippet,
+            targetEngagement = null,
+            searchQuery = cleanContact,
+            profileUrl = null,
+            capturedAtMs = nowMs,
+        )
+        synchronized(lock) {
+            clearPendingSettle()
+            logRecorder.clear()
+            active = Session(
+                target = target,
+                adapter = adapter,
+                expectedPackage = pkg,
+                step = Step.WHATSAPP_FIND_CHAT,
+                startedAtMs = nowMs,
+                strictSection = adapter.strictSectionFor(contentType) ?: "Chats",
+                lastActionMs = nowMs,
+            )
+            _isRunning.value = true
+            _lastBestCandidate.value = null
+            _statusMessage.value = "Opening ${adapter.appLabel} chat with $cleanContact…"
+        }
+        logStep(ExactFindStep.OPEN_APP_AND_ACCOUNT, "start_conversation", "app=${adapter.appLabel} contact=$cleanContact")
+        val opened = IntentLaunchers.openApp(context, pkg, adapter.appLabel)
+        if (!opened) {
+            cancel(context, "Could not open ${adapter.appLabel}.")
+            return false
+        }
+        return true
+    }
+
     fun start(context: Context, target: AutoFindTarget): Boolean {
-        val isWhatsApp = target.appLabel.equals("WhatsApp", ignoreCase = true) ||
-            target.packageName in setOf("com.whatsapp", "com.whatsapp.w4b")
-        if (isWhatsApp) {
+        val adapter = ExactFindAdapterRegistry.forAppOrDefault(target.packageName, target.appLabel)
+        if (adapter.usesConversationNavigation) {
             val contact = target.primaryAccountQuery() ?: target.title ?: target.effectiveSearchQuery()
             if (!contact.isNullOrBlank()) {
-                return startWhatsAppChat(
+                return startConversationChat(
                     context = context,
+                    adapter = adapter,
                     contactName = contact,
                     messageSnippet = target.caption,
                     packageName = target.packageName,
@@ -269,9 +334,8 @@ object AutoFindController {
             return false
         }
 
-        val adapter = ExactFindAdapterRegistry.forApp(target.packageName, target.appLabel)
-        val strictSection = adapter?.strictSectionFor(target.contentType)
-        if (adapter != null && strictSection == null) {
+        val strictSection = adapter.strictSectionFor(target.contentType)
+        if (strictSection == null) {
             val reason = "${adapter.appLabel} does not have a dedicated reopenable section for \"${target.contentType}\"."
             logRecorder.clear()
             logStep(ExactFindStep.READ_CONTENT_TYPE, "unsupported_section", reason, rejectionReason = "no_section_for_content_type")
@@ -553,22 +617,34 @@ object AutoFindController {
         )
 
         val targetAccount = session.target.primaryAccountQuery()
-        if (!session.accountVerified && targetAccount != null) {
-            val verifiedNow = session.adapter?.verifyAccountHeader(targetAccount, snapshot)
-                ?: AutoFindMatcher.accountMatchesLabel(targetAccount, combinedTexts.take(8).joinToString(" "))
-            if (verifiedNow) {
-                session.accountVerified = true
-                logStep(ExactFindStep.OPEN_APP_AND_ACCOUNT, "account_verified", "account=$targetAccount")
-            }
+        val headerMatchesNow = if (targetAccount != null) {
+            session.adapter?.verifyAccountHeader(targetAccount, snapshot)
+                ?: AutoFindMatcher.accountMatchesLabel(targetAccount, combinedTexts.take(18).joinToString(" "))
+        } else {
+            false
+        }
+        if (!session.accountVerified && targetAccount != null && headerMatchesNow) {
+            session.accountVerified = true
+            logStep(ExactFindStep.OPEN_APP_AND_ACCOUNT, "account_verified", "account=$targetAccount")
         }
 
         val isOpenContent = session.adapter?.isOpenContentScreen(session.target.contentType, snapshot)
             ?: (!isProfileGrid && liveEng != null && !liveEng.isEmpty())
 
+        // Step 6 safety: on an open reel/post screen, if a different creator's @handle clearly appears
+        // in the top header area, treat this screen as unverified so suggested reels never false-match.
+        val openScreenConflictingAuthor = isOpenContent && targetAccount != null && !headerMatchesNow &&
+            hasConflictingTopHandle(targetAccount, snapshot.orderedLines)
+        val effectiveAccountVerified = when {
+            openScreenConflictingAuthor -> false
+            targetAccount == null -> true
+            else -> session.accountVerified
+        }
+
         val comparison = ExactFindPipeline.compareCandidate(
             target = session.target,
             snapshot = snapshot,
-            accountVerified = session.accountVerified,
+            accountVerified = effectiveAccountVerified,
         )
         if (comparison.score > session.bestScore || (comparison.score == session.bestScore && comparison.matchedCount > 0)) {
             session.bestScore = comparison.score
@@ -582,7 +658,14 @@ object AutoFindController {
         if (isOpenContent && session.sectionOpened && fingerprint !in session.seenFingerprints) {
             session.seenFingerprints.add(fingerprint)
             val compLine = EngagementMetricsRules.formatComparison(session.target.targetEngagement, liveEng)
-            if (comparison.isCandidateFit) {
+            if (openScreenConflictingAuthor) {
+                logStep(
+                    ExactFindStep.OPEN_AND_VERIFY,
+                    "candidate_rejected",
+                    compLine.ifBlank { combinedTexts.take(3).joinToString(" | ").take(120) },
+                    rejectionReason = "wrong_account_on_open_screen",
+                )
+            } else if (comparison.isCandidateFit) {
                 val choice = AutoFindCandidateChoice(
                     label = targetAccount ?: session.target.appLabel,
                     captionSnippet = combinedTexts.firstOrNull { it.length >= 12 }?.take(140),
@@ -593,12 +676,8 @@ object AutoFindController {
                 )
                 session.verifiedCandidates.add(choice to comparison)
                 logStep(ExactFindStep.OPEN_AND_VERIFY, "candidate_verified", "count=${session.verifiedCandidates.size} $compLine")
-                // Immediately accept a single verified item when all saved counts matched strictly.
                 val targetMetricCount = session.target.targetEngagement?.metricCount() ?: 0
-                if (session.verifiedCandidates.size == 1 &&
-                    comparison.mismatchCount == 0 &&
-                    (targetMetricCount == 0 || comparison.matchedCount >= minOf(2, targetMetricCount))
-                ) {
+                if (session.verifiedCandidates.size == 1 && comparison.isStrongImmediateMatch(targetMetricCount)) {
                     finishWithOutcome(service, session, ExactFindStep.OPEN_AND_VERIFY, "")
                     return true
                 }
@@ -615,7 +694,7 @@ object AutoFindController {
         val acted = when (session.step) {
             Step.OPEN_SEARCH -> handleOpenSearch(service, root, session)
             Step.TYPE_QUERY -> handleTypeQuery(service, root, session)
-            Step.SELECT_ACCOUNT -> handleSelectAccount(root, session)
+            Step.SELECT_ACCOUNT -> handleSelectAccount(service, root, session)
             Step.SELECT_TAB -> handleSelectTab(service, root, session, isProfileGrid)
             Step.OPEN_FIRST_ITEM -> handleOpenFirstItem(service, root, session, isProfileGrid, liveEng)
             Step.SCAN_AND_SCROLL -> handleScanAndScroll(service, root, session, combinedTexts, liveEng, isProfileGrid)
@@ -654,16 +733,23 @@ object AutoFindController {
         }
 
         // 2. Already inside the exact chat or channel conversation!
-        if (AutoFindMatcher.isWhatsAppConversationOpen(contact, visibleTexts, viewIds)) {
+        val convApp = session.target.appLabel.ifBlank { "WhatsApp" }
+        val isConvOpen = if (session.adapter != null) {
+            val snap = ExactFindScreenSnapshot(visibleTexts = visibleTexts, viewIds = viewIds)
+            session.adapter.verifyAccountHeader(contact, snap)
+        } else {
+            AutoFindMatcher.isWhatsAppConversationOpen(contact, visibleTexts, viewIds)
+        }
+        if (isConvOpen) {
             session.accountVerified = true
             val tabLabel = when {
                 session.waCommunitiesTabTapped -> "Communities"
                 session.waUpdatesTabTapped -> "Updates"
-                else -> "Chats"
+                else -> session.strictSection ?: "Chats"
             }
-            logStep(ExactFindStep.OPEN_AND_VERIFY, "whatsapp_verified", "contact=$contact section=$tabLabel")
+            logStep(ExactFindStep.OPEN_AND_VERIFY, "conversation_verified", "app=$convApp contact=$contact section=$tabLabel")
             _lastBestCandidate.value = AutoFindCandidateSummary(
-                appLabel = "WhatsApp",
+                appLabel = convApp,
                 contentType = session.target.contentType,
                 tabName = tabLabel,
                 matchedFields = listOf("contact"),
@@ -674,16 +760,16 @@ object AutoFindController {
                 exactMatch = true,
                 adapterLimits = session.adapter?.knownLimits.orEmpty(),
             )
-            cancel(service, "Opened WhatsApp: $contact")
+            cancel(service, "Opened $convApp: $contact")
             return true
         }
 
         session.waAttempts++
         if (session.waAttempts > 26) {
-            val reason = "Could not find \"$contact\" automatically — name copied, paste in WhatsApp search."
-            logStep(ExactFindStep.OPEN_APP_AND_ACCOUNT, "whatsapp_not_found", reason, rejectionReason = "chat_not_found")
+            val reason = "Could not find \"$contact\" automatically — name copied, paste in $convApp search."
+            logStep(ExactFindStep.OPEN_APP_AND_ACCOUNT, "conversation_not_found", reason, rejectionReason = "chat_not_found")
             _lastBestCandidate.value = AutoFindCandidateSummary(
-                appLabel = "WhatsApp",
+                appLabel = convApp,
                 contentType = session.target.contentType,
                 tabName = session.strictSection,
                 matchedFields = emptyList(),
@@ -1086,6 +1172,7 @@ object AutoFindController {
     }
 
     private fun handleSelectAccount(
+        service: AccessibilityService,
         root: AccessibilityNodeInfo,
         session: Session,
     ): Boolean {
@@ -1094,11 +1181,63 @@ object AutoFindController {
             session.step = Step.SELECT_TAB
             return false
         }
-        _statusMessage.value = "Opening account $account…"
-        val matchNode = findFirstMatchingNode(root) { node ->
+        _statusMessage.value = "Step 1: Opening account $account…"
+        val dm = service.resources.displayMetrics
+        val minTopY = (dm.heightPixels * 0.13f).toInt()
+        val rect = Rect()
+
+        val accountRowIdHints = listOf(
+            "row_search_user_username",
+            "search_user",
+            "channel_name",
+            "channel_handle",
+            "actor_name",
+            "profile_name",
+            "user_name",
+            "username",
+            "entity_title",
+            "subreddit_name",
+            "pinner_name",
+            "creator_name",
+        )
+
+        fun isSearchSuggestionOrChrome(node: AccessibilityNodeInfo): Boolean {
             val isEditable = node.isEditable ||
                 node.className?.toString()?.contains("EditText", ignoreCase = true) == true
-            if (isEditable) return@findFirstMatchingNode false
+            if (isEditable) return true
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val id = node.viewIdResourceName.orEmpty().lowercase()
+            val tLow = text.lowercase()
+            val dLow = desc.lowercase()
+            if (tLow.startsWith("search ") || dLow.startsWith("search ") ||
+                tLow.startsWith("see all") || dLow.startsWith("see all") ||
+                tLow.contains("results for") || dLow.contains("results for") ||
+                tLow == "recent" || id.contains("search_src_text") ||
+                id.contains("search_bar") || id.contains("toolbar_title") ||
+                id.contains("search_suggestion") || id.contains("query_suggestion")
+            ) {
+                return true
+            }
+            if (ExactFindActionSafety.isForbiddenInteraction(text, desc, id)) return true
+            runCatching { node.getBoundsInScreen(rect) }
+            if (rect.height() <= 0 || rect.top < minTopY) return true
+            return false
+        }
+
+        // 1. Prefer explicit profile/channel/user result rows.
+        val preferredNode = findFirstMatchingNode(root) { node ->
+            if (isSearchSuggestionOrChrome(node)) return@findFirstMatchingNode false
+            val id = node.viewIdResourceName.orEmpty().lowercase()
+            if (accountRowIdHints.none { id.contains(it) }) return@findFirstMatchingNode false
+            val text = node.text?.toString().orEmpty()
+            val desc = node.contentDescription?.toString().orEmpty()
+            AutoFindMatcher.accountMatchesLabel(account, text) ||
+                AutoFindMatcher.accountMatchesLabel(account, desc)
+        }
+        // 2. Fallback to any visible non-suggestion row strictly below the search bar.
+        val matchNode = preferredNode ?: findFirstMatchingNode(root) { node ->
+            if (isSearchSuggestionOrChrome(node)) return@findFirstMatchingNode false
             val text = node.text?.toString().orEmpty()
             val desc = node.contentDescription?.toString().orEmpty()
             AutoFindMatcher.accountMatchesLabel(account, text) ||
@@ -1117,7 +1256,7 @@ object AutoFindController {
             }
         }
         session.accountSelectAttempts++
-        if (session.accountSelectAttempts >= 4) {
+        if (session.accountSelectAttempts >= 5) {
             logStep(ExactFindStep.OPEN_APP_AND_ACCOUNT, "account_not_found", "account=$account", rejectionReason = "account_not_found")
             session.step = Step.SELECT_TAB
         }
@@ -1134,8 +1273,8 @@ object AutoFindController {
         val expectedAccount = session.target.primaryAccountQuery()
         if (expectedAccount != null && !session.accountVerified) {
             session.accountVerifyAttempts++
-            _statusMessage.value = "Verifying account $expectedAccount…"
-            if (session.accountVerifyAttempts >= 5) {
+            _statusMessage.value = "Step 1: Verifying account $expectedAccount…"
+            if (session.accountVerifyAttempts >= 8) {
                 finishWithOutcome(
                     service,
                     session,
@@ -1163,13 +1302,16 @@ object AutoFindController {
             val t = node.text?.toString()?.trim().orEmpty()
             val d = node.contentDescription?.toString()?.trim().orEmpty()
             val id = node.viewIdResourceName.orEmpty()
-            if (ExactFindActionSafety.isForbiddenInteraction(t, d, id)) return@findFirstMatchingNode false
+            if (ExactFindActionSafety.isForbiddenInteraction(t, d, id, allowNavigationTabLabel = true)) {
+                return@findFirstMatchingNode false
+            }
             session.adapter?.isSectionTabNode(wantedSection, t, d, id)
                 ?: AutoFindMatcher.isTabNodeMatchingName(wantedSection, t, d, id)
         }
         if (tabNode != null) {
+            val alreadySelected = runCatching { tabNode.isSelected }.getOrDefault(false)
             val clicked = try {
-                performClickOrParent(tabNode)
+                if (alreadySelected) true else performClickOrParent(tabNode, allowNavigationTabLabel = true)
             } finally {
                 if (tabNode !== root) runCatching { tabNode.recycle() }
             }
@@ -1177,16 +1319,22 @@ object AutoFindController {
                 session.sectionOpened = true
                 session.tabSelectAttempts = 0
                 session.openItemAttempts = 0
+                session.gridScrollCount = 0
+                session.seenGridTileSignatures.clear()
                 session.totalScrollCount = 0
                 session.stuckScrollCount = 0
                 session.lastFingerprint = null
                 session.step = Step.OPEN_FIRST_ITEM
-                logStep(ExactFindStep.OPEN_SECTION, "opened_section", "section=$wantedSection")
-                return true
+                logStep(
+                    ExactFindStep.OPEN_SECTION,
+                    if (alreadySelected) "section_already_selected" else "opened_section",
+                    "section=$wantedSection",
+                )
+                return !alreadySelected
             }
         }
         session.tabSelectAttempts++
-        if (session.tabSelectAttempts >= 4) {
+        if (session.tabSelectAttempts >= 7) {
             // Strict rule: do NOT search other sections as fallback.
             finishWithOutcome(
                 service,
@@ -1210,9 +1358,38 @@ object AutoFindController {
             return false
         }
         val tabLabel = session.strictSection ?: session.target.contentType
-        _statusMessage.value = "Step 4: Shortlisting items in $tabLabel…"
+        _statusMessage.value = "Step 4: Shortlisting items in $tabLabel (views first)…"
 
         val dm = service.resources.displayMetrics
+        // 1. Real Step 4 shortlisting: inspect visible grid tiles for saved views / likes / caption.
+        val shortlistResult = findBestGridTileByViewsAndCaption(root, session, dm.widthPixels, dm.heightPixels)
+        if (shortlistResult.bestMatch != null) {
+            val tile = shortlistResult.bestMatch
+            val clicked = try {
+                performClickOrParent(tile)
+            } finally {
+                if (tile !== root) runCatching { tile.recycle() }
+            }
+            if (clicked) {
+                logStep(ExactFindStep.SHORTLIST_ITEMS, "opened_ranked_tile", "section=$tabLabel detail=${shortlistResult.detail}")
+                session.step = Step.SCAN_AND_SCROLL
+                return true
+            }
+        } else if (shortlistResult.gridHasViewCounts &&
+            session.target.targetEngagement?.views != null &&
+            session.gridScrollCount < 5
+        ) {
+            // Grid visibly shows view counts and none matched saved views yet — scroll the grid first!
+            session.gridScrollCount++
+            logStep(
+                ExactFindStep.SHORTLIST_ITEMS,
+                "scroll_grid_for_views",
+                "section=$tabLabel scroll=${session.gridScrollCount}/5 seenTiles=${session.seenGridTileSignatures.size}",
+            )
+            return dispatchVerticalSwipeUp(service, dm.widthPixels, dm.heightPixels)
+        }
+
+        // 2. Fallback to text/caption matching rows (e.g., YouTube Videos, LinkedIn Posts, Reddit Posts).
         val matchedCard = findBestMatchingContentCard(root, session.target, dm.widthPixels, dm.heightPixels)
         if (matchedCard != null) {
             val clicked = try {
@@ -1227,6 +1404,7 @@ object AutoFindController {
             }
         }
 
+        // 3. If the grid hides views (or after scrolling grid), open items in this strict section sequentially.
         val labeledThumb = findFirstMatchingNode(root) { node ->
             val t = node.text?.toString()?.trim().orEmpty()
             val d = node.contentDescription?.toString()?.trim().orEmpty()
@@ -1542,11 +1720,186 @@ object AutoFindController {
         return best
     }
 
-    private fun performClickOrParent(node: AccessibilityNodeInfo): Boolean {
+    private data class GridShortlistResult(
+        val bestMatch: AccessibilityNodeInfo?,
+        val gridHasViewCounts: Boolean,
+        val detail: String,
+    )
+
+    private fun hasConflictingTopHandle(targetAccount: String, orderedLines: List<String>): Boolean {
+        val normTarget = AutoFindMatcher.normalizeHandle(targetAccount)?.removePrefix("@") ?: return false
+        val atRegex = Regex("""(?<![a-zA-Z0-9._%+-])@[a-zA-Z0-9._]{2,40}""")
+        return orderedLines.take(12).any { line ->
+            val found = atRegex.find(line)?.value?.removePrefix("@")?.lowercase()
+            found != null && found != normTarget
+        }
+    }
+
+    /**
+     * Collects visible clickable grid/list tiles, reads each tile's own subtree view count / likes /
+     * caption, and ranks them with [ExactFindPipeline.rankShortlist] (views first).
+     */
+    private fun findBestGridTileByViewsAndCaption(
+        root: AccessibilityNodeInfo,
+        session: Session,
+        screenW: Int,
+        screenH: Int,
+    ): GridShortlistResult {
+        val tileNodes = mutableListOf<Pair<AccessibilityNodeInfo, Boolean>>()
+        val shortlistItems = mutableListOf<app.mnemora.domain.ExactFindShortlistItem>()
+        val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Boolean>>()
+        queue.addLast(root to true)
+        val rect = Rect()
+        val minY = (screenH * 0.22f).toInt()
+        val maxY = (screenH * 0.90f).toInt()
+        val minW = (screenW * 0.16f).toInt()
+        val maxW = screenW
+        var visited = 0
+        var gridHasViews = false
+
+        while (queue.isNotEmpty() && visited < MAX_NODES && tileNodes.size < 24) {
+            val (node, isRoot) = queue.removeFirst()
+            visited++
+            var kept = false
+            val eligible = !isRoot && runCatching {
+                !node.isPassword && !node.isEditable && node.isClickable && node.isVisibleToUser
+            }.getOrDefault(false)
+            if (eligible) {
+                node.getBoundsInScreen(rect)
+                val w = rect.width()
+                val h = rect.height()
+                val sizeOk = w in minW..maxW && h in minW..(screenH * 0.55f).toInt() &&
+                    rect.top >= minY && rect.bottom <= maxY
+                if (sizeOk) {
+                    val t = node.text?.toString().orEmpty()
+                    val d = node.contentDescription?.toString().orEmpty()
+                    val id = node.viewIdResourceName.orEmpty()
+                    if (!AutoFindMatcher.isForbiddenTabLabel(t) &&
+                        !AutoFindMatcher.isForbiddenTabLabel(d) &&
+                        !ExactFindActionSafety.isForbiddenInteraction(t, d, id)
+                    ) {
+                        val subTexts = mutableListOf<String>()
+                        val subIds = LinkedHashMap<String, String>()
+                        collectSubtreeCompact(node, subTexts, subIds, 24)
+                        val gridViews = ExactFindPipeline.extractGridViewCount(subTexts, subIds)
+                        if (gridViews != null) gridHasViews = true
+                        val subEng = EngagementMetricsRules.extractFromLinesAndViewIds(subTexts, subIds, subTexts)
+                            .let { base ->
+                                if (base.views == null && gridViews != null) {
+                                    base.copy(views = gridViews.first, viewsRaw = gridViews.second)
+                                } else {
+                                    base
+                                }
+                            }
+                            .takeUnless { it.isEmpty() }
+                        val sig = "${gridViews?.second ?: ""}|${subTexts.joinToString("|").take(120)}"
+                        if (sig.isNotBlank() && sig !in session.seenGridTileSignatures &&
+                            (gridViews != null || subTexts.any { it.length >= 6 })
+                        ) {
+                            session.seenGridTileSignatures.add(sig)
+                            tileNodes.add(node to false)
+                            shortlistItems.add(
+                                app.mnemora.domain.ExactFindShortlistItem(
+                                    fingerprint = sig,
+                                    label = subTexts.firstOrNull().orEmpty(),
+                                    captionSnippet = subTexts.joinToString(" ").take(140),
+                                    engagement = subEng,
+                                    postedDateText = ExactFindPipeline.extractPostedDateText(subTexts),
+                                    rankScore = 0.0,
+                                ),
+                            )
+                            kept = true
+                        }
+                    }
+                }
+            }
+            if (!kept) {
+                val count = runCatching { node.childCount }.getOrDefault(0)
+                for (i in 0 until count) {
+                    if (queue.size + visited >= MAX_NODES * 2) break
+                    val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+                    queue.addLast(child to false)
+                }
+            }
+            if (!isRoot && !kept) runCatching { node.recycle() }
+        }
+        while (queue.isNotEmpty()) {
+            val (left, leftRoot) = queue.removeFirst()
+            if (!leftRoot) runCatching { left.recycle() }
+        }
+
+        if (shortlistItems.isEmpty()) {
+            tileNodes.forEach { (n, isR) -> if (!isR) runCatching { n.recycle() } }
+            return GridShortlistResult(null, gridHasViews, "no_tiles")
+        }
+
+        val ranked = ExactFindPipeline.rankShortlist(session.target, shortlistItems)
+        val top = ranked.firstOrNull()
+        val hasPositiveSignal = top != null && top.rankScore >= 4.0
+        val winnerIdx = if (hasPositiveSignal) {
+            shortlistItems.indexOfFirst { it.fingerprint == top!!.fingerprint }
+        } else {
+            -1
+        }
+        val winner = if (winnerIdx in tileNodes.indices) tileNodes[winnerIdx].first else null
+        tileNodes.forEachIndexed { idx, (n, isR) ->
+            if (idx != winnerIdx && !isR) runCatching { n.recycle() }
+        }
+        val detail = if (top != null) {
+            "views=${top.engagement?.viewsRaw ?: "unknown"} score=${"%.1f".format(top.rankScore)}"
+        } else {
+            "none"
+        }
+        return GridShortlistResult(winner, gridHasViews, detail)
+    }
+
+    private fun collectSubtreeCompact(
+        tileRoot: AccessibilityNodeInfo,
+        texts: MutableList<String>,
+        viewIds: LinkedHashMap<String, String>,
+        maxNodes: Int,
+    ) {
+        val stack = ArrayDeque<Pair<AccessibilityNodeInfo, Boolean>>()
+        stack.addLast(tileRoot to true)
+        var visited = 0
+        while (stack.isNotEmpty() && visited < maxNodes) {
+            val (n, isR) = stack.removeLast()
+            visited++
+            try {
+                val t = runCatching { n.text?.toString()?.trim() }.getOrNull()
+                val d = runCatching { n.contentDescription?.toString()?.trim() }.getOrNull()
+                val id = runCatching { n.viewIdResourceName }.getOrNull()
+                if (!t.isNullOrEmpty()) {
+                    texts.add(t)
+                    if (!id.isNullOrBlank() && !viewIds.containsKey(id)) viewIds[id] = t
+                }
+                if (!d.isNullOrEmpty() && d != t) {
+                    texts.add(d)
+                    if (!id.isNullOrBlank() && !viewIds.containsKey("$id#desc")) viewIds["$id#desc"] = d
+                }
+                val c = runCatching { n.childCount }.getOrDefault(0)
+                for (i in c - 1 downTo 0) {
+                    val ch = runCatching { n.getChild(i) }.getOrNull() ?: continue
+                    stack.addLast(ch to false)
+                }
+            } finally {
+                if (!isR) runCatching { n.recycle() }
+            }
+        }
+        while (stack.isNotEmpty()) {
+            val (left, isR) = stack.removeLast()
+            if (!isR) runCatching { left.recycle() }
+        }
+    }
+
+    private fun performClickOrParent(
+        node: AccessibilityNodeInfo,
+        allowNavigationTabLabel: Boolean = false,
+    ): Boolean {
         val selfText = node.text?.toString().orEmpty()
         val selfDesc = node.contentDescription?.toString().orEmpty()
         val selfId = node.viewIdResourceName.orEmpty()
-        if (ExactFindActionSafety.isForbiddenInteraction(selfText, selfDesc, selfId)) {
+        if (ExactFindActionSafety.isForbiddenInteraction(selfText, selfDesc, selfId, allowNavigationTabLabel)) {
             Log.w(TAG, "Blocked forbidden click on text='$selfText' desc='$selfDesc' id='$selfId'")
             return false
         }
@@ -1561,7 +1914,7 @@ object AutoFindController {
                 val pText = current.text?.toString().orEmpty()
                 val pDesc = current.contentDescription?.toString().orEmpty()
                 val pId = current.viewIdResourceName.orEmpty()
-                if (ExactFindActionSafety.isForbiddenInteraction(pText, pDesc, pId)) {
+                if (ExactFindActionSafety.isForbiddenInteraction(pText, pDesc, pId, allowNavigationTabLabel)) {
                     next?.recycle()
                     return false
                 }
