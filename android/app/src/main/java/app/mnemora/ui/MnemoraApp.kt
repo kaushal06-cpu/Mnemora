@@ -6,13 +6,8 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -326,15 +321,10 @@ fun MnemoraApp(vm: MnemoraViewModel = viewModel()) {
             color = MaterialTheme.colorScheme.background,
         ) {
             MnemoraSelectionContainer {
-                AnimatedContent(
+                Crossfade(
                     targetState = currentTab,
-                    transitionSpec = {
-                        val forward = targetState.ordinal >= initialState.ordinal
-                        val offset = if (forward) 28 else -28
-                        (fadeIn(tween(180)) + slideInHorizontally(tween(200)) { offset })
-                            .togetherWith(fadeOut(tween(120)) + slideOutHorizontally(tween(160)) { -offset / 2 })
-                    },
-                    label = "tab_smooth_transition",
+                    animationSpec = tween(durationMillis = 160),
+                    label = "tab_crossfade",
                 ) { tab ->
                     when (tab) {
                         LoomTab.TODAY -> Phase1DayBookScreen(
@@ -376,7 +366,6 @@ fun MnemoraApp(vm: MnemoraViewModel = viewModel()) {
                             onOpenFlow = { vm.selectTab(LoomTab.FLOW) },
                             onOpenSeenItems = { vm.openSeenSection("ITEMS") },
                             onOpenSeenAlerts = { vm.openSeenSection("NOTIFICATIONS") },
-                            onOpenRecordings = { vm.openSeenSection("RECORDINGS") },
                         )
 
                         LoomTab.FLOW -> FlowGraphScreen(
@@ -478,7 +467,6 @@ private fun Phase1DayBookScreen(
     onOpenFlow: () -> Unit = {},
     onOpenSeenItems: () -> Unit = {},
     onOpenSeenAlerts: () -> Unit = {},
-    onOpenRecordings: () -> Unit = {},
 ) {
     var newestFirst by remember { mutableStateOf(true) }
     var hideNoise by remember { mutableStateOf(true) }
@@ -609,10 +597,6 @@ private fun Phase1DayBookScreen(
                     accessibilityConnected = health.accessibilityConnected,
                 )
             }
-        }
-
-        item(key = "today-rec-banner") {
-            ScreenRecordingLiveBanner(onOpenRecordings = onOpenRecordings)
         }
 
         item {
@@ -1374,9 +1358,6 @@ private fun Phase1SettingsScreen(
         }
         item {
             AppearanceCard(store = store)
-        }
-        item {
-            ScreenRecordingSettingsCard(context = context)
         }
         item {
             HealthCard(

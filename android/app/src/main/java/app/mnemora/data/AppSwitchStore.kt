@@ -532,13 +532,6 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                 _switches.value = normalized
                 lastError = null
                 emitHealthLocked()
-                ScreenRecordingStore.get(appContext).recordMarkerIfActive(
-                    appLabel = label,
-                    packageName = packageName,
-                    contentType = null,
-                    title = null,
-                    timestampMs = startTimeMs,
-                )
             }
         }
         return true
@@ -592,13 +585,6 @@ class AppSwitchStore private constructor(private val appContext: Context) {
                     .take(1_000)
                 _screenItems.value = updated
                 emitHealthLocked()
-                ScreenRecordingStore.get(appContext).recordMarkerIfActive(
-                    appLabel = enrichedItem.appLabel,
-                    packageName = enrichedItem.packageName,
-                    contentType = enrichedItem.contentType,
-                    title = enrichedItem.title ?: enrichedItem.accountOrChannel ?: enrichedItem.caption?.take(60),
-                    timestampMs = enrichedItem.startTimeMs,
-                )
             }
         }
     }

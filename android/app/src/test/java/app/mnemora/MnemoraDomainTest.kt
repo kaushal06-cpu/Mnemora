@@ -42,12 +42,8 @@ import app.mnemora.domain.QueryIntent
 import app.mnemora.domain.QuestionParser
 import app.mnemora.domain.CapturedNotificationRecord
 import app.mnemora.domain.NotificationCaptureRules
-import app.mnemora.domain.RecordingAppMarker
-import app.mnemora.domain.RecordingQuality
 import app.mnemora.domain.ScreenItemRecord
 import app.mnemora.domain.ScreenItemRules
-import app.mnemora.domain.ScreenRecordingRecord
-import app.mnemora.domain.ScreenRecordingRules
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -2493,41 +2489,5 @@ class MnemoraDomainTest {
         assertFalse(ExactFindActionSafety.isAllowedStoryRingNode("Follow", "", "", isConversationApp = false))
         assertFalse(ExactFindActionSafety.isAllowedStoryRingNode("Send message", "", "com.instagram.android:id/reply_composer", isConversationApp = false))
         assertTrue(ExactFindActionSafety.isForbiddenInteraction("", "Profile photo", "com.whatsapp:id/contact_photo"))
-    }
-
-    @Test
-    fun screenRecordingRulesTimelineAndPruningWork() {
-        // 1. Scaled dimensions preserve aspect ratio and stay even for H.264 encoders.
-        val (w, h) = ScreenRecordingRules.computeScaledSize(1080, 2400, RecordingQuality.BALANCED_720P)
-        assertEquals(0, w % 2)
-        assertEquals(0, h % 2)
-        assertTrue(w <= 720 && h <= 1280)
-
-        // 2. Oldest clips are pruned first while active clip is never deleted.
-        val c1 = ScreenRecordingRecord("r1", "/tmp/r1.mp4", 1_000L, 11_000L, 10_000L, 400L, 720, 1280, 30, "720p")
-        val c2 = ScreenRecordingRecord("r2", "/tmp/r2.mp4", 12_000L, 22_000L, 10_000L, 400L, 720, 1280, 30, "720p")
-        val c3 = ScreenRecordingRecord("r3", "/tmp/r3.mp4", 23_000L, 33_000L, 10_000L, 400L, 720, 1280, 30, "720p")
-        val pruned = ScreenRecordingRules.selectClipsToPrune(listOf(c1, c2, c3), maxBytes = 850L, activeFilePath = "/tmp/r3.mp4")
-        assertEquals(listOf("r1"), pruned.map { it.id })
-
-        // 3. Timestamp seek finds exact clip and clamped offset.
-        val hit = ScreenRecordingRules.findRecordingForTimestamp(listOf(c1, c2, c3), timestampMs = 17_000L)
-        assertNotNull(hit)
-        assertEquals("r2", hit?.recording?.id)
-        assertEquals(5_000L, hit?.offsetMs)
-        assertNull(ScreenRecordingRules.findRecordingForTimestamp(listOf(c1, c2), timestampMs = 99_000L))
-
-        // 4. Marker deduplication avoids spam for identical consecutive screens.
-        val markers = listOf(
-            RecordingAppMarker(offsetMs = 0L, timestampMs = 1_000L, appLabel = "Instagram", packageName = "com.instagram.android", contentType = "reel", title = "Sunset"),
-        )
-        assertFalse(ScreenRecordingRules.shouldAppendMarker(markers, "Instagram", "reel", "Sunset", 2_000L))
-        assertTrue(ScreenRecordingRules.shouldAppendMarker(markers, "Instagram", "reel", "Coffee", 2_500L))
-        assertTrue(ScreenRecordingRules.shouldAppendMarker(markers, "YouTube", "video", "Tutorial", 3_000L))
-
-        // 5. Formatting helpers.
-        assertEquals("0:05", ScreenRecordingRules.formatOffsetClock(5_000L))
-        assertEquals("1:05:09", ScreenRecordingRules.formatOffsetClock(3_909_000L))
-        assertEquals("1.5 MB", ScreenRecordingRules.formatFileSize((1.5 * 1024 * 1024).toLong()))
     }
 }

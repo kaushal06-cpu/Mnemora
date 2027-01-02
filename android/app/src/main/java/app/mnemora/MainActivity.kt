@@ -4,7 +4,6 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color as AndroidColor
-import android.media.projection.MediaProjectionManager
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.SystemBarStyle
@@ -47,11 +46,9 @@ import app.mnemora.capture.CaptureKeepAliveService
 import app.mnemora.capture.EveningSummaryWorker
 import app.mnemora.capture.IntruderCameraCapture
 import app.mnemora.capture.RecognitionWorker
-import app.mnemora.capture.ScreenVideoRecorderService
 import app.mnemora.capture.UpdateCheckWorker
 import app.mnemora.capture.UsageAndMediaImporter
 import app.mnemora.data.AppSwitchStore
-import app.mnemora.data.ScreenRecordingStore
 import app.mnemora.domain.AppPinRules
 import app.mnemora.domain.IntruderAlertRules
 import app.mnemora.ui.CancelableSelectionHost
@@ -94,34 +91,6 @@ class MainActivity : FragmentActivity() {
             } else {
                 lockStatus = "Unlock cancelled — try again."
                 maybeCaptureIntruderAlert(reason = "failed_auth")
-            }
-        }
-    }
-
-    private val screenCaptureConsentLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        if (result.resultCode == RESULT_OK && result.data != null) {
-            ScreenVideoRecorderService.start(this, result.resultCode, result.data!!)
-        } else {
-            ScreenRecordingStore.get(this).updateRuntimeState {
-                it.copy(lastError = "Screen recording cancelled — grant the Android prompt to record.")
-            }
-        }
-    }
-
-    fun requestStartScreenRecording() {
-        val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager ?: run {
-            ScreenRecordingStore.get(this).updateRuntimeState {
-                it.copy(lastError = "Screen recording is not supported on this device.")
-            }
-            return
-        }
-        runCatching {
-            screenCaptureConsentLauncher.launch(mgr.createScreenCaptureIntent())
-        }.onFailure { err ->
-            ScreenRecordingStore.get(this).updateRuntimeState {
-                it.copy(lastError = "Could not open screen capture prompt: ${err.message}")
             }
         }
     }
