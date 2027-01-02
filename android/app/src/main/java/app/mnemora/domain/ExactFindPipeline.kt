@@ -70,6 +70,8 @@ data class ExactFindMetricComparison(
         "reposts" to repostsStatus,
     )
 
+    fun allSixStatuses(): List<Pair<String, MetricCompareStatus>> = orderedStatuses() + ("saved" to savedStatus)
+
     /**
      * True when the open screen has enough verified evidence to accept immediately as the exact item
      * without continuing to scroll past it.
@@ -1261,7 +1263,11 @@ object ExactFindPipeline {
         val sharesStatus = compareSingleMetric(want?.shares, want?.sharesRaw, got?.shares, got?.sharesRaw)
         val commentsStatus = compareSingleMetric(want?.comments, want?.commentsRaw, got?.comments, got?.commentsRaw)
         val repostsStatus = compareSingleMetric(want?.reposts, want?.repostsRaw, got?.reposts, got?.repostsRaw)
-        val savedStatus = compareSingleMetric(want?.saved, want?.savedRaw, got?.saved, got?.savedRaw)
+        val savedStatus = when {
+            want?.saved != null && got?.saved != null -> compareSingleMetric(want.saved, want.savedRaw, got.saved, got.savedRaw)
+            want?.saved == null && got?.saved == null && want?.isSaved == true && got?.isSaved == true -> MetricCompareStatus.MATCH
+            else -> MetricCompareStatus.UNKNOWN
+        }
 
         val entries = listOf(
             Triple("views", viewsStatus, 5.0),
@@ -1334,7 +1340,8 @@ object ExactFindPipeline {
             matchedFields += "date"
         }
 
-        val targetMetricCount = want?.metricCount() ?: 0
+        val targetMetricCount = (want?.metricCount() ?: 0) +
+            if (want?.saved == null && want?.isSaved == true) 1 else 0
         val rejectionReason = when {
             snapshot.visibleTexts.isEmpty() && (got == null || got.isEmpty()) -> "empty_screen"
             !accountVerified -> "account_not_verified"
@@ -1395,10 +1402,40 @@ object ExactFindPipeline {
                 item.engagement?.likes,
                 item.engagement?.likesRaw,
             )
+            val sharesStatus = compareSingleMetric(
+                target.targetEngagement?.shares,
+                target.targetEngagement?.sharesRaw,
+                item.engagement?.shares,
+                item.engagement?.sharesRaw,
+            )
+            val commentsStatus = compareSingleMetric(
+                target.targetEngagement?.comments,
+                target.targetEngagement?.commentsRaw,
+                item.engagement?.comments,
+                item.engagement?.commentsRaw,
+            )
+            val repostsStatus = compareSingleMetric(
+                target.targetEngagement?.reposts,
+                target.targetEngagement?.repostsRaw,
+                item.engagement?.reposts,
+                item.engagement?.repostsRaw,
+            )
+            val savedStatus = when {
+                target.targetEngagement?.saved != null && item.engagement?.saved != null ->
+                    compareSingleMetric(
+                        target.targetEngagement.saved,
+                        target.targetEngagement.savedRaw,
+                        item.engagement.saved,
+                        item.engagement.savedRaw,
+                    )
+                target.targetEngagement?.saved == null && target.targetEngagement?.isSaved == true &&
+                    item.engagement?.isSaved == true -> MetricCompareStatus.MATCH
+                else -> MetricCompareStatus.UNKNOWN
+            }
             val textLower = "${item.label} ${item.captionSnippet.orEmpty()}".lowercase(Locale.US)
             val hits = targetTokens.count { textLower.contains(it) }
             val overlap = if (targetTokens.isEmpty()) 0.0 else hits.toDouble() / targetTokens.size.toDouble()
-            val rank = buildRank(viewsStatus, likesStatus, overlap)
+            val rank = buildRank(viewsStatus, likesStatus, sharesStatus, commentsStatus, repostsStatus, savedStatus, overlap)
             item.copy(rankScore = rank)
         }.sortedByDescending { it.rankScore }
     }
@@ -1406,23 +1443,25 @@ object ExactFindPipeline {
     private fun buildRank(
         viewsStatus: MetricCompareStatus,
         likesStatus: MetricCompareStatus,
+        sharesStatus: MetricCompareStatus,
+        commentsStatus: MetricCompareStatus,
+        repostsStatus: MetricCompareStatus,
+        savedStatus: MetricCompareStatus,
         captionOverlap: Double,
     ): Double {
-        var r = 0.0
-        r += when (viewsStatus) {
-            MetricCompareStatus.MATCH -> 10.0
-            MetricCompareStatus.NEAR_GROWTH -> 7.0
+        fun metricWeight(status: MetricCompareStatus, match: Double, growth: Double, miss: Double): Double = when (status) {
+            MetricCompareStatus.MATCH -> match
+            MetricCompareStatus.NEAR_GROWTH -> growth
             MetricCompareStatus.UNKNOWN -> 0.0
-            MetricCompareStatus.MISMATCH -> -8.0
+            MetricCompareStatus.MISMATCH -> -miss
         }
-        r += when (likesStatus) {
-            MetricCompareStatus.MATCH -> 5.0
-            MetricCompareStatus.NEAR_GROWTH -> 3.0
-            MetricCompareStatus.UNKNOWN -> 0.0
-            MetricCompareStatus.MISMATCH -> -4.0
-        }
-        r += captionOverlap * 4.0
-        return r
+        return metricWeight(viewsStatus, 10.0, 7.0, 8.0) +
+            metricWeight(likesStatus, 5.0, 3.0, 4.0) +
+            metricWeight(sharesStatus, 3.0, 2.0, 2.5) +
+            metricWeight(commentsStatus, 3.0, 2.0, 2.5) +
+            metricWeight(repostsStatus, 2.5, 1.5, 2.0) +
+            metricWeight(savedStatus, 3.0, 2.0, 2.5) +
+            captionOverlap * 4.0
     }
 
     /**

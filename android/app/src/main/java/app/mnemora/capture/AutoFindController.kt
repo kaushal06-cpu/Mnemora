@@ -1878,6 +1878,13 @@ object AutoFindController {
                         }
                     }
                 }
+                val stateDesc = if (emitSelf) runCatching { node.stateDescription?.toString()?.trim() }.getOrNull() else null
+                if (!stateDesc.isNullOrEmpty() && stateDesc.length in 1..120 && stateDesc != text && stateDesc != desc) {
+                    texts.add(stateDesc)
+                    if (!id.isNullOrBlank() && !viewIds.containsKey("$id#state")) {
+                        viewIds["$id#state"] = stateDesc
+                    }
+                }
                 val count = runCatching { node.childCount }.getOrDefault(0)
                 // Push children in reverse so they pop in visual pre-order.
                 for (i in count - 1 downTo 0) {
@@ -2113,6 +2120,11 @@ object AutoFindController {
                 if (!d.isNullOrEmpty() && d != t) {
                     texts.add(d)
                     if (!id.isNullOrBlank() && !viewIds.containsKey("$id#desc")) viewIds["$id#desc"] = d
+                }
+                val st = runCatching { n.stateDescription?.toString()?.trim() }.getOrNull()
+                if (!st.isNullOrEmpty() && st != t && st != d) {
+                    texts.add(st)
+                    if (!id.isNullOrBlank() && !viewIds.containsKey("$id#state")) viewIds["$id#state"] = st
                 }
                 val c = runCatching { n.childCount }.getOrDefault(0)
                 for (i in c - 1 downTo 0) {

@@ -2763,5 +2763,76 @@ class MnemoraDomainTest {
         assertTrue(EngagementMetricsRules.matchesItemSearch(ytItem, "saved"))
         assertFalse(EngagementMetricsRules.matchesItemSearch(liItem, "saved"))
     }
+
+    @Test
+    fun exactReelComparisonCoversAllSixSignals() {
+        val fullTarget = AutoFindTarget(
+            packageName = "com.instagram.android",
+            appLabel = "Instagram",
+            contentType = "reel",
+            accountOrChannel = "@creator_six",
+            title = "Six metric reel",
+            caption = "Street food night",
+            targetEngagement = EngagementMetrics(
+                views = 42_100L, viewsRaw = "42.1K",
+                likes = 3_200L, likesRaw = "3.2K",
+                shares = 120L, sharesRaw = "120",
+                comments = 85L, commentsRaw = "85",
+                reposts = 19L, repostsRaw = "19",
+                saved = 640L, savedRaw = "640",
+                isSaved = true,
+            ),
+            searchQuery = null,
+        )
+        val live = EngagementMetrics(
+            views = 42_100L, viewsRaw = "42.1K",
+            likes = 3_200L, likesRaw = "3.2K",
+            shares = 120L, sharesRaw = "120",
+            comments = 85L, commentsRaw = "85",
+            reposts = 19L, repostsRaw = "19",
+            saved = 640L, savedRaw = "640",
+            isSaved = true,
+        )
+
+        val matcherScore = AutoFindMatcher.scoreCandidate(
+            target = fullTarget,
+            visibleTexts = listOf("@creator_six", "Street food night"),
+            liveEngagement = live,
+            allowEngagementOnlyInAccount = true,
+        )
+        assertTrue(matcherScore.isExactMatch)
+        assertEquals(6, matcherScore.matchedMetricCount)
+        assertTrue(matcherScore.matchedFields.containsAll(listOf("views", "likes", "shares", "comments", "reposts", "saved")))
+
+        val pipelineComp = ExactFindPipeline.compareCandidate(
+            target = fullTarget,
+            snapshot = ExactFindScreenSnapshot(
+                visibleTexts = listOf("@creator_six", "Street food night"),
+                liveEngagement = live,
+            ),
+            accountVerified = true,
+        )
+        assertTrue(pipelineComp.isCandidateFit)
+        assertEquals(6, pipelineComp.matchedCount)
+        assertEquals(MetricCompareStatus.MATCH, pipelineComp.savedStatus)
+        assertEquals(listOf("views", "likes", "shares", "comments", "reposts", "saved"), pipelineComp.allSixStatuses().map { it.first })
+
+        // Boolean-only saved state still matches when numeric save count is absent on screen.
+        val boolSavedTarget = fullTarget.copy(
+            targetEngagement = EngagementMetrics(likes = 3_200L, likesRaw = "3.2K", isSaved = true),
+        )
+        val boolSavedComp = ExactFindPipeline.compareCandidate(
+            target = boolSavedTarget,
+            snapshot = ExactFindScreenSnapshot(
+                visibleTexts = listOf("@creator_six", "Street food night"),
+                liveEngagement = EngagementMetrics(likes = 3_200L, likesRaw = "3.2K", isSaved = true),
+            ),
+            accountVerified = true,
+        )
+        assertEquals(MetricCompareStatus.MATCH, boolSavedComp.savedStatus)
+        assertEquals(2, boolSavedComp.matchedCount)
+        assertTrue(boolSavedComp.isStrongImmediateMatch(targetMetricCount = 2))
+    }
 }
+
 

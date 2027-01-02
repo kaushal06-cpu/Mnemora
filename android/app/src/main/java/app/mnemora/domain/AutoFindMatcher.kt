@@ -86,6 +86,7 @@ object AutoFindMatcher {
         "like", "likes", "comment", "comments", "share", "shares", "repost", "reposts",
         "reel", "reels", "video", "videos", "post", "posts", "short", "shorts", "view", "views",
         "follow", "following", "subscribe", "subscribed", "more", "less",
+        "save", "saves", "saved", "bookmark", "bookmarks",
     )
 
     fun preferredTabLabels(appLabel: String, contentType: String): List<String> {
@@ -292,10 +293,12 @@ object AutoFindMatcher {
         val want = target.targetEngagement
         if (want != null && !want.isEmpty()) {
             val checks = listOf(
+                Triple("views", want.views, want.viewsRaw) to (liveEngagement?.views to liveEngagement?.viewsRaw),
                 Triple("likes", want.likes, want.likesRaw) to (liveEngagement?.likes to liveEngagement?.likesRaw),
-                Triple("comments", want.comments, want.commentsRaw) to (liveEngagement?.comments to liveEngagement?.commentsRaw),
                 Triple("shares", want.shares, want.sharesRaw) to (liveEngagement?.shares to liveEngagement?.sharesRaw),
+                Triple("comments", want.comments, want.commentsRaw) to (liveEngagement?.comments to liveEngagement?.commentsRaw),
                 Triple("reposts", want.reposts, want.repostsRaw) to (liveEngagement?.reposts to liveEngagement?.repostsRaw),
+                Triple("saved", want.saved, want.savedRaw) to (liveEngagement?.saved to liveEngagement?.savedRaw),
             )
             for ((wantEntry, liveEntry) in checks) {
                 val (label, wantVal, wantRaw) = wantEntry
@@ -303,9 +306,10 @@ object AutoFindMatcher {
                 if (wantVal == null) continue
                 targetMetricCount++
                 if (liveVal == null) continue
+                val weight = if (label == "views") 4.0 else 3.5
                 if (engagementValueMatches(wantVal, wantRaw, liveVal, liveRaw)) {
                     matchedMetricCount++
-                    score += 3.5
+                    score += weight
                     matchedFields += label
                 } else if (engagementValueNearDrift(wantVal, liveVal, wantRaw, liveRaw)) {
                     closeDriftCount++
@@ -315,6 +319,13 @@ object AutoFindMatcher {
                     mismatchedMetricCount++
                     score -= 2.5
                 }
+            }
+            // When no numeric save count is shown, still credit matching boolean saved state.
+            if (want.saved == null && want.isSaved && liveEngagement?.saved == null && liveEngagement?.isSaved == true) {
+                targetMetricCount++
+                matchedMetricCount++
+                score += 2.5
+                matchedFields += "saved"
             }
         }
 

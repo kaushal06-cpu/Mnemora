@@ -658,6 +658,13 @@ class MnemoraAccessibilityService : AccessibilityService() {
                         }
                     }
                 }
+                val stateDesc = runCatching { node.stateDescription?.toString()?.trim() }.getOrNull()
+                if (!stateDesc.isNullOrEmpty() && stateDesc.length in 2..120 && stateDesc != text && stateDesc != desc) {
+                    texts.add(stateDesc)
+                    if (nodeId != null && !viewIds.containsKey("$nodeId#state")) {
+                        viewIds["$nodeId#state"] = stateDesc
+                    }
+                }
                 // Legitimate URL extraction from accessibility-exposed URLSpans and hint text (no hidden UI automation).
                 val rawSpanned = node.text
                 if (rawSpanned is Spanned) {
