@@ -163,6 +163,7 @@ class MainActivity : FragmentActivity() {
                         context = this@MainActivity,
                         force = false,
                         autoDownloadOnWifi = store.isAutoDownloadUpdatesEnabled(),
+                        autoDownloadOnAnyNetwork = store.isAutoDownloadUpdatesEnabled(),
                         autoInstallWhenReady = store.isAutoDownloadUpdatesEnabled(),
                     )
                     if (lockRequired) {
@@ -376,6 +377,7 @@ class MainActivity : FragmentActivity() {
                 context = this,
                 force = false,
                 autoDownloadOnWifi = store.isAutoDownloadUpdatesEnabled(),
+                autoDownloadOnAnyNetwork = store.isAutoDownloadUpdatesEnabled(),
                 autoInstallWhenReady = store.isAutoDownloadUpdatesEnabled(),
             )
         }

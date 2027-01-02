@@ -2689,13 +2689,11 @@ private fun AppUpdateBanner(context: Context) {
                             }
                         }
                         updateState.status == UpdateStatus.FAILED -> {
-                            OutlinedButton(
-                                onClick = {
-                                    IntentLaunchers.openLink(context, null, info.releasePageUrl, null)
-                                },
+                            Button(
+                                onClick = { AppUpdateManager.clearUpdateCacheAndCheckAsync(context) },
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                             ) {
-                                Text("Open GitHub release")
+                                Text("Retry update")
                             }
                         }
                         else -> {
@@ -2787,7 +2785,7 @@ private fun AppUpdatesCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Auto-download & install on Wi-Fi",
+                    text = "Auto-download & install when app opens",
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.weight(1f),
                 )
@@ -2904,15 +2902,6 @@ private fun AppUpdatesCard(
                 ) {
                     Text("Allow automatic installs (Install unknown apps)")
                 }
-            }
-            OutlinedButton(
-                onClick = {
-                    val targetUrl = info?.releasePageUrl ?: AppUpdateRules.RELEASES_PAGE_URL
-                    IntentLaunchers.openLink(context, null, targetUrl, null)
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("Open GitHub Releases")
             }
         }
     }

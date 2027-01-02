@@ -320,7 +320,7 @@ object AutoFindController {
         if (direct != null) {
             logRecorder.clear()
             logStep(
-                ExactFindStep.OPEN_ITEM_AND_REVERIFY,
+                ExactFindStep.OPEN_AND_VERIFY,
                 "direct_url_open",
                 "Opened saved exact link directly: $direct",
             )
@@ -337,12 +337,14 @@ object AutoFindController {
                 adapterLimits = adapter.knownLimits,
             )
             _statusMessage.value = "Opening exact saved ${target.contentType} link…"
-            val opened = IntentLaunchers.openLink(
-                context = context,
-                appLabel = target.appLabel,
-                url = direct,
-                packageName = target.packageName,
-            )
+            val opened = runCatching {
+                IntentLaunchers.openLink(
+                    context = context,
+                    appLabel = target.appLabel,
+                    url = direct,
+                    packageName = target.packageName,
+                )
+            }.isSuccess
             if (!opened) {
                 showToast(context, "Could not open saved link directly. Trying in-app finder…")
             } else {
