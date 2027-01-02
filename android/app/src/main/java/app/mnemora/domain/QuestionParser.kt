@@ -153,7 +153,7 @@ object QuestionParser {
         "photo", "photos", "picture", "pictures", "video", "videos", "reel", "reels",
         "short", "shorts", "pin", "pins", "screenshot", "screenshots", "page", "pages",
         "now", "is", "are", "using", "latest", "recent", "currently", "current", "just",
-        "post", "posts", "most", "movie", "movies", "film", "films", "series", "show", "shows",
+        "post", "posts", "most", "movie", "movies", "film", "films", "series", "shows",
         "episode", "episodes", "item", "items", "record", "records", "content", "thing", "things",
         "stuff", "one", "ones", "across", "app", "apps",
     )
@@ -289,7 +289,7 @@ object QuestionParser {
             if (Regex("""\b(movies?|films?)\b""").containsMatchIn(lower)) {
                 types.add("movie")
             }
-            if (Regex("""\b(series|shows?|episodes?|seasons?)\b""").containsMatchIn(lower)) {
+            if (Regex("""\b(?:series|tv\s+shows?|web\s+shows?|shows|episodes?|seasons?)\b|\b(?:which|what|my|that|this)\s+show\b""").containsMatchIn(lower)) {
                 types.add("series")
             }
         }
