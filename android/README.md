@@ -19,17 +19,23 @@ Implemented in `android/`:
 3. Signs with your keystore secrets when set, or falls back to the standard debug key otherwise.
 4. Uploads the installable APK artifact named **`mnemora-apk`**.
 
-### Optional persistent signing (so updates keep your data)
-Run once on your computer (never commit the `.jks` file):
+### Persistent signing (required for automatic in-place updates)
+Android only installs an update APK over an existing install if both APKs are signed with the **exact same key**:
+- **Without secrets**: `.github/workflows/android.yml` caches `~/.android/debug.keystore` (`mnemora-ci-debug-keystore-v1`) so consecutive debug builds reuse the same debug key until the GitHub cache expires (7 days of inactivity).
+- **Permanent fix (recommended)**: Generate one release keystore locally (never commit it — `*.jks`/`*.keystore` are gitignored) and add the 4 secrets in GitHub:
 ```bash
-keytool -genkeypair -v -keystore mnemora-signing.jks -alias mnemora -keyalg RSA -keysize 2048 -validity 10000
-base64 -w 0 mnemora-signing.jks   # macOS: base64 -i mnemora-signing.jks | tr -d '\n'
+bash android/scripts/generate-signing-secrets.sh
 ```
-Add four GitHub repository secrets under **Settings → Secrets and variables → Actions**:
-- `ANDROID_KEYSTORE_BASE64` — base64 output above
+Add these four secrets under **Settings → Secrets and variables → Actions**:
+- `ANDROID_KEYSTORE_BASE64` — single-line base64 printed by the script (CI also strips accidental spaces/newlines and validates with `keytool`)
 - `ANDROID_KEYSTORE_PASSWORD` — keystore password
 - `ANDROID_KEY_ALIAS` — `mnemora`
 - `ANDROID_KEY_PASSWORD` — key password
+
+**Switching from an older randomly-signed debug APK once:**
+1. Open **Settings → Encrypted backup** in Mnemora and export a backup file.
+2. Uninstall the old build once and install the new build from GitHub Releases.
+3. Restore your encrypted backup. Every future GitHub release signed by that fixed key will now update cleanly in place.
 
 ## Phone verification checklist (Section 4)
 1. Open Chrome, YouTube, and Instagram — confirm all three appear in order with arrows and full times.

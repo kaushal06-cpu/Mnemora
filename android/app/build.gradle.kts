@@ -46,6 +46,7 @@ android {
             val keystorePassword = System.getenv("MNEMORA_KEYSTORE_PASSWORD")
             val keyAliasEnv = System.getenv("MNEMORA_KEY_ALIAS")
             val keyPasswordEnv = System.getenv("MNEMORA_KEY_PASSWORD")
+            val cachedDebugPath = System.getenv("MNEMORA_DEBUG_KEYSTORE_PATH")
             if (!keystorePath.isNullOrBlank() &&
                 !keystorePassword.isNullOrBlank() &&
                 !keyAliasEnv.isNullOrBlank() &&
@@ -56,6 +57,11 @@ android {
                 storePassword = keystorePassword
                 keyAlias = keyAliasEnv
                 keyPassword = keyPasswordEnv
+            } else if (!cachedDebugPath.isNullOrBlank() && file(cachedDebugPath).exists()) {
+                storeFile = file(cachedDebugPath)
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
             }
         }
         create("release") {

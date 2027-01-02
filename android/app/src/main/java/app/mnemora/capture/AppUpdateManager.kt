@@ -269,7 +269,7 @@ object AppUpdateManager {
                     statusMessage = if (signatureOk) {
                         "Build #${info.buildNumber} is downloaded and ready to install."
                     } else {
-                        "Build #${info.buildNumber} uses a different signing key. Configure the repo keystore secret in GitHub Actions for seamless updates, or reinstall once."
+                        signatureMismatchMessage(appCtx, info.buildNumber, existingReady)
                     },
                 )
                 if (signatureOk && autoInstallWhenReady) {
@@ -433,11 +433,12 @@ object AppUpdateManager {
                 }
 
                 if (!isApkSignatureCompatible(context, partFile)) {
+                    val mismatchMsg = signatureMismatchMessage(context, info.buildNumber, partFile)
                     partFile.delete()
                     _state.value = _state.value.copy(
                         status = UpdateStatus.FAILED,
                         downloadProgressPct = 0,
-                        statusMessage = "Build #${info.buildNumber} was signed with a different key than this install. Add a fixed signing keystore secret in GitHub Actions so updates apply automatically, or uninstall and reinstall once.",
+                        statusMessage = mismatchMsg,
                     )
                     return
                 }
@@ -508,9 +509,10 @@ object AppUpdateManager {
         }
 
         if (!isApkSignatureCompatible(context, apkFile)) {
+            val buildNum = readArchiveBuildNumber(context, apkFile) ?: _state.value.availableUpdate?.buildNumber ?: 0
             _state.value = _state.value.copy(
                 status = UpdateStatus.FAILED,
-                statusMessage = "Signing key mismatch with installed app. Configure the repository signing keystore secret in GitHub Actions for automatic in-place updates.",
+                statusMessage = signatureMismatchMessage(context, buildNum, apkFile),
             )
             return InstallLaunchResult.SIGNATURE_MISMATCH
         }
@@ -732,28 +734,40 @@ object AppUpdateManager {
         }
     }.getOrNull()
 
-    private fun isApkSignatureCompatible(context: Context, apkFile: File): Boolean {
-        val installedDigests = runCatching {
-            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.packageManager.getPackageInfo(
-                    context.packageName,
-                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                context.packageManager.getPackageInfo(
-                    context.packageName,
-                    PackageManager.GET_SIGNING_CERTIFICATES,
-                )
-            }
-            extractSignerDigests(info.signingInfo)
-        }.getOrDefault(emptySet())
+    private fun readInstalledSignerDigests(context: Context): Set<String> = runCatching {
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.getPackageInfo(
+                context.packageName,
+                PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(
+                context.packageName,
+                PackageManager.GET_SIGNING_CERTIFICATES,
+            )
+        }
+        extractSignerDigests(info.signingInfo)
+    }.getOrDefault(emptySet())
 
+    private fun isApkSignatureCompatible(context: Context, apkFile: File): Boolean {
+        val installedDigests = readInstalledSignerDigests(context)
         val archiveDigests = extractSignerDigests(readArchiveInfo(context, apkFile, includeSignatures = true)?.signingInfo)
 
         // Only reject when both signer sets are readable and genuinely disjoint.
         if (installedDigests.isEmpty() || archiveDigests.isEmpty()) return true
         return installedDigests.intersect(archiveDigests).isNotEmpty()
+    }
+
+    private fun signatureMismatchMessage(context: Context, buildNumber: Int, apkFile: File): String {
+        val installedKey = readInstalledSignerDigests(context).firstOrNull()?.take(12)?.uppercase() ?: "unknown"
+        val incomingKey = extractSignerDigests(
+            readArchiveInfo(context, apkFile, includeSignatures = true)?.signingInfo,
+        ).firstOrNull()?.take(12)?.uppercase() ?: "unknown"
+        val targetLabel = if (buildNumber > 0) "Build #$buildNumber" else "This update"
+        return "$targetLabel uses a different signing key ($incomingKey vs installed $installedKey). " +
+            "To switch onto the fixed key without losing history: save an Encrypted backup in Settings, uninstall once, install $targetLabel from GitHub Releases, then restore your backup. " +
+            "For permanent automatic updates, add the 4 ANDROID_KEYSTORE_* secrets in GitHub Settings."
     }
 
     private fun extractSignerDigests(signingInfo: android.content.pm.SigningInfo?): Set<String> {

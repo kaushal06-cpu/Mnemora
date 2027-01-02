@@ -34,15 +34,31 @@ jobs:
           gradle-version: 8.10.2
 
       - name: Configure signing keystore from secrets (if present)
+        id: release_signing
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+          SET_COUNT=0
+          MISSING=""
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then SET_COUNT=$((SET_COUNT+1)); else MISSING="$MISSING ANDROID_KEYSTORE_BASE64"; fi
+          if [ -n "$ANDROID_KEYSTORE_PASSWORD" ]; then SET_COUNT=$((SET_COUNT+1)); else MISSING="$MISSING ANDROID_KEYSTORE_PASSWORD"; fi
+          if [ -n "$ANDROID_KEY_ALIAS" ]; then SET_COUNT=$((SET_COUNT+1)); else MISSING="$MISSING ANDROID_KEY_ALIAS"; fi
+          if [ -n "$ANDROID_KEY_PASSWORD" ]; then SET_COUNT=$((SET_COUNT+1)); else MISSING="$MISSING ANDROID_KEY_PASSWORD"; fi
+
+          if [ "$SET_COUNT" -eq 4 ]; then
             KEYSTORE_PATH="$RUNNER_TEMP/mnemora-signing.jks"
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+            # Strip any accidental spaces or line wraps from base64 pasted into GitHub Secrets.
+            if ! printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"; then
+              echo "::error::Failed to decode ANDROID_KEYSTORE_BASE64. Re-encode your .jks file with: base64 -w 0 mnemora-signing.jks"
+              exit 1
+            fi
+            if ! keytool -list -keystore "$KEYSTORE_PATH" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" >/dev/null 2>&1; then
+              echo "::error::Keystore secret validation failed. Check ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_ALIAS."
+              exit 1
+            fi
             {
               echo "MNEMORA_KEYSTORE_PATH=$KEYSTORE_PATH"
               echo "MNEMORA_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD"
@@ -50,11 +66,45 @@ jobs:
               echo "MNEMORA_KEY_PASSWORD=$ANDROID_KEY_PASSWORD"
               echo "HAS_RELEASE_KEYSTORE=true"
             } >> "$GITHUB_ENV"
-            echo "Signing shrunk release APK with repository keystore secret."
+            echo "Signing mode: fixed release keystore (validated)."
+          elif [ "$SET_COUNT" -gt 0 ]; then
+            echo "::warning::Signing secrets are only partially configured. Missing:$MISSING. Falling back to cached CI debug keystore."
+            echo "HAS_RELEASE_KEYSTORE=false" >> "$GITHUB_ENV"
           else
             echo "HAS_RELEASE_KEYSTORE=false" >> "$GITHUB_ENV"
-            echo "Signing secrets not set; building standard Android debug APK."
+            echo "Signing secrets not set; using cached CI debug keystore for consistent signatures."
           fi
+
+      - name: Restore cached CI debug keystore (fallback when release secrets are not set)
+        if: env.HAS_RELEASE_KEYSTORE != 'true'
+        id: debug_keystore_cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: mnemora-ci-debug-keystore-v1
+
+      - name: Ensure persistent CI debug keystore exists (fallback)
+        if: env.HAS_RELEASE_KEYSTORE != 'true'
+        run: |
+          DEBUG_KS="$HOME/.android/debug.keystore"
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$DEBUG_KS" ]; then
+            echo "No cached debug keystore found; generating one for future cached CI builds."
+            keytool -genkeypair -v \
+              -keystore "$DEBUG_KS" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            echo "DEBUG_KS_STATE=new" >> "$GITHUB_ENV"
+          else
+            echo "Reusing cached CI debug keystore at $DEBUG_KS."
+            echo "DEBUG_KS_STATE=cached" >> "$GITHUB_ENV"
+          fi
+          echo "MNEMORA_DEBUG_KEYSTORE_PATH=$DEBUG_KS" >> "$GITHUB_ENV"
 
       - name: Run unit tests
         run: gradle testDebugUnitTest --no-daemon --stacktrace
@@ -64,18 +114,22 @@ jobs:
           if [ "$HAS_RELEASE_KEYSTORE" = "true" ]; then
             gradle assembleRelease --no-daemon --stacktrace
             APK_PATH="app/build/outputs/apk/release/app-release.apk"
-            BUILD_KIND="Signed, shrunk release APK"
+            BUILD_KIND="Signed, shrunk release APK (fixed repository keystore)"
           else
             gradle assembleDebug --no-daemon --stacktrace
             APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
-            BUILD_KIND="Debug APK (add keystore secrets for shrunk release builds)"
+            if [ "$DEBUG_KS_STATE" = "cached" ]; then
+              BUILD_KIND="Debug APK (cached CI debug keystore — same key as recent builds; add release keystore secrets for permanent signing & smaller APK)"
+            else
+              BUILD_KIND="Debug APK (new CI debug keystore — add the 4 ANDROID_KEYSTORE_* secrets in GitHub Settings for permanent in-place updates)"
+            fi
           fi
           {
             echo "APK_PATH=$APK_PATH"
             echo "BUILD_KIND=$BUILD_KIND"
           } >> "$GITHUB_ENV"
 
-      - name: Generate SHA-256 checksum for verified updates
+      - name: Generate SHA-256 checksum & signing cert fingerprint
         run: |
           if [ ! -f "$APK_PATH" ]; then
             echo "::error::Expected APK not found at $APK_PATH"
@@ -83,8 +137,31 @@ jobs:
           fi
           SHA_PATH="${APK_PATH}.sha256"
           sha256sum "$APK_PATH" | awk '{print $1}' > "$SHA_PATH"
-          echo "SHA_PATH=$SHA_PATH" >> "$GITHUB_ENV"
+          CERT_FP="$(keytool -printcert -jarfile "$APK_PATH" 2>/dev/null | awk -F': ' '/SHA256:/ {gsub(/:/,"",$2); print substr(toupper($2),1,12); exit}')"
+          if [ -z "$CERT_FP" ] && [ -n "${ANDROID_HOME:-}" ]; then
+            APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1)"
+            if [ -n "$APKSIGNER" ]; then
+              CERT_FP="$("$APKSIGNER" verify --print-certs "$APK_PATH" 2>/dev/null | awk -F': ' '/SHA-256 digest:/ {gsub(/[^0-9a-fA-F]/,"",$2); print substr(toupper($2),1,12); exit}')"
+            fi
+          fi
+          if [ -z "$CERT_FP" ]; then
+            CERT_FP="unavailable"
+          fi
+          {
+            echo "SHA_PATH=$SHA_PATH"
+            echo "CERT_FP=$CERT_FP"
+          } >> "$GITHUB_ENV"
           echo "Generated SHA-256 for $APK_PATH: $(cat "$SHA_PATH")"
+          echo "APK signing certificate fingerprint (SHA-256 prefix): $CERT_FP"
+          {
+            echo "### Signing summary"
+            echo "- **Build kind**: $BUILD_KIND"
+            echo "- **Signing cert SHA-256 prefix**: \`$CERT_FP\`"
+            echo "- **APK SHA-256**: \`$(cat "$SHA_PATH")\`"
+            if [ "$HAS_RELEASE_KEYSTORE" != "true" ]; then
+              echo "- **Permanent fix**: GitHub Actions caches expire after 7 days of inactivity. Run \`android/scripts/generate-signing-secrets.sh\` once locally and add \`ANDROID_KEYSTORE_BASE64\`, \`ANDROID_KEYSTORE_PASSWORD\`, \`ANDROID_KEY_ALIAS\`, and \`ANDROID_KEY_PASSWORD\` under **Settings → Secrets and variables → Actions**."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -101,6 +178,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="build-${{ github.run_number }}"
+          NOTES="$BUILD_KIND from commit ${{ github.sha }} (signing key: \`$CERT_FP\`, with SHA-256 checksum sidecar for verified in-app updates)."
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists; replacing assets cleanly."
             gh release upload "$TAG" "$APK_PATH" "$SHA_PATH" --clobber
@@ -108,7 +186,7 @@ jobs:
             gh release create "$TAG" "$APK_PATH" "$SHA_PATH" \
               --target "${{ github.sha }}" \
               --title "Build ${{ github.run_number }}" \
-              --notes "$BUILD_KIND from commit ${{ github.sha }} (with SHA-256 checksum sidecar for verified in-app updates)." \
+              --notes "$NOTES" \
               --latest
           fi
 
