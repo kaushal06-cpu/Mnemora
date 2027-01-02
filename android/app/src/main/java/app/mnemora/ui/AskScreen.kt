@@ -26,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -45,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import app.mnemora.capture.AutoFindController
 import app.mnemora.capture.IntentLaunchers
 import app.mnemora.data.AppSwitchStore
+import app.mnemora.data.ImageAnalysisRunResult
 import app.mnemora.domain.AppSwitchFormatter
 import app.mnemora.domain.AppSwitchRecord
 import app.mnemora.domain.AutoFindTarget
@@ -75,6 +77,8 @@ fun AskScreen(
     val haptics = LocalHapticFeedback.current
     var voiceNote by remember { mutableStateOf<String?>(null) }
     var isAnalyzing by remember { mutableStateOf(false) }
+    var lastAnalysisResult by remember { mutableStateOf<ImageAnalysisRunResult?>(null) }
+    var showAllAnalyzed by remember { mutableStateOf(false) }
     val autoFindRunning by AutoFindController.isRunning.collectAsState()
     val autoFindStatus by AutoFindController.statusMessage.collectAsState()
     val lastBestCandidate by AutoFindController.lastBestCandidate.collectAsState()
@@ -192,6 +196,8 @@ fun AskScreen(
                                 voiceNote = "Scanning captured pictures on-device (OCR, labels & colours)…"
                                 store.runPendingImageAnalysisAsync { result ->
                                     isAnalyzing = false
+                                    lastAnalysisResult = result
+                                    showAllAnalyzed = result.newlyAnalyzed == 0
                                     voiceNote = when {
                                         result.busy -> "Analysis is already running — wait a moment."
                                         result.totalWithSnapshots == 0 -> "No captured screenshots yet — turn on Accessibility and open a video, reel, or post first."
@@ -218,6 +224,43 @@ fun AskScreen(
                         color = Woad,
                     )
                 }
+                lastAnalysisResult?.let { analysisRun ->
+                    if (analysisRun.readyItems.isNotEmpty()) {
+                        AnalyzedItemsInspectorCard(
+                            result = analysisRun,
+                            analyses = analyses,
+                            showAllReady = showAllAnalyzed,
+                            onToggleShowAll = { showAllAnalyzed = !showAllAnalyzed },
+                            onOpenItem = { record ->
+                                val url = record.urlOrDeepLink?.takeIf { BrowserAndLinkRules.isSafeWebUrl(it) }
+                                if (url != null) {
+                                    IntentLaunchers.openLink(context, record.appLabel, url, record.packageName)
+                                } else {
+                                    val q = BrowserAndLinkRules.buildExactContentQuery(
+                                        appLabel = record.appLabel,
+                                        contentType = record.contentType,
+                                        title = record.title,
+                                        accountOrChannel = record.accountOrChannel,
+                                        caption = record.caption,
+                                        searchWords = record.searchWords,
+                                    )
+                                    if (!q.isNullOrBlank()) {
+                                        IntentLaunchers.searchInApp(
+                                            context = context,
+                                            appLabel = record.appLabel,
+                                            query = q,
+                                            fallbackUrl = BrowserAndLinkRules.buildSearchUrl(record.appLabel, q, record.contentType),
+                                            packageName = record.packageName,
+                                        )
+                                    } else {
+                                        IntentLaunchers.openApp(context, record.packageName, record.appLabel)
+                                    }
+                                }
+                            },
+                            onDismiss = { lastAnalysisResult = null },
+                        )
+                    }
+                }
             }
         }
 
@@ -239,10 +282,12 @@ fun AskScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf(
                                 "What am I doing now?",
+                                "Show saved items on Instagram",
+                                "Most liked posts across all apps",
+                                "What did I open in Google AI Studio?",
+                                "Which movie or series did I watch on NetMirror?",
                                 "What notification did I get from WhatsApp?",
                                 "Which YouTube Short was I watching at 9 pm?",
-                                "What was I doing in Pinterest yesterday?",
-                                "Show the image I saw on Instagram this morning",
                                 "What did I open after Telegram?",
                             ).forEach { example ->
                                 OutlinedButton(
@@ -345,6 +390,168 @@ fun AskScreen(
                     },
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun AnalyzedItemsInspectorCard(
+    result: ImageAnalysisRunResult,
+    analyses: Map<String, ImageAnalysisResult>,
+    showAllReady: Boolean,
+    onToggleShowAll: () -> Unit,
+    onOpenItem: (ScreenItemRecord) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val newlyIds = remember(result) { result.newlyAnalyzedItems.map { it.id }.toSet() }
+    val visibleItems = remember(result, showAllReady) {
+        if (showAllReady || result.newlyAnalyzedItems.isEmpty()) {
+            result.readyItems.sortedByDescending { it.startTimeMs }
+        } else {
+            result.newlyAnalyzedItems.sortedByDescending { it.startTimeMs }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, Woad.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+            .background(Woad.copy(alpha = 0.05f), RoundedCornerShape(8.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (showAllReady || result.newlyAnalyzedItems.isEmpty()) {
+                    "Ready for search (${result.readyItems.size})"
+                } else {
+                    "Newly analyzed (${result.newlyAnalyzedItems.size} of ${result.readyItems.size})"
+                },
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = Woad,
+            )
+            DisableSelection {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (result.newlyAnalyzedItems.isNotEmpty() && result.readyItems.size > result.newlyAnalyzedItems.size) {
+                        TextButton(onClick = onToggleShowAll) {
+                            Text(if (showAllReady) "Show new" else "Show all ${result.readyItems.size}")
+                        }
+                    }
+                    TextButton(onClick = onDismiss) {
+                        Text("Hide")
+                    }
+                }
+            }
+        }
+        visibleItems.take(20).forEach { record ->
+            val key = record.uniqueImageId ?: record.id
+            val analysis = analyses[key]
+            val isNew = record.id in newlyIds
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(
+                        1.dp,
+                        if (isNew) Woad.copy(alpha = 0.45f) else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.14f),
+                        RoundedCornerShape(6.dp),
+                    )
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = buildString {
+                            if (isNew) append("NEW · ")
+                            append(record.appLabel)
+                            append(" · ")
+                            append(record.contentType.uppercase())
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isNew) Woad else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.72f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = AppSwitchFormatter.formatClockTime(record.startTimeMs, record.timezoneId),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.58f),
+                    )
+                }
+                Text(
+                    text = record.title ?: record.caption ?: record.fileName ?: "${record.appLabel} ${record.contentType}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                analysis?.let { an ->
+                    val detailParts = buildList {
+                        if (an.dominantColours.isNotEmpty()) add("Colours: ${an.dominantColours.take(3).joinToString(", ")}")
+                        if (an.labels.isNotEmpty()) add("Labels: ${an.labels.take(4).joinToString(", ")}")
+                    }
+                    if (detailParts.isNotEmpty()) {
+                        Text(
+                            text = detailParts.joinToString(" · "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.68f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (an.ocrText.isNotBlank()) {
+                        Text(
+                            text = "OCR: ${an.ocrText.replace('\n', ' ').take(120)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                record.urlOrDeepLink?.takeIf { BrowserAndLinkRules.isSafeWebUrl(it) }?.let { safeUrl ->
+                    Text(
+                        text = BrowserAndLinkRules.extractDomainLabel(safeUrl) ?: safeUrl.take(50),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Woad,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                DisableSelection {
+                    OutlinedButton(
+                        onClick = { onOpenItem(record) },
+                        modifier = Modifier.height(34.dp),
+                    ) {
+                        Text(
+                            if (record.urlOrDeepLink != null && BrowserAndLinkRules.isDirectContentUrl(record.urlOrDeepLink)) {
+                                "Open exact link"
+                            } else {
+                                "Open in ${record.appLabel}"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+        if (visibleItems.size > 20) {
+            Text(
+                text = "Showing newest 20 of ${visibleItems.size} analyzed items.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f),
+            )
         }
     }
 }

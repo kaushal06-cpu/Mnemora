@@ -60,6 +60,7 @@ data class ExactFindMetricComparison(
     val isCandidateFit: Boolean,
     val rejectionReason: String?,
     val matchedFields: List<String>,
+    val savedStatus: MetricCompareStatus = MetricCompareStatus.UNKNOWN,
 ) {
     fun orderedStatuses(): List<Pair<String, MetricCompareStatus>> = listOf(
         "views" to viewsStatus,
@@ -315,6 +316,7 @@ object ExactFindAdapterRegistry {
     val telegram: ExactFindAppAdapter = TelegramExactAdapter
     val messenger: ExactFindAppAdapter = MessengerExactAdapter
     val spotify: ExactFindAppAdapter = SpotifyExactAdapter
+    val streaming: ExactFindAppAdapter = defaultStreamingExactAdapter
 
     val all: List<ExactFindAppAdapter> = listOf(
         instagram,
@@ -333,6 +335,7 @@ object ExactFindAdapterRegistry {
         telegram,
         messenger,
         spotify,
+        streaming,
     )
 
     fun forApp(packageName: String?, appLabel: String?): ExactFindAppAdapter? {
@@ -345,6 +348,12 @@ object ExactFindAdapterRegistry {
         if (!label.isNullOrBlank()) {
             extended.firstOrNull { it.appLabel.equals(label, ignoreCase = true) || it.appId == label }
                 ?.let { return it }
+        }
+        if (BrowserAndLinkRules.isStreamingPackageOrLabel(packageName, appLabel)) {
+            return StreamingExactAdapter(
+                appLabel = appLabel?.takeIf { it.isNotBlank() } ?: packageName?.substringAfterLast('.') ?: "Streaming",
+                packageName = packageName,
+            )
         }
         return null
     }
@@ -1007,6 +1016,74 @@ object SpotifyExactAdapter : ExactFindAppAdapter {
         }
 }
 
+class StreamingExactAdapter(
+    override val appLabel: String = "Streaming",
+    packageName: String? = null,
+) : ExactFindAppAdapter {
+    override val appId: String = "streaming"
+    override val packageNames: Set<String> = buildSet {
+        packageName?.takeIf { it.isNotBlank() }?.let { add(it) }
+        addAll(
+            listOf(
+                "com.netflix.mediaclient",
+                "com.amazon.avod.thirdpartyclient",
+                "in.startv.hotstar",
+                "com.jio.media.ondemand",
+                "com.graymatrix.did",
+                "com.sonyliv",
+                "com.crunchyroll.crunchyroid",
+                "com.stremio.one",
+                "com.mxtech.videoplayer.ad",
+                "com.mxtech.videoplayer.pro",
+                "org.videolan.vlc",
+            ),
+        )
+    }
+    override val knownLimits = listOf(
+        "$appLabel matches movies and series by clean title, season/episode, and year rather than account/Posts tabs.",
+        "If an in-app search result isn't accessible, Mnemora also offers a direct IMDb/web watch lookup.",
+    )
+
+    override fun strictSectionFor(contentType: String): String? = when (contentType.lowercase(Locale.US)) {
+        "movie" -> "Movies"
+        "series", "show" -> "Series"
+        "episode" -> "Episodes"
+        else -> "Search"
+    }
+
+    override fun normalizeAccountName(raw: String?): String? = defaultNormalizeAccount(raw)
+
+    override fun verifyAccountHeader(targetAccount: String, snapshot: ExactFindScreenSnapshot): Boolean {
+        val normTarget = targetAccount.trim().lowercase(Locale.US)
+        if (normTarget.isBlank()) return true
+        return snapshot.visibleTexts.any { it.lowercase(Locale.US).contains(normTarget) }
+    }
+
+    override fun isSectionTabNode(sectionName: String, text: String, desc: String, viewId: String): Boolean {
+        if (ExactFindActionSafety.isForbiddenInteraction(text, desc, viewId)) return false
+        val aliases = when (sectionName.lowercase(Locale.US)) {
+            "movies" -> listOf("Films", "Movie")
+            "series" -> listOf("TV Shows", "Shows", "Web Series", "TV Series")
+            "episodes" -> listOf("Seasons", "Season")
+            else -> listOf("Find", "Explore")
+        }
+        return sectionAliasMatch(sectionName, text, desc, viewId, aliases)
+    }
+
+    override fun isGridItemNode(contentType: String, text: String, desc: String, viewId: String): Boolean =
+        !ExactFindActionSafety.isForbiddenInteraction(text, desc, viewId) &&
+            (text.trim().length >= 2 || desc.trim().length >= 2)
+
+    override fun isOpenContentScreen(contentType: String, snapshot: ExactFindScreenSnapshot): Boolean {
+        val joined = snapshot.visibleTexts.joinToString(" ").lowercase(Locale.US)
+        return joined.contains("play") || joined.contains("resume") ||
+            joined.contains("episodes") || joined.contains("trailer") ||
+            joined.contains("watchlist") || joined.contains("skip intro")
+    }
+}
+
+private val defaultStreamingExactAdapter: ExactFindAppAdapter = StreamingExactAdapter()
+
 class GenericExactAdapter(
     override val appLabel: String,
     packageName: String?,
@@ -1021,6 +1098,8 @@ class GenericExactAdapter(
     override fun strictSectionFor(contentType: String): String? = when (contentType.lowercase(Locale.US)) {
         "reel", "short" -> "Reels"
         "video" -> "Videos"
+        "movie" -> "Movies"
+        "series", "show" -> "Series"
         "post", "photo", "carousel", "article", "document", "item", "page" -> "Posts"
         "pin" -> "Created"
         "chat" -> "Chats"
@@ -1182,6 +1261,7 @@ object ExactFindPipeline {
         val sharesStatus = compareSingleMetric(want?.shares, want?.sharesRaw, got?.shares, got?.sharesRaw)
         val commentsStatus = compareSingleMetric(want?.comments, want?.commentsRaw, got?.comments, got?.commentsRaw)
         val repostsStatus = compareSingleMetric(want?.reposts, want?.repostsRaw, got?.reposts, got?.repostsRaw)
+        val savedStatus = compareSingleMetric(want?.saved, want?.savedRaw, got?.saved, got?.savedRaw)
 
         val entries = listOf(
             Triple("views", viewsStatus, 5.0),
@@ -1189,6 +1269,7 @@ object ExactFindPipeline {
             Triple("shares", sharesStatus, 3.5),
             Triple("comments", commentsStatus, 3.0),
             Triple("reposts", repostsStatus, 2.5),
+            Triple("saved", savedStatus, 3.0),
         )
 
         var matched = 0
@@ -1286,6 +1367,7 @@ object ExactFindPipeline {
             isCandidateFit = isCandidateFit,
             rejectionReason = rejectionReason,
             matchedFields = matchedFields,
+            savedStatus = savedStatus,
         )
     }
 

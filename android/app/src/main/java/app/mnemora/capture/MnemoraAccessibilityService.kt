@@ -11,6 +11,8 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.text.Spanned
+import android.text.style.URLSpan
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -424,7 +426,8 @@ class MnemoraAccessibilityService : AccessibilityService() {
                                 !app.mnemora.domain.BrowserAndLinkRules.isDirectContentUrl(prev.urlOrDeepLink)))
                     val betterLabel = extracted.appLabel.isNotBlank() &&
                         extracted.appLabel != prev.appLabel &&
-                        prev.appLabel in setOf("Chrome", "Google", "Google Go", "Brave", "Firefox", "Edge", "Samsung Internet", "Opera", "DuckDuckGo")
+                        (prev.appLabel in setOf("Chrome", "Google", "Google Go", "Google Drive", "Brave", "Firefox", "Edge", "Samsung Internet", "Opera", "DuckDuckGo") ||
+                            prev.appLabel.equals(prev.packageName.substringAfterLast('.'), ignoreCase = true))
                     if (posChanged || engChanged || dateChanged || betterUrl || betterLabel) {
                         val updated = prev.copy(
                             appLabel = if (betterLabel) extracted.appLabel else prev.appLabel,
@@ -653,6 +656,29 @@ class MnemoraAccessibilityService : AccessibilityService() {
                         } else if (!viewIds.containsKey("$nodeId#desc")) {
                             viewIds["$nodeId#desc"] = desc
                         }
+                    }
+                }
+                // Legitimate URL extraction from accessibility-exposed URLSpans and hint text (no hidden UI automation).
+                val rawSpanned = node.text
+                if (rawSpanned is Spanned) {
+                    val spans = rawSpanned.getSpans(0, rawSpanned.length, URLSpan::class.java)
+                    for (span in spans) {
+                        val spanUrl = span.url?.trim().orEmpty()
+                        if (spanUrl.startsWith("https://", true) || spanUrl.startsWith("http://", true)) {
+                            texts.add(spanUrl)
+                            if (!viewIds.containsKey("mnemora_span_url")) {
+                                viewIds["mnemora_span_url"] = spanUrl
+                            }
+                        }
+                    }
+                }
+                val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    node.hintText?.toString()?.trim()
+                } else null
+                if (!hint.isNullOrEmpty() && (hint.startsWith("http://", true) || hint.startsWith("https://", true))) {
+                    texts.add(hint)
+                    if (nodeId != null && !viewIds.containsKey("$nodeId#hint")) {
+                        viewIds["$nodeId#hint"] = hint
                     }
                 }
 

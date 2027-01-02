@@ -268,15 +268,24 @@ object MemoryQueryEngine {
         }
 
         val engagementFilter = EngagementMetricsRules.parseSearchFilter(trimmed)
-        val hasEngagementFilter = engagementFilter.likes != null ||
-            engagementFilter.comments != null ||
-            engagementFilter.shares != null ||
-            engagementFilter.reposts != null
+        val hasEngagementFilter = engagementFilter.hasNumericOrSavedFilter()
+        val wantsSavedOnly = parsed.requireSaved || engagementFilter.requireSaved
+        val askedEngagementSort = when {
+            Regex("""\bmost\s+(?:liked|likes)\b|\btop\s+likes?\b""").containsMatchIn(trimmed.lowercase()) -> "likes"
+            Regex("""\bmost\s+(?:saved|saves?|bookmarked)\b|\btop\s+saved\b""").containsMatchIn(trimmed.lowercase()) -> "saved"
+            Regex("""\bmost\s+(?:shared|shares?)\b|\btop\s+shares?\b""").containsMatchIn(trimmed.lowercase()) -> "shares"
+            Regex("""\bmost\s+(?:commented|comments?)\b|\btop\s+comments?\b""").containsMatchIn(trimmed.lowercase()) -> "comments"
+            Regex("""\bmost\s+(?:reposted|reposts?|retweeted)\b|\btop\s+reposts?\b""").containsMatchIn(trimmed.lowercase()) -> "reposts"
+            Regex("""\bmost\s+(?:viewed|views?|watched)\b|\btop\s+views?\b""").containsMatchIn(trimmed.lowercase()) -> "views"
+            else -> null
+        }
 
         val effectiveKeywords = if (hasEngagementFilter) {
-            val cleanedTokens = EngagementMetricsRules.stripEngagementPhrases(trimmed)
-                .lowercase()
-                .replace(Regex("""[^a-z0-9\s]"""), " ")
+            val cleanedLower = EngagementMetricsRules.stripEngagementPhrases(trimmed).lowercase()
+            val cleanedHasUrl = Regex("""(?:https?://|[a-z0-9-]+\.(?:com|org|net|io|ai|dev|app|in|co|tv|me|gg|cc|ws|to|google)(?:/|\b))""", RegexOption.IGNORE_CASE)
+                .containsMatchIn(cleanedLower)
+            val cleanedTokens = cleanedLower
+                .replace(if (cleanedHasUrl) Regex("""[^a-z0-9@._:/?=&\s-]""") else Regex("""[^a-z0-9@\s]"""), " ")
                 .split(Regex("""\s+"""))
                 .filter { it.length >= 2 }
                 .toSet()
@@ -297,8 +306,24 @@ object MemoryQueryEngine {
             if (hasEngagementFilter && !engagementFilter.matches(item.engagement)) {
                 return@mapNotNull null
             }
+            if (wantsSavedOnly && item.engagement?.isSaved != true && item.engagement?.saved == null) {
+                return@mapNotNull null
+            }
+            if (askedEngagementSort != null) {
+                val hasMetric = when (askedEngagementSort) {
+                    "likes" -> item.engagement?.likes != null
+                    "saved" -> item.engagement?.saved != null || item.engagement?.isSaved == true
+                    "shares" -> item.engagement?.shares != null
+                    "comments" -> item.engagement?.comments != null
+                    "reposts" -> item.engagement?.reposts != null
+                    "views" -> item.engagement?.views != null
+                    else -> true
+                }
+                if (!hasMetric) return@mapNotNull null
+            }
 
             val analysis = item.uniqueImageId?.let { analysesByImageId[it] }
+            val urlTokens = BrowserAndLinkRules.extractSearchTokensFromUrl(item.urlOrDeepLink)
             val searchable = buildString {
                 append(item.appLabel).append(' ')
                 append(item.contentType).append(' ')
@@ -309,6 +334,7 @@ object MemoryQueryEngine {
                 append(item.folder.orEmpty()).append(' ')
                 append(item.fileName.orEmpty()).append(' ')
                 append(item.urlOrDeepLink.orEmpty()).append(' ')
+                append(urlTokens).append(' ')
                 append(item.engagement?.toSearchableText().orEmpty()).append(' ')
                 append(analysis?.description.orEmpty()).append(' ')
                 append(analysis?.ocrText.orEmpty()).append(' ')
@@ -319,7 +345,10 @@ object MemoryQueryEngine {
             val missingColour = parsed.colourWords.any { c -> !searchable.contains(c) }
             if (missingColour) return@mapNotNull null
 
-            val semantic = if (effectiveKeywords.isNotEmpty()) {
+            val directUrlMatch = effectiveKeywords.any { kw ->
+                (kw.contains("://") || kw.contains('.') || kw.contains('/')) && searchable.contains(kw)
+            }
+            val semantic = if (effectiveKeywords.isNotEmpty() && !directUrlMatch) {
                 val sc = LocalSemanticEngine.scoreDocument(effectiveKeywords, searchable)
                 if (!sc.isMatch) return@mapNotNull null
                 sc
@@ -330,7 +359,8 @@ object MemoryQueryEngine {
             val reasonParts = mutableListOf<String>()
             parsed.timeLabel?.let { reasonParts.add(it) }
             if (parsed.apps.isNotEmpty()) reasonParts.add(item.appLabel)
-            if (hasEngagementFilter && item.engagement != null) {
+            if (directUrlMatch) reasonParts.add("exact link match")
+            if ((hasEngagementFilter || wantsSavedOnly || askedEngagementSort != null) && item.engagement != null) {
                 reasonParts.add(item.engagement.formatSummary())
             }
             if (parsed.colourWords.isNotEmpty()) reasonParts.add("colours: ${parsed.colourWords.joinToString(", ")}")
@@ -361,15 +391,28 @@ object MemoryQueryEngine {
                 matchReason = reasonParts.joinToString(" · "),
                 packageName = item.packageName,
             )
-            (semantic?.score ?: 0.5) to match
+            val sortWeight = when (askedEngagementSort) {
+                "likes" -> (item.engagement?.likes ?: 0L).toDouble()
+                "saved" -> (item.engagement?.saved ?: if (item.engagement?.isSaved == true) 1L else 0L).toDouble()
+                "shares" -> (item.engagement?.shares ?: 0L).toDouble()
+                "comments" -> (item.engagement?.comments ?: 0L).toDouble()
+                "reposts" -> (item.engagement?.reposts ?: 0L).toDouble()
+                "views" -> (item.engagement?.views ?: 0L).toDouble()
+                else -> if (directUrlMatch) 10.0 else (semantic?.score ?: 0.5)
+            }
+            sortWeight to match
         }
         val itemMatches = scoredItems
-            .sortedWith(compareByDescending<Pair<Double, QueryMatchItem>> { if (effectiveKeywords.isNotEmpty()) (it.first * 10).toInt() else 0 }.thenByDescending { it.second.startTimeMs })
+            .sortedWith(
+                compareByDescending<Pair<Double, QueryMatchItem>> {
+                    if (askedEngagementSort != null || effectiveKeywords.isNotEmpty()) it.first else 0.0
+                }.thenByDescending { it.second.startTimeMs },
+            )
             .map { it.second }
 
         val lowerQ = trimmed.lowercase()
         val asksNotification = lowerQ.contains("notification") || lowerQ.contains("alert") || lowerQ.contains("notified")
-        val notifMatches = if (!hasEngagementFilter && notifications.isNotEmpty() && parsed.contentTypes.isEmpty() && parsed.colourWords.isEmpty()) {
+        val notifMatches = if (!hasEngagementFilter && askedEngagementSort == null && !wantsSavedOnly && notifications.isNotEmpty() && parsed.contentTypes.isEmpty() && parsed.colourWords.isEmpty()) {
             val notifKeywords = parsed.keywords.filterNot { it in setOf("notification", "notifications", "alert", "alerts", "notified") }
             notifications.mapNotNull { n ->
                 if (parsed.startEpochMs != null && n.postedAtMs < parsed.startEpochMs) return@mapNotNull null
@@ -409,11 +452,13 @@ object MemoryQueryEngine {
             }
         } else emptyList()
 
-        val mergedMatches = (itemMatches + notifMatches).sortedByDescending { it.startTimeMs }
+        val mergedMatches = if (askedEngagementSort != null) itemMatches else (itemMatches + notifMatches).sortedByDescending { it.startTimeMs }
 
         // If no screen items or notifications matched and query has no colour/keyword/content-type restriction, fall back to app switches.
         val combinedMatches = if (mergedMatches.isEmpty() &&
             !hasEngagementFilter &&
+            !wantsSavedOnly &&
+            askedEngagementSort == null &&
             parsed.colourWords.isEmpty() &&
             effectiveKeywords.isEmpty() &&
             parsed.contentTypes.isEmpty()

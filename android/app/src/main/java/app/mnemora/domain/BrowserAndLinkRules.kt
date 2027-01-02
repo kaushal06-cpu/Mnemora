@@ -17,6 +17,15 @@ enum class NavigationTier {
     NOT_CAPTURED,
 }
 
+data class StreamingMediaInfo(
+    val cleanTitle: String,
+    val mediaType: String, // "movie" | "series"
+    val season: Int? = null,
+    val episode: Int? = null,
+    val year: Int? = null,
+    val displaySubtitle: String? = null,
+)
+
 object BrowserAndLinkRules {
 
     private val handleRegex = Regex("""^[A-Za-z0-9._-]{2,40}$""")
@@ -26,11 +35,11 @@ object BrowserAndLinkRules {
         RegexOption.IGNORE_CASE,
     )
     private val genericBareHostRegex = Regex(
-        """^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|org|net|edu|gov|io|ai|dev|app|co|in|uk|de|fr|jp|me|tv|gg|new|so|sh|xyz|info|biz|studio|google|cloud|pages|site)(?:/[^\s"'<>]*)?$""",
+        """^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|org|net|edu|gov|io|ai|dev|app|co|in|uk|de|fr|jp|me|tv|gg|new|so|sh|xyz|info|biz|studio|google|cloud|pages|site|cc|ws|to|pro|live|watch|stream|club|online|video|mov|plus)(?:/[^\s"'<>]*)?$""",
         RegexOption.IGNORE_CASE,
     )
     private val genericBareHostInTextRegex = Regex(
-        """(?<![@\w/])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|org|net|edu|gov|io|ai|dev|app|co|in|uk|de|fr|jp|me|tv|gg|new|so|sh|xyz|info|biz|studio|google|cloud|pages|site)/[^\s"'<>]+""",
+        """(?<![@\w/])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|org|net|edu|gov|io|ai|dev|app|co|in|uk|de|fr|jp|me|tv|gg|new|so|sh|xyz|info|biz|studio|google|cloud|pages|site|cc|ws|to|pro|live|watch|stream|club|online|video|mov|plus)/[^\s"'<>]+""",
         RegexOption.IGNORE_CASE,
     )
     private val ytWatchIdRegex = Regex("""[?&]v=([A-Za-z0-9_-]{11})""")
@@ -106,6 +115,203 @@ object BrowserAndLinkRules {
     fun hostMatchesUrl(rawUrl: String?, domain: String): Boolean =
         hostMatches(parsedHostOrNull(rawUrl), domain)
 
+    /** Returns a compact readable domain label (e.g. "youtube.com", "aistudio.google.com"). */
+    fun extractDomainLabel(rawUrl: String?): String? = parsedHostOrNull(rawUrl)
+
+    /**
+     * Breaks an exact URL into searchable tokens (host, path slugs, IDs, video ID, query IDs)
+     * so users can search by link, domain, slug, or video/post ID.
+     */
+    fun extractSearchTokensFromUrl(rawUrl: String?): String {
+        val clean = rawUrl?.trim()?.takeIf { it.isNotBlank() && isSafeWebUrl(it) } ?: return ""
+        val uri = runCatching { URI(clean) }.getOrNull() ?: return clean.lowercase()
+        val parts = mutableListOf<String>()
+        uri.host?.lowercase()?.removePrefix("www.")?.let { host ->
+            parts += host
+            parts.addAll(host.split('.').filter { it.length >= 2 && it !in setOf("com", "org", "net", "www", "in", "co", "io") })
+        }
+        uri.rawPath.orEmpty()
+            .split('/', '-', '_', '.')
+            .map { it.lowercase().trim() }
+            .filter { it.length >= 2 && it !in setOf("watch", "reel", "reels", "shorts", "posts", "comments", "status", "pin", "www") }
+            .let { parts.addAll(it) }
+        extractYouTubeVideoId(clean)?.let { parts += it.lowercase() }
+        uri.rawQuery.orEmpty().split('&').forEach { pair ->
+            val key = pair.substringBefore('=').lowercase()
+            val value = pair.substringAfter('=', "")
+            if (key in setOf("v", "list", "id", "fbid", "story_fbid", "q", "search_query", "keywords") && value.length >= 2) {
+                val decoded = runCatching { URLDecoder.decode(value, StandardCharsets.UTF_8.name()) }.getOrDefault(value)
+                parts += decoded.lowercase()
+            }
+        }
+        return parts.distinct().joinToString(" ")
+    }
+
+    private val streamingKeywords = listOf(
+        "netmirror", "netflix", "primevideo", "prime video", "amazon.avod",
+        "hotstar", "jiohotstar", "jiocinema", "zee5", "sonyliv", "crunchyroll",
+        "stremio", "mxtech.videoplayer", "mx player", "videolan.vlc", "vlc",
+        "plex", "appletv", "apple tv", "hulu", "max", "hbomax", "peacock",
+        "paramountplus", "tubi", "mubi", "moviebox", "castle", "pikashow",
+        "cinema", "movie", "movies", "filmy", "ottplay",
+    )
+
+    private val streamingNoiseExact = setOf(
+        "play", "pause", "resume", "watch now", "watch", "trailer", "trailers",
+        "trailers & more", "more like this", "episodes", "episodes & more",
+        "my list", "watchlist", "add to watchlist", "added to watchlist",
+        "download", "downloaded", "share", "rate", "like", "dislike",
+        "skip intro", "skip recap", "next episode", "audio & subtitles",
+        "audio and subtitles", "subtitles", "captions", "settings", "quality",
+        "speed", "lock", "unlock", "fullscreen", "cast", "back", "close",
+        "search", "home", "movies", "series", "tv shows", "shows", "new & hot",
+        "profile", "account", "more", "menu", "hd", "fhd", "uhd", "4k",
+        "1080p", "720p", "480p", "hdr", "dolby", "atmos", "multi audio",
+        "hindi", "english", "tamil", "telugu", "malayalam", "korean", "japanese",
+        "dual audio", "dubbed", "sub", "dub", "overview", "cast & crew", "details",
+        "continue watching", "trending now", "top 10", "recently added",
+        "you may also like", "similar", "seasons", "season", "info",
+    )
+
+    private val seasonEpisodeRegex = Regex(
+        """(?:\bS(\d{1,2})\s*[.:·-]?\s*E(\d{1,3})\b|\bSeason\s*(\d{1,2})\s*[,·:\-\s]*Ep(?:isode)?\.?\s*(\d{1,3})\b)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val episodeOnlyRegex = Regex("""\b(?:Ep(?:isode)?\.?\s*)(\d{1,3})\b""", RegexOption.IGNORE_CASE)
+    private val yearRegex = Regex("""\b(19\d{2}|20[0-3]\d)\b""")
+    private val clockTimeRegex = Regex("""^\d{1,2}:\d{2}(?::\d{2})?(?:\s*/\s*\d{1,2}:\d{2}(?::\d{2})?)?$""")
+    private val technicalBadgeRegex = Regex("""^(?:\d{3,4}p|4k|uhd|fhd|hd|hdr\d*|dolby(?:\s+atmos)?|u/a(?:\s+\d+\+)?|pg-?13|tv-?[a-z0-9]+|\d+\+)$""", RegexOption.IGNORE_CASE)
+
+    fun isStreamingPackageOrLabel(packageName: String?, appLabel: String?): Boolean {
+        val pkg = packageName?.trim()?.lowercase().orEmpty()
+        val label = appLabel?.trim()?.lowercase().orEmpty()
+        if (pkg.isBlank() && label.isBlank()) return false
+        // Avoid matching unrelated packages containing generic "max"
+        if (pkg.contains("netmirror") || label.contains("netmirror")) return true
+        val exactOrStrong = listOf(
+            "netflix", "primevideo", "prime video", "amazon.avod", "hotstar",
+            "jiohotstar", "jiocinema", "zee5", "sonyliv", "crunchyroll",
+            "stremio", "mxtech.videoplayer", "mx player", "videolan.vlc",
+            "plexapp", "appletv", "apple tv", "hulu", "hbomax", "peacock",
+            "paramountplus", "tubi", "mubi", "moviebox", "pikashow", "ottplay",
+        )
+        if (exactOrStrong.any { pkg.contains(it) || label.contains(it) }) return true
+        return label in setOf("vlc", "max", "plex") || streamingKeywords.any { kw ->
+            kw != "max" && kw != "cinema" && kw != "movie" && kw != "movies" && (pkg.contains(kw) || label.contains(kw))
+        }
+    }
+
+    /**
+     * Extracts clean movie or series title, season/episode, and year from visible streaming-app lines
+     * while stripping player controls, resolution badges, and clock timestamps.
+     */
+    fun parseMovieOrSeriesDetails(
+        rawLines: List<String>,
+        fallbackTitle: String? = null,
+        url: String? = null,
+        appLabel: String? = null,
+    ): StreamingMediaInfo? {
+        val lines = rawLines
+            .flatMap { it.lines() }
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+
+        var season: Int? = null
+        var episode: Int? = null
+        var year: Int? = null
+        val appLower = appLabel?.trim()?.lowercase().orEmpty()
+
+        for (line in lines.take(40)) {
+            if (season == null && episode == null) {
+                val se = seasonEpisodeRegex.find(line)
+                if (se != null) {
+                    season = (se.groupValues[1].ifBlank { se.groupValues[3] }).toIntOrNull()
+                    episode = (se.groupValues[2].ifBlank { se.groupValues[4] }).toIntOrNull()
+                }
+            }
+            if (episode == null) {
+                val ep = episodeOnlyRegex.find(line)
+                if (ep != null) {
+                    episode = ep.groupValues[1].toIntOrNull()
+                }
+            }
+            if (year == null) {
+                val ym = yearRegex.find(line)
+                if (ym != null && !clockTimeRegex.matches(line)) {
+                    year = ym.groupValues[1].toIntOrNull()
+                }
+            }
+        }
+
+        val cleanedCandidates = (lines + listOfNotNull(fallbackTitle))
+            .map { it.trim() }
+            .filter { line ->
+                val lower = line.lowercase()
+                line.length in 2..90 &&
+                    lower !in streamingNoiseExact &&
+                    lower != appLower &&
+                    !lower.startsWith("watch ") &&
+                    !lower.startsWith("playing ") &&
+                    !lower.startsWith("skip ") &&
+                    !lower.contains("http://") &&
+                    !lower.contains("https://") &&
+                    !clockTimeRegex.matches(line) &&
+                    !technicalBadgeRegex.matches(line) &&
+                    !lower.matches(Regex("""^\d+\s*(?:h|hr|hrs|m|min|mins|s|sec)\b.*""")) &&
+                    !lower.matches(Regex("""^(?:season|episode|ep\.?)\s*\d+$""")) &&
+                    !lower.matches(Regex("""^s\d+\s*e\d+$""")) &&
+                    !lower.matches(Regex("""^\d{4}$""")) &&
+                    !lower.contains("subtitles") &&
+                    !lower.contains("audio track") &&
+                    !lower.contains("tap to ")
+            }
+            .map { line ->
+                line.replace(seasonEpisodeRegex, " ")
+                    .replace(Regex("""\s*\((?:19|20)\d{2}\)\s*"""), " ")
+                    .replace(Regex("""\s*[-–|·•]\s*(?:NetMirror|Netflix|Prime Video|Hotstar|JioHotstar|JioCinema|Zee5|SonyLIV|Crunchyroll|Stremio|IMDb)\s*$""", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("""\s*\|\s*(?:HD|FHD|4K|1080p|720p|Hindi|English|Dual Audio).*$""", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("""\s+"""), " ")
+                    .trim(' ', '-', '–', '|', '·', '•', ':')
+            }
+            .filter { it.length >= 2 && it.lowercase() !in streamingNoiseExact && it.lowercase() != appLower }
+
+        val bestTitle = cleanedCandidates.firstOrNull()
+            ?: url?.let { extractSlugTitleFromUrl(it) }
+            ?: fallbackTitle?.trim()?.takeIf { it.length >= 2 }
+            ?: return null
+
+        val lowerAll = lines.joinToString(" ").lowercase()
+        val isSeries = season != null || episode != null ||
+            lowerAll.contains("episodes") || lowerAll.contains("seasons") ||
+            lowerAll.contains("tv series") || lowerAll.contains("web series") ||
+            lowerAll.contains("next episode")
+        val mediaType = if (isSeries) "series" else "movie"
+
+        val subtitle = buildList {
+            if (season != null && episode != null) {
+                add("S%02dE%02d".format(season, episode))
+            } else if (episode != null) {
+                add("Ep $episode")
+            }
+            year?.let { add(it.toString()) }
+        }.joinToString(" · ").takeIf { it.isNotBlank() }
+
+        return StreamingMediaInfo(
+            cleanTitle = bestTitle.take(100),
+            mediaType = mediaType,
+            season = season,
+            episode = episode,
+            year = year,
+            displaySubtitle = subtitle,
+        )
+    }
+
+    private fun extractSlugTitleFromUrl(rawUrl: String): String? {
+        val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return null
+        val lastSeg = uri.rawPath.orEmpty().split('/').lastOrNull { it.length >= 3 && !it.all { c -> c.isDigit() } } ?: return null
+        return lastSeg.replace('-', ' ').replace('_', ' ').trim().takeIf { it.length >= 3 }
+    }
+
     fun classifyVisitedUrlContentType(url: String): String {
         val host = parsedHostOrNull(url)
         val uri = runCatching { URI(url.trim()) }.getOrNull()
@@ -129,6 +335,18 @@ object BrowserAndLinkRules {
             hostMatches(host, "threads.net") && path.contains("/post/") -> "post"
             hostMatches(host, "facebook.com") && (path.contains("/posts/") || query.contains("story_fbid=") || path.contains("/permalink/")) -> "post"
             hostMatches(host, "open.spotify.com") -> "video"
+            hostMatches(host, "imdb.com") && path.contains("/title/") -> "movie"
+            hostMatches(host, "netflix.com") && (path.contains("/title/") || path.contains("/watch/")) -> "movie"
+            hostMatches(host, "primevideo.com") && path.contains("/detail/") -> "movie"
+            hostMatches(host, "hotstar.com") && (path.contains("/movies/") || path.contains("/shows/")) ->
+                if (path.contains("/shows/")) "series" else "movie"
+            hostMatches(host, "jiocinema.com") && (path.contains("/movies/") || path.contains("/tv-shows/")) ->
+                if (path.contains("/tv-shows/")) "series" else "movie"
+            hostMatches(host, "zee5.com") && (path.contains("/movies/") || path.contains("/web-series/")) ->
+                if (path.contains("/web-series/")) "series" else "movie"
+            hostMatches(host, "sonyliv.com") && (path.contains("/movies/") || path.contains("/shows/")) ->
+                if (path.contains("/shows/")) "series" else "movie"
+            hostMatches(host, "crunchyroll.com") && path.contains("/watch/") -> "series"
             path.contains("/search") && (query.contains("q=") || query.contains("search_query=") || query.contains("keywords=")) -> "search"
             else -> "page"
         }
@@ -457,9 +675,10 @@ object BrowserAndLinkRules {
      * Honest search URL for apps that support URL-based search routes (or web search fallback).
      * Never fabricates a direct post/video/reel ID.
      */
-    fun buildSearchUrl(appLabel: String, queryText: String?): String? {
+    fun buildSearchUrl(appLabel: String, queryText: String?, contentType: String? = null): String? {
         val q = queryText?.trim()?.takeIf { it.isNotBlank() } ?: return null
         val encoded = URLEncoder.encode(q, StandardCharsets.UTF_8.name())
+        val isMovieOrSeries = contentType in setOf("movie", "series") || isStreamingPackageOrLabel(null, appLabel)
         return when (appLabel) {
             "YouTube" -> "https://www.youtube.com/results?search_query=$encoded"
             "Pinterest" -> "https://www.pinterest.com/search/pins/?q=$encoded"
@@ -472,33 +691,55 @@ object BrowserAndLinkRules {
             "TikTok" -> "https://www.tiktok.com/search?q=$encoded"
             "Spotify" -> "https://open.spotify.com/search/$encoded"
             "WhatsApp" -> null // WhatsApp does not expose a public URL search route
-            else -> "https://www.google.com/search?q=$encoded"
+            else -> if (isMovieOrSeries) {
+                val mediaHint = if (contentType == "series") "+series" else "+movie"
+                "https://www.imdb.com/find/?q=$encoded"
+                    .takeIf { q.length <= 80 }
+                    ?: "https://www.google.com/search?q=$encoded$mediaHint"
+            } else {
+                "https://www.google.com/search?q=$encoded"
+            }
         }
+    }
+
+    /** JustWatch / Google streaming lookup fallback URL for movies & series. */
+    fun buildStreamingLookupUrl(queryText: String?, contentType: String? = null): String? {
+        val q = queryText?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val suffix = when (contentType) {
+            "series" -> " web series where to watch"
+            "movie" -> " movie where to watch"
+            else -> " watch online"
+        }
+        val encoded = URLEncoder.encode(q + suffix, StandardCharsets.UTF_8.name())
+        return "https://www.google.com/search?q=$encoded"
     }
 
     /**
      * Clear, honest button label describing how Mnemora will jump to the exact captured content.
      */
-    fun findActionLabel(appLabel: String, contentType: String?): String = when (appLabel) {
-        "YouTube" -> if (contentType == "reel") "Find exact Short in YouTube" else "Find exact video in YouTube"
-        "WhatsApp" -> "Find exact chat in WhatsApp"
-        "LinkedIn" -> if (contentType == "profile") "Find profile on LinkedIn" else "Find exact post on LinkedIn"
-        "Instagram" -> when (contentType) {
+    fun findActionLabel(appLabel: String, contentType: String?): String = when {
+        contentType == "movie" -> "Find exact movie in $appLabel"
+        contentType == "series" -> "Find exact series in $appLabel"
+        appLabel == "YouTube" -> if (contentType == "reel") "Find exact Short in YouTube" else "Find exact video in YouTube"
+        appLabel == "WhatsApp" -> "Find exact chat in WhatsApp"
+        appLabel == "LinkedIn" -> if (contentType == "profile") "Find profile on LinkedIn" else "Find exact post on LinkedIn"
+        appLabel == "Instagram" -> when (contentType) {
             "reel" -> "Find exact reel in Instagram"
             "story" -> "Find exact story in Instagram"
             "ad" -> "Find ad in Instagram"
             else -> "Find exact post in Instagram"
         }
-        "Facebook" -> when (contentType) {
+        appLabel == "Facebook" -> when (contentType) {
             "reel" -> "Find exact reel in Facebook"
             "video" -> "Find exact video in Facebook"
             else -> "Find exact post in Facebook"
         }
-        "Pinterest" -> if (contentType == "story") "Find story in Pinterest" else "Find exact pin in Pinterest"
-        "Reddit" -> "Find exact post in Reddit"
-        "Threads" -> "Find exact post in Threads"
-        "TikTok" -> "Find exact video in TikTok"
-        "Spotify" -> "Find exact track in Spotify"
+        appLabel == "Pinterest" -> if (contentType == "story") "Find story in Pinterest" else "Find exact pin in Pinterest"
+        appLabel == "Reddit" -> "Find exact post in Reddit"
+        appLabel == "Threads" -> "Find exact post in Threads"
+        appLabel == "TikTok" -> "Find exact video in TikTok"
+        appLabel == "Spotify" -> "Find exact track in Spotify"
+        isStreamingPackageOrLabel(null, appLabel) -> "Find exact title in $appLabel"
         else -> "Find in $appLabel"
     }
 
