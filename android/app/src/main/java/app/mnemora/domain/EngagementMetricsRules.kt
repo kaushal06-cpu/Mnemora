@@ -249,21 +249,48 @@ object EngagementMetricsRules {
             .map { it.trim() }
             .filter { it.isNotEmpty() && it.length <= 120 }
 
+        val usedCountIndices = mutableSetOf<Int>()
         for (i in cleaned.indices) {
             val cur = cleaned[i]
             val curLower = cur.lowercase(Locale.US).trimEnd(':', ',', '.')
-            val next = cleaned.getOrNull(i + 1)
-            val prev = cleaned.getOrNull(i - 1)
-
             val kind = classifyMetricKeyword(curLower) ?: continue
-            val count = extractBareCount(next)
-                ?: extractBareCount(prev)
-                ?: run {
-                    val mid = next?.lowercase(Locale.US)?.trim().orEmpty()
-                    val isConnector = mid.isEmpty() || mid in setOf("button", "icon", "count", "number", "tab", "item")
-                    if (isConnector) extractBareCount(cleaned.getOrNull(i + 2)) else null
+
+            var matchedIdx: Int? = null
+            var matchedCount: Pair<Long, String>? = null
+
+            // 1. Direct next sibling: ["Like", "12.5K"]
+            val nextIdx = i + 1
+            if (nextIdx < cleaned.size && nextIdx !in usedCountIndices) {
+                extractBareCount(cleaned[nextIdx])?.let {
+                    matchedIdx = nextIdx
+                    matchedCount = it
                 }
-                ?: continue
+            }
+            // 2. Next sibling past a tiny connector label: ["Comment", "icon", "512"]
+            if (matchedCount == null) {
+                val mid = cleaned.getOrNull(i + 1)?.lowercase(Locale.US)?.trim().orEmpty()
+                val isConnector = mid.isEmpty() || mid in setOf("button", "icon", "count", "number", "tab", "item")
+                val next2Idx = i + 2
+                if (isConnector && next2Idx < cleaned.size && next2Idx !in usedCountIndices) {
+                    extractBareCount(cleaned[next2Idx])?.let {
+                        matchedIdx = next2Idx
+                        matchedCount = it
+                    }
+                }
+            }
+            // 3. Fallback to unclaimed previous sibling: ["91", "Comments"]
+            if (matchedCount == null) {
+                val prevIdx = i - 1
+                if (prevIdx >= 0 && prevIdx !in usedCountIndices) {
+                    extractBareCount(cleaned[prevIdx])?.let {
+                        matchedIdx = prevIdx
+                        matchedCount = it
+                    }
+                }
+            }
+
+            val count = matchedCount ?: continue
+            matchedIdx?.let { usedCountIndices.add(it) }
             when (kind) {
                 "likes" -> if (likes == null) likes = count
                 "comments" -> if (comments == null) comments = count
