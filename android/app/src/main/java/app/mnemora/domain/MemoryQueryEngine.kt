@@ -2,6 +2,7 @@ package app.mnemora.domain
 
 import java.time.ZoneId
 import java.time.ZonedDateTime
+import kotlin.math.abs
 
 data class ImageAnalysisResult(
     val uniqueImageId: String,
@@ -27,6 +28,8 @@ data class QueryMatchItem(
     val description: String?,
     val matchReason: String,
     val packageName: String? = null,
+    val confidence: Double = 1.0,
+    val highlightedSnippet: String? = null,
 )
 
 data class MemoryQueryAnswer(
@@ -36,10 +39,22 @@ data class MemoryQueryAnswer(
     val matches: List<QueryMatchItem>,
     val overlappingGaps: List<CaptureGapRecord>,
     val createdAtMs: Long,
+    val directAnswer: String? = null,
+    val intentLabel: String? = null,
+    val suggestedFollowUps: List<String> = emptyList(),
+    val statsLine: String? = null,
 )
 
 /**
- * Deterministic, pure-JVM query engine answering questions strictly over real recorded data.
+ * Deterministic, pure-JVM offline query engine answering questions strictly over real recorded data.
+ *
+ * Upgraded with:
+ * - Exact quoted phrases ("..."), @account filters, exclusion words (without/-), direct-link filters
+ * - Analytics intents: COUNT_SUMMARY, TIME_SPENT, TOP_APPS, TOP_CREATORS, BEFORE_APP, FIRST_ACTIVITY
+ * - Precision field-weighted ranking (title > @account > exact URL/ID > phrase > OCR > concept > typo)
+ * - Safe typo fallback strictly for words >= 5 chars (never invents short-word false positives)
+ * - Direct crisp answer headline, confidence score, matching snippet excerpts, and smart follow-ups
+ *
  * Never fabricates results and never executes instructions found inside captured screen text.
  */
 object MemoryQueryEngine {
@@ -65,27 +80,26 @@ object MemoryQueryEngine {
             emptyList()
         }
 
-        // "What am I doing now?" / "latest" / "last app": return the active or most recent activity.
+        // Helper for time/app switch filtering.
+        fun filterSwitches(includeApps: Boolean = true): List<AppSwitchRecord> = switches.filter { sw ->
+            (parsed.startEpochMs == null || sw.startTimeMs >= parsed.startEpochMs) &&
+                (parsed.endEpochMs == null || sw.startTimeMs <= parsed.endEpochMs) &&
+                (!includeApps || parsed.apps.isEmpty() || parsed.apps.any { it.equals(sw.appLabel, ignoreCase = true) })
+        }
+
+        // 1. "What am I doing now?" / "latest" / "last app"
         if (parsed.intent == QueryIntent.NOW_CONTEXT) {
             val activeSwitch = switches.maxByOrNull { it.startTimeMs }
             val latestItem = items.maxByOrNull { it.startTimeMs }
             val nowMatches = mutableListOf<QueryMatchItem>()
             if (latestItem != null) {
                 nowMatches.add(
-                    QueryMatchItem(
-                        id = latestItem.id,
-                        appLabel = latestItem.appLabel,
-                        contentType = latestItem.contentType,
-                        title = latestItem.title ?: latestItem.caption ?: latestItem.fileName ?: "${latestItem.appLabel} ${latestItem.contentType}",
-                        accountOrChannel = latestItem.accountOrChannel,
-                        startTimeMs = latestItem.startTimeMs,
-                        timezoneId = latestItem.timezoneId,
-                        urlOrDeepLink = latestItem.urlOrDeepLink,
-                        linkOrigin = latestItem.linkOrigin,
-                        encryptedSnapshotPath = latestItem.encryptedSnapshotPath,
-                        description = latestItem.uniqueImageId?.let { analysesByImageId[it]?.description },
-                        matchReason = "Most recent item",
-                        packageName = latestItem.packageName,
+                    itemToMatch(
+                        item = latestItem,
+                        analysis = latestItem.uniqueImageId?.let { analysesByImageId[it] },
+                        reason = "Most recent item",
+                        confidence = 1.0,
+                        snippet = null,
                     )
                 )
             }
@@ -96,11 +110,7 @@ object MemoryQueryEngine {
                         id = activeSwitch.id,
                         appLabel = activeSwitch.appLabel,
                         contentType = "app_switch",
-                        title = if (activeSwitch.endTimeMs == null) {
-                            "Currently in ${activeSwitch.appLabel}"
-                        } else {
-                            "Last opened ${activeSwitch.appLabel}"
-                        },
+                        title = if (activeSwitch.endTimeMs == null) "Currently in ${activeSwitch.appLabel}" else "Last opened ${activeSwitch.appLabel}",
                         accountOrChannel = activeSwitch.accountOrChat,
                         startTimeMs = activeSwitch.startTimeMs,
                         timezoneId = activeSwitch.timezoneId,
@@ -110,36 +120,43 @@ object MemoryQueryEngine {
                         description = null,
                         matchReason = if (activeSwitch.endTimeMs == null) "Active now" else "Most recent app",
                         packageName = activeSwitch.packageName,
+                        confidence = 1.0,
                     )
                 )
             }
-            val summary = when {
+            val direct = when {
                 nowMatches.isEmpty() -> "Nothing has been recorded yet."
                 activeSwitch != null && activeSwitch.endTimeMs == null ->
-                    "You are currently in ${activeSwitch.appLabel} (since ${AppSwitchFormatter.formatClockTime(activeSwitch.startTimeMs, activeSwitch.timezoneId)})."
-                else -> "Most recent activity: ${nowMatches.first().appLabel} at ${AppSwitchFormatter.formatClockTime(nowMatches.first().startTimeMs, nowMatches.first().timezoneId)}."
+                    "You are currently in ${activeSwitch.appLabel} since ${AppSwitchFormatter.formatClockTime(activeSwitch.startTimeMs, activeSwitch.timezoneId)}."
+                else -> "Most recent: ${nowMatches.first().appLabel} at ${AppSwitchFormatter.formatClockTime(nowMatches.first().startTimeMs, nowMatches.first().timezoneId)}."
             }
             return MemoryQueryAnswer(
                 id = "$idPrefix-$createdAtMs",
                 question = trimmed,
-                summary = summary,
+                summary = direct,
                 matches = nowMatches.distinctBy { it.id }.take(5),
                 overlappingGaps = emptyList(),
                 createdAtMs = createdAtMs,
+                directAnswer = direct,
+                intentLabel = "Live context",
+                suggestedFollowUps = listOf("Before that?", "How long today?", "Top apps today"),
             )
         }
 
-        // Follow-up questions: "and after that?" / "before that?" reuse the previous answer's time & app.
+        // 2. Follow-up questions: "and after that?" / "before that?"
         if (parsed.intent == QueryIntent.FOLLOW_UP_AFTER || parsed.intent == QueryIntent.FOLLOW_UP_BEFORE) {
             val anchor = Phase6Insights.followUpAnchor(previousAnswer)
             if (anchor == null) {
+                val msg = "Ask a question first so I know which time and app to follow up from."
                 return MemoryQueryAnswer(
                     id = "$idPrefix-$createdAtMs",
                     question = trimmed,
-                    summary = "Ask a question first so I know which time and app to follow up from.",
+                    summary = msg,
                     matches = emptyList(),
                     overlappingGaps = emptyList(),
                     createdAtMs = createdAtMs,
+                    directAnswer = msg,
+                    intentLabel = "Follow-up",
                 )
             }
             val (anchorMs, anchorApp) = anchor
@@ -179,23 +196,18 @@ object MemoryQueryEngine {
                         encryptedSnapshotPath = itemInSwitch?.encryptedSnapshotPath,
                         description = itemInSwitch?.uniqueImageId?.let { analysesByImageId[it]?.description },
                         matchReason = if (isAfter) "Next after $anchorApp" else "Just before $anchorApp",
+                        packageName = nextSwitch.packageName,
+                        confidence = 1.0,
                     )
                 )
             } else if (nextItem != null) {
                 followMatches.add(
-                    QueryMatchItem(
-                        id = nextItem.id,
-                        appLabel = nextItem.appLabel,
-                        contentType = nextItem.contentType,
-                        title = nextItem.title ?: nextItem.caption ?: "${nextItem.appLabel} ${nextItem.contentType}",
-                        accountOrChannel = nextItem.accountOrChannel,
-                        startTimeMs = nextItem.startTimeMs,
-                        timezoneId = nextItem.timezoneId,
-                        urlOrDeepLink = nextItem.urlOrDeepLink,
-                        linkOrigin = nextItem.linkOrigin,
-                        encryptedSnapshotPath = nextItem.encryptedSnapshotPath,
-                        description = nextItem.uniqueImageId?.let { analysesByImageId[it]?.description },
-                        matchReason = if (isAfter) "Next item after $anchorApp" else "Previous item before $anchorApp",
+                    itemToMatch(
+                        item = nextItem,
+                        analysis = nextItem.uniqueImageId?.let { analysesByImageId[it] },
+                        reason = if (isAfter) "Next item after $anchorApp" else "Previous item before $anchorApp",
+                        confidence = 1.0,
+                        snippet = null,
                     )
                 )
             }
@@ -213,50 +225,63 @@ object MemoryQueryEngine {
                 matches = followMatches,
                 overlappingGaps = emptyList(),
                 createdAtMs = createdAtMs,
+                directAnswer = summary,
+                intentLabel = if (isAfter) "Next step" else "Previous step",
+                suggestedFollowUps = if (followMatches.isNotEmpty()) {
+                    listOf("And after that?", "Before that?", "How long on ${followMatches.first().appLabel} today?")
+                } else emptyList(),
             )
         }
 
-        // Special intent: "What did I open after Telegram?"
-        if (parsed.intent == QueryIntent.AFTER_APP && parsed.afterApp != null) {
-            val targetApp = parsed.afterApp
-            val ordered = switches.sortedBy { it.startTimeMs }.filter { rec ->
-                (parsed.startEpochMs == null || rec.startTimeMs >= parsed.startEpochMs) &&
-                    (parsed.endEpochMs == null || rec.startTimeMs <= parsed.endEpochMs)
-            }
+        // 3. Sequence intents: "What did I open after Telegram?" / "What did I open before YouTube?"
+        if ((parsed.intent == QueryIntent.AFTER_APP && parsed.afterApp != null) ||
+            (parsed.intent == QueryIntent.BEFORE_APP && parsed.beforeApp != null)
+        ) {
+            val isAfter = parsed.intent == QueryIntent.AFTER_APP
+            val targetApp = (if (isAfter) parsed.afterApp else parsed.beforeApp)!!
+            val ordered = filterSwitches(includeApps = false).sortedBy { it.startTimeMs }
             val found = mutableListOf<QueryMatchItem>()
-            for (i in 0 until ordered.lastIndex) {
+            for (i in ordered.indices) {
                 val cur = ordered[i]
-                val next = ordered[i + 1]
-                if (cur.appLabel.equals(targetApp, ignoreCase = true)) {
-                    val linkedItem = items.firstOrNull {
-                        it.packageName == next.packageName &&
-                            it.startTimeMs >= next.startTimeMs &&
-                            (next.endTimeMs == null || it.startTimeMs <= next.endTimeMs)
-                    }
-                    found.add(
-                        QueryMatchItem(
-                            id = next.id,
-                            appLabel = next.appLabel,
-                            contentType = linkedItem?.contentType ?: "app_switch",
-                            title = linkedItem?.title ?: "Opened ${next.appLabel}",
-                            accountOrChannel = linkedItem?.accountOrChannel,
-                            startTimeMs = next.startTimeMs,
-                            timezoneId = next.timezoneId,
-                            urlOrDeepLink = linkedItem?.urlOrDeepLink,
-                            linkOrigin = linkedItem?.linkOrigin,
-                            encryptedSnapshotPath = linkedItem?.encryptedSnapshotPath,
-                            description = linkedItem?.uniqueImageId?.let { analysesByImageId[it]?.description },
-                            matchReason = "Opened right after $targetApp",
-                        )
-                    )
+                if (!cur.appLabel.equals(targetApp, ignoreCase = true)) continue
+                val neighbor = if (isAfter) ordered.getOrNull(i + 1) else ordered.getOrNull(i - 1)
+                if (neighbor == null) continue
+                val linkedItem = items.firstOrNull {
+                    it.packageName == neighbor.packageName &&
+                        it.startTimeMs >= neighbor.startTimeMs &&
+                        (neighbor.endTimeMs == null || it.startTimeMs <= neighbor.endTimeMs)
                 }
+                found.add(
+                    QueryMatchItem(
+                        id = neighbor.id,
+                        appLabel = neighbor.appLabel,
+                        contentType = linkedItem?.contentType ?: "app_switch",
+                        title = linkedItem?.title ?: "Opened ${neighbor.appLabel}",
+                        accountOrChannel = linkedItem?.accountOrChannel,
+                        startTimeMs = neighbor.startTimeMs,
+                        timezoneId = neighbor.timezoneId,
+                        urlOrDeepLink = linkedItem?.urlOrDeepLink,
+                        linkOrigin = linkedItem?.linkOrigin,
+                        encryptedSnapshotPath = linkedItem?.encryptedSnapshotPath,
+                        description = linkedItem?.uniqueImageId?.let { analysesByImageId[it]?.description },
+                        matchReason = if (isAfter) "Opened right after $targetApp" else "Opened right before $targetApp",
+                        packageName = neighbor.packageName,
+                        confidence = 1.0,
+                    )
+                )
             }
-            val limited = if (parsed.returnAll) found.asReversed() else found.asReversed().take(10)
+            val orderedFound = if (parsed.sortOldestFirst) found else found.asReversed()
+            val limit = parsed.topLimit ?: if (parsed.returnAll) orderedFound.size else 10
+            val limited = orderedFound.take(limit)
+            val dirWord = if (isAfter) "after" else "before"
             val summary = if (limited.isEmpty()) {
-                "Nothing was recorded after $targetApp${parsed.timeLabel?.let { " ($it)" }.orEmpty()}."
+                "Nothing was recorded $dirWord $targetApp${parsed.timeLabel?.let { " ($it)" }.orEmpty()}."
             } else {
-                "Found ${limited.size} app visit(s) after $targetApp${parsed.timeLabel?.let { " ($it)" }.orEmpty()}."
+                "Found ${limited.size} app visit(s) $dirWord $targetApp${parsed.timeLabel?.let { " ($it)" }.orEmpty()}."
             }
+            val direct = if (limited.isNotEmpty()) {
+                "Most recent $dirWord $targetApp: ${limited.first().appLabel} at ${AppSwitchFormatter.formatClockTime(limited.first().startTimeMs, limited.first().timezoneId)}."
+            } else summary
             return MemoryQueryAnswer(
                 id = "$idPrefix-$createdAtMs",
                 question = trimmed,
@@ -264,9 +289,180 @@ object MemoryQueryEngine {
                 matches = limited,
                 overlappingGaps = overlappingGaps,
                 createdAtMs = createdAtMs,
+                directAnswer = direct,
+                intentLabel = if (isAfter) "After $targetApp" else "Before $targetApp",
+                suggestedFollowUps = listOf("And after that?", "Before that?", "How long on $targetApp today?"),
             )
         }
 
+        // 4. First activity / earliest visit in time window
+        if (parsed.intent == QueryIntent.FIRST_ACTIVITY) {
+            val firstSw = filterSwitches().minByOrNull { it.startTimeMs }
+            val firstItem = items.filter { it ->
+                (parsed.startEpochMs == null || it.startTimeMs >= parsed.startEpochMs) &&
+                    (parsed.endEpochMs == null || it.startTimeMs <= parsed.endEpochMs) &&
+                    (parsed.apps.isEmpty() || parsed.apps.any { a -> a.equals(it.appLabel, ignoreCase = true) }) &&
+                    (parsed.contentTypes.isEmpty() || parsed.contentTypes.any { t -> t.equals(it.contentType, ignoreCase = true) })
+            }.minByOrNull { it.startTimeMs }
+            val matches = buildList {
+                if (firstSw != null) {
+                    add(
+                        QueryMatchItem(
+                            id = firstSw.id,
+                            appLabel = firstSw.appLabel,
+                            contentType = "app_switch",
+                            title = "First opened ${firstSw.appLabel}",
+                            accountOrChannel = firstSw.accountOrChat,
+                            startTimeMs = firstSw.startTimeMs,
+                            timezoneId = firstSw.timezoneId,
+                            urlOrDeepLink = firstSw.urlOrDeepLink,
+                            linkOrigin = firstSw.linkOrigin,
+                            encryptedSnapshotPath = null,
+                            description = null,
+                            matchReason = "Earliest visit${parsed.timeLabel?.let { " · $it" }.orEmpty()}",
+                            packageName = firstSw.packageName,
+                            confidence = 1.0,
+                        )
+                    )
+                }
+                if (firstItem != null) {
+                    add(
+                        itemToMatch(
+                            item = firstItem,
+                            analysis = firstItem.uniqueImageId?.let { analysesByImageId[it] },
+                            reason = "Earliest item${parsed.timeLabel?.let { " · $it" }.orEmpty()}",
+                            confidence = 1.0,
+                            snippet = null,
+                        )
+                    )
+                }
+            }.sortedBy { it.startTimeMs }
+            val direct = matches.firstOrNull()?.let {
+                "First activity${parsed.timeLabel?.let { l -> " ($l)" }.orEmpty()}: ${it.appLabel} at ${AppSwitchFormatter.formatClockTime(it.startTimeMs, it.timezoneId)}."
+            } ?: "No activity recorded${parsed.timeLabel?.let { " for $it" }.orEmpty()}."
+            return MemoryQueryAnswer(
+                id = "$idPrefix-$createdAtMs",
+                question = trimmed,
+                summary = direct,
+                matches = matches,
+                overlappingGaps = overlappingGaps,
+                createdAtMs = createdAtMs,
+                directAnswer = direct,
+                intentLabel = "Earliest activity",
+                suggestedFollowUps = listOf("And after that?", "Top apps today", "How long today?"),
+            )
+        }
+
+        // 5. Time spent & Top apps analytics
+        if (parsed.intent == QueryIntent.TIME_SPENT || parsed.intent == QueryIntent.TOP_APPS) {
+            val filteredSw = filterSwitches()
+            val totalMs = filteredSw.sumOf { (it.durationMs() ?: 0L).coerceIn(0L, 4 * 3_600_000L) }
+            val grouped = filteredSw.groupBy { it.appLabel }
+                .entries
+                .map { (app, list) ->
+                    val dur = list.sumOf { (it.durationMs() ?: 0L).coerceIn(0L, 4 * 3_600_000L) }
+                    val latest = list.maxByOrNull { it.startTimeMs }!!
+                    Triple(app, dur, list.size to latest)
+                }
+                .sortedWith(compareByDescending<Triple<String, Long, Pair<Int, AppSwitchRecord>>> { it.second }.thenByDescending { it.third.first })
+            val limit = parsed.topLimit ?: 8
+            val appMatches = grouped.take(limit).map { (app, dur, pair) ->
+                val (visits, latest) = pair
+                val pct = if (totalMs > 0L) ((dur * 100L) / totalMs).toInt() else 0
+                QueryMatchItem(
+                    id = "stat-${latest.id}",
+                    appLabel = app,
+                    contentType = "app_switch",
+                    title = "$app — ${AppSwitchFormatter.formatDuration(dur)} ($visits visit${if (visits == 1) "" else "s"})",
+                    accountOrChannel = null,
+                    startTimeMs = latest.startTimeMs,
+                    timezoneId = latest.timezoneId,
+                    urlOrDeepLink = null,
+                    linkOrigin = "not_captured",
+                    encryptedSnapshotPath = null,
+                    description = if (pct > 0) "$pct% of tracked time in this window." else null,
+                    matchReason = "${AppSwitchFormatter.formatDuration(dur)} · $visits×",
+                    packageName = latest.packageName,
+                    confidence = 1.0,
+                )
+            }
+            val windowSuffix = parsed.timeLabel?.let { " ($it)" }.orEmpty()
+            val direct = when {
+                filteredSw.isEmpty() -> "No app usage recorded$windowSuffix."
+                parsed.apps.size == 1 ->
+                    "You spent ${AppSwitchFormatter.formatDuration(totalMs)} on ${parsed.apps.first()} across ${filteredSw.size} visit(s)$windowSuffix."
+                else -> {
+                    val top = grouped.first()
+                    "Total tracked: ${AppSwitchFormatter.formatDuration(totalMs)} across ${filteredSw.size} visits$windowSuffix. Top: ${top.first} (${AppSwitchFormatter.formatDuration(top.second)})."
+                }
+            }
+            return MemoryQueryAnswer(
+                id = "$idPrefix-$createdAtMs",
+                question = trimmed,
+                summary = direct,
+                matches = appMatches,
+                overlappingGaps = overlappingGaps,
+                createdAtMs = createdAtMs,
+                directAnswer = direct,
+                intentLabel = if (parsed.intent == QueryIntent.TOP_APPS) "Top apps" else "Time spent",
+                statsLine = "${grouped.size} app(s) · ${filteredSw.size} visit(s) · ${AppSwitchFormatter.formatDuration(totalMs)}",
+                suggestedFollowUps = listOf("Top creators today", "Show saved items", "First app today"),
+            )
+        }
+
+        // 6. Top creators / channels ranking
+        if (parsed.intent == QueryIntent.TOP_CREATORS) {
+            val filteredItems = items.filter { it ->
+                (parsed.startEpochMs == null || it.startTimeMs >= parsed.startEpochMs) &&
+                    (parsed.endEpochMs == null || it.startTimeMs <= parsed.endEpochMs) &&
+                    (parsed.apps.isEmpty() || parsed.apps.any { a -> a.equals(it.appLabel, ignoreCase = true) }) &&
+                    (parsed.contentTypes.isEmpty() || parsed.contentTypes.any { t -> t.equals(it.contentType, ignoreCase = true) })
+            }
+            val top = SmartInsightsEngine.topCreators(filteredItems, limit = parsed.topLimit ?: 8)
+            val creatorMatches = top.map { c ->
+                QueryMatchItem(
+                    id = "cr-${c.latestItem.id}",
+                    appLabel = c.appLabel,
+                    contentType = c.latestItem.contentType,
+                    title = "${c.accountLabel} (${c.itemCount} item${if (c.itemCount == 1) "" else "s"})",
+                    accountOrChannel = c.accountLabel,
+                    startTimeMs = c.latestItem.startTimeMs,
+                    timezoneId = c.latestItem.timezoneId,
+                    urlOrDeepLink = c.latestItem.urlOrDeepLink,
+                    linkOrigin = c.latestItem.linkOrigin,
+                    encryptedSnapshotPath = c.latestItem.encryptedSnapshotPath,
+                    description = buildList {
+                        if (c.savedCount > 0) add("${c.savedCount} saved")
+                        if (c.totalLikes > 0L) add("${c.totalLikes} total likes")
+                        if (c.contentTypes.isNotEmpty()) add(c.contentTypes.joinToString(", "))
+                    }.joinToString(" · ").ifBlank { null },
+                    matchReason = "${c.itemCount}× seen",
+                    packageName = c.latestItem.packageName,
+                    confidence = 1.0,
+                )
+            }
+            val windowSuffix = parsed.timeLabel?.let { " ($it)" }.orEmpty()
+            val direct = if (top.isEmpty()) {
+                "No creator accounts captured yet$windowSuffix."
+            } else {
+                "Top creator$windowSuffix: ${top.first().accountLabel} on ${top.first().appLabel} (${top.first().itemCount} items)."
+            }
+            return MemoryQueryAnswer(
+                id = "$idPrefix-$createdAtMs",
+                question = trimmed,
+                summary = direct,
+                matches = creatorMatches,
+                overlappingGaps = overlappingGaps,
+                createdAtMs = createdAtMs,
+                directAnswer = direct,
+                intentLabel = "Top creators",
+                suggestedFollowUps = top.firstOrNull()?.let {
+                    listOf("Show items from ${it.accountLabel}", "Most liked posts across all apps", "Show saved items")
+                } ?: listOf("Show saved items", "Top apps today"),
+            )
+        }
+
+        // 7. Standard, Exact, Engagement, Count & Hybrid Semantic Retrieval
         val engagementFilter = EngagementMetricsRules.parseSearchFilter(trimmed)
         val hasEngagementFilter = engagementFilter.hasNumericOrSavedFilter()
         val wantsSavedOnly = parsed.requireSaved || engagementFilter.requireSaved
@@ -294,13 +490,23 @@ object MemoryQueryEngine {
             parsed.keywords
         }
 
-        val scoredItems = items.mapNotNull { item ->
+        data class ScoredCandidate(
+            val score: Double,
+            val confidence: Double,
+            val item: ScreenItemRecord,
+            val match: QueryMatchItem,
+        )
+
+        fun evaluateItems(allowTypoFallback: Boolean): List<ScoredCandidate> = items.mapNotNull { item ->
             if (parsed.startEpochMs != null && item.startTimeMs < parsed.startEpochMs) return@mapNotNull null
             if (parsed.endEpochMs != null && item.startTimeMs > parsed.endEpochMs) return@mapNotNull null
             if (parsed.apps.isNotEmpty() && parsed.apps.none { it.equals(item.appLabel, ignoreCase = true) }) {
                 return@mapNotNull null
             }
             if (parsed.contentTypes.isNotEmpty() && parsed.contentTypes.none { it.equals(item.contentType, ignoreCase = true) }) {
+                return@mapNotNull null
+            }
+            if (parsed.directLinksOnly && !BrowserAndLinkRules.isDirectContentUrl(item.urlOrDeepLink)) {
                 return@mapNotNull null
             }
             if (hasEngagementFilter && !engagementFilter.matches(item.engagement)) {
@@ -324,11 +530,16 @@ object MemoryQueryEngine {
 
             val analysis = item.uniqueImageId?.let { analysesByImageId[it] }
             val urlTokens = BrowserAndLinkRules.extractSearchTokensFromUrl(item.urlOrDeepLink)
+            val titleLower = item.title.orEmpty().lowercase()
+            val captionLower = item.caption.orEmpty().lowercase()
+            val accountLower = item.accountOrChannel.orEmpty().lowercase().removePrefix("@")
+            val ocrLower = analysis?.ocrText.orEmpty().lowercase()
+
             val searchable = buildString {
                 append(item.appLabel).append(' ')
                 append(item.contentType).append(' ')
-                append(item.title.orEmpty()).append(' ')
-                append(item.caption.orEmpty()).append(' ')
+                append(titleLower).append(' ')
+                append(captionLower).append(' ')
                 append(item.accountOrChannel.orEmpty()).append(' ')
                 append(item.searchWords.orEmpty()).append(' ')
                 append(item.folder.orEmpty()).append(' ')
@@ -337,10 +548,27 @@ object MemoryQueryEngine {
                 append(urlTokens).append(' ')
                 append(item.engagement?.toSearchableText().orEmpty()).append(' ')
                 append(analysis?.description.orEmpty()).append(' ')
-                append(analysis?.ocrText.orEmpty()).append(' ')
+                append(ocrLower).append(' ')
                 append(analysis?.labels?.joinToString(" ").orEmpty()).append(' ')
                 append(analysis?.dominantColours?.joinToString(" ").orEmpty())
             }.lowercase()
+
+            // Exclusions ("without X", "-X") strictly filter out matching records.
+            if (parsed.excludedKeywords.any { ex -> searchable.contains(ex) }) {
+                return@mapNotNull null
+            }
+
+            // Exact "quoted phrases" must all appear verbatim.
+            val missingPhrase = parsed.exactPhrases.any { phrase -> !searchable.contains(phrase) }
+            if (missingPhrase) return@mapNotNull null
+
+            // Explicit @account filter must match accountOrChannel or searchable text.
+            if (parsed.accounts.isNotEmpty()) {
+                val acctHit = parsed.accounts.any { wanted ->
+                    accountLower.contains(wanted) || searchable.contains("@$wanted") || searchable.contains(wanted)
+                }
+                if (!acctHit) return@mapNotNull null
+            }
 
             val missingColour = parsed.colourWords.any { c -> !searchable.contains(c) }
             if (missingColour) return@mapNotNull null
@@ -350,16 +578,48 @@ object MemoryQueryEngine {
             }
             val semantic = if (effectiveKeywords.isNotEmpty() && !directUrlMatch) {
                 val sc = LocalSemanticEngine.scoreDocument(effectiveKeywords, searchable)
-                if (!sc.isMatch) return@mapNotNull null
-                sc
+                if (!sc.isMatch) {
+                    if (allowTypoFallback && matchesFuzzyTypo(effectiveKeywords, searchable)) {
+                        SemanticScore(0.45, emptyList(), listOf("typo match"), 0.45)
+                    } else {
+                        return@mapNotNull null
+                    }
+                } else sc
             } else {
                 null
             }
+
+            // Compute field-weighted precision boost & confidence.
+            var fieldBoost = 0.0
+            if (parsed.exactPhrases.isNotEmpty()) fieldBoost += 0.4
+            if (parsed.accounts.isNotEmpty() && parsed.accounts.any { accountLower == it || accountLower.contains(it) }) fieldBoost += 0.35
+            if (directUrlMatch) fieldBoost += 10.0
+            val titleHitCount = effectiveKeywords.count { titleLower.contains(it) }
+            if (effectiveKeywords.isNotEmpty() && titleHitCount == effectiveKeywords.size) fieldBoost += 0.45
+            else if (titleHitCount > 0) fieldBoost += 0.2 * titleHitCount
+
+            val confidence = when {
+                directUrlMatch -> 1.0
+                parsed.exactPhrases.isNotEmpty() && effectiveKeywords.isEmpty() -> 0.99
+                effectiveKeywords.isNotEmpty() && titleHitCount == effectiveKeywords.size -> 0.96
+                semantic != null && semantic.directMatches.size == effectiveKeywords.size -> 0.92
+                semantic != null && semantic.directMatches.isNotEmpty() -> (0.70 + 0.22 * semantic.score).coerceIn(0.60, 0.92)
+                semantic != null && semantic.conceptMatches.contains("typo match") -> 0.58
+                semantic != null -> semantic.score.coerceIn(0.45, 0.85)
+                else -> 0.95
+            }
+
+            val snippet = extractSnippet(
+                queryTerms = parsed.exactPhrases + effectiveKeywords,
+                sources = listOf(item.caption, analysis?.ocrText, analysis?.description),
+            )
 
             val reasonParts = mutableListOf<String>()
             parsed.timeLabel?.let { reasonParts.add(it) }
             if (parsed.apps.isNotEmpty()) reasonParts.add(item.appLabel)
             if (directUrlMatch) reasonParts.add("exact link match")
+            if (parsed.exactPhrases.isNotEmpty()) reasonParts.add("exact phrase")
+            if (parsed.accounts.isNotEmpty()) reasonParts.add("@${parsed.accounts.first()}")
             if ((hasEngagementFilter || wantsSavedOnly || askedEngagementSort != null) && item.engagement != null) {
                 reasonParts.add(item.engagement.formatSummary())
             }
@@ -376,20 +636,12 @@ object MemoryQueryEngine {
             }
             if (reasonParts.isEmpty()) reasonParts.add("recorded ${item.contentType}")
 
-            val match = QueryMatchItem(
-                id = item.id,
-                appLabel = item.appLabel,
-                contentType = item.contentType,
-                title = item.title ?: item.caption ?: item.fileName ?: "${item.appLabel} ${item.contentType}",
-                accountOrChannel = item.accountOrChannel,
-                startTimeMs = item.startTimeMs,
-                timezoneId = item.timezoneId,
-                urlOrDeepLink = item.urlOrDeepLink,
-                linkOrigin = item.linkOrigin,
-                encryptedSnapshotPath = item.encryptedSnapshotPath,
-                description = analysis?.description,
-                matchReason = reasonParts.joinToString(" · "),
-                packageName = item.packageName,
+            val match = itemToMatch(
+                item = item,
+                analysis = analysis,
+                reason = reasonParts.joinToString(" · "),
+                confidence = confidence,
+                snippet = snippet,
             )
             val sortWeight = when (askedEngagementSort) {
                 "likes" -> (item.engagement?.likes ?: 0L).toDouble()
@@ -398,21 +650,39 @@ object MemoryQueryEngine {
                 "comments" -> (item.engagement?.comments ?: 0L).toDouble()
                 "reposts" -> (item.engagement?.reposts ?: 0L).toDouble()
                 "views" -> (item.engagement?.views ?: 0L).toDouble()
-                else -> if (directUrlMatch) 10.0 else (semantic?.score ?: 0.5)
+                else -> (semantic?.score ?: 0.5) + fieldBoost
             }
-            sortWeight to match
+            ScoredCandidate(sortWeight, confidence, item, match)
         }
+
+        val primaryScored = evaluateItems(allowTypoFallback = false)
+        val usedTypoFallback = primaryScored.isEmpty() && effectiveKeywords.any { it.length >= 5 }
+        val scoredItems = if (usedTypoFallback) evaluateItems(allowTypoFallback = true) else primaryScored
+
         val itemMatches = scoredItems
             .sortedWith(
-                compareByDescending<Pair<Double, QueryMatchItem>> {
-                    if (askedEngagementSort != null || effectiveKeywords.isNotEmpty()) it.first else 0.0
-                }.thenByDescending { it.second.startTimeMs },
+                if (parsed.sortOldestFirst && askedEngagementSort == null) {
+                    compareBy<ScoredCandidate> { it.item.startTimeMs }
+                } else {
+                    compareByDescending<ScoredCandidate> {
+                        if (askedEngagementSort != null || effectiveKeywords.isNotEmpty() || parsed.exactPhrases.isNotEmpty() || parsed.accounts.isNotEmpty()) it.score else 0.0
+                    }.thenByDescending { it.item.startTimeMs }
+                },
             )
-            .map { it.second }
+            .map { it.match }
 
+        // Notifications search (excluded on engagement/saved/link/account-only item queries)
         val lowerQ = trimmed.lowercase()
         val asksNotification = lowerQ.contains("notification") || lowerQ.contains("alert") || lowerQ.contains("notified")
-        val notifMatches = if (!hasEngagementFilter && askedEngagementSort == null && !wantsSavedOnly && notifications.isNotEmpty() && parsed.contentTypes.isEmpty() && parsed.colourWords.isEmpty()) {
+        val notifMatches = if (
+            !hasEngagementFilter &&
+            askedEngagementSort == null &&
+            !wantsSavedOnly &&
+            !parsed.directLinksOnly &&
+            notifications.isNotEmpty() &&
+            parsed.contentTypes.isEmpty() &&
+            parsed.colourWords.isEmpty()
+        ) {
             val notifKeywords = parsed.keywords.filterNot { it in setOf("notification", "notifications", "alert", "alerts", "notified") }
             notifications.mapNotNull { n ->
                 if (parsed.startEpochMs != null && n.postedAtMs < parsed.startEpochMs) return@mapNotNull null
@@ -427,9 +697,12 @@ object MemoryQueryEngine {
                     append(n.conversationTitle.orEmpty()).append(' ')
                     append(n.messagesSummary.orEmpty())
                 }.lowercase()
+                if (parsed.excludedKeywords.any { hay.contains(it) }) return@mapNotNull null
+                if (parsed.exactPhrases.any { !hay.contains(it) }) return@mapNotNull null
+                if (parsed.accounts.isNotEmpty() && parsed.accounts.none { hay.contains(it) }) return@mapNotNull null
                 val matchedKw = notifKeywords.filter { hay.contains(it) }
                 if (notifKeywords.isNotEmpty() && matchedKw.isEmpty()) return@mapNotNull null
-                if (!asksNotification && notifKeywords.isEmpty() && parsed.apps.isEmpty()) return@mapNotNull null
+                if (!asksNotification && notifKeywords.isEmpty() && parsed.apps.isEmpty() && parsed.exactPhrases.isEmpty()) return@mapNotNull null
                 QueryMatchItem(
                     id = n.id,
                     appLabel = n.appLabel,
@@ -448,26 +721,38 @@ object MemoryQueryEngine {
                         if (matchedKw.isNotEmpty()) add("matched: ${matchedKw.joinToString(", ")}")
                     }.joinToString(" · "),
                     packageName = n.packageName,
+                    confidence = if (parsed.exactPhrases.isNotEmpty() || matchedKw.size == notifKeywords.size) 0.95 else 0.78,
+                    highlightedSnippet = extractSnippet(parsed.exactPhrases + notifKeywords, listOf(n.messagesSummary, n.text)),
                 )
             }
         } else emptyList()
 
-        val mergedMatches = if (askedEngagementSort != null) itemMatches else (itemMatches + notifMatches).sortedByDescending { it.startTimeMs }
+        val mergedMatches = if (askedEngagementSort != null) {
+            itemMatches
+        } else if (parsed.sortOldestFirst) {
+            (itemMatches + notifMatches).sortedBy { it.startTimeMs }
+        } else if (effectiveKeywords.isNotEmpty() || parsed.exactPhrases.isNotEmpty()) {
+            (itemMatches + notifMatches).sortedWith(compareByDescending<QueryMatchItem> { it.confidence }.thenByDescending { it.startTimeMs })
+        } else {
+            (itemMatches + notifMatches).sortedByDescending { it.startTimeMs }
+        }
 
-        // If no screen items or notifications matched and query has no colour/keyword/content-type restriction, fall back to app switches.
-        val combinedMatches = if (mergedMatches.isEmpty() &&
+        // Fall back to app switches when there are no content/keyword/engagement restrictions.
+        val combinedMatches = if (
+            mergedMatches.isEmpty() &&
             !hasEngagementFilter &&
             !wantsSavedOnly &&
+            !parsed.directLinksOnly &&
             askedEngagementSort == null &&
             parsed.colourWords.isEmpty() &&
             effectiveKeywords.isEmpty() &&
+            parsed.exactPhrases.isEmpty() &&
+            parsed.accounts.isEmpty() &&
             parsed.contentTypes.isEmpty()
         ) {
-            switches.filter { sw ->
-                (parsed.startEpochMs == null || sw.startTimeMs >= parsed.startEpochMs) &&
-                    (parsed.endEpochMs == null || sw.startTimeMs <= parsed.endEpochMs) &&
-                    (parsed.apps.isEmpty() || parsed.apps.any { it.equals(sw.appLabel, ignoreCase = true) })
-            }.sortedByDescending { it.startTimeMs }.map { sw ->
+            filterSwitches().sortedWith(
+                if (parsed.sortOldestFirst) compareBy { it.startTimeMs } else compareByDescending { it.startTimeMs },
+            ).map { sw ->
                 QueryMatchItem(
                     id = sw.id,
                     appLabel = sw.appLabel,
@@ -482,13 +767,45 @@ object MemoryQueryEngine {
                     description = null,
                     matchReason = "app session${parsed.timeLabel?.let { " · $it" }.orEmpty()}",
                     packageName = sw.packageName,
+                    confidence = 1.0,
                 )
             }
         } else {
             mergedMatches
         }
 
-        val finalMatches = if (parsed.returnAll) combinedMatches else combinedMatches.take(15)
+        val limit = parsed.topLimit ?: if (parsed.returnAll) combinedMatches.size else 15
+        val finalMatches = combinedMatches.take(limit)
+
+        val directLinksCount = combinedMatches.count { BrowserAndLinkRules.isDirectContentUrl(it.urlOrDeepLink) }
+        val savedCount = scoredItems.count { it.item.engagement?.isSaved == true || it.item.engagement?.saved != null }
+        val statsLine = if (combinedMatches.isNotEmpty()) {
+            buildList {
+                add("${combinedMatches.size} match${if (combinedMatches.size == 1) "" else "es"}")
+                if (directLinksCount > 0) add("$directLinksCount exact link${if (directLinksCount == 1) "" else "s"}")
+                if (savedCount > 0) add("$savedCount saved")
+                if (usedTypoFallback) add("fuzzy spelling match")
+            }.joinToString(" · ")
+        } else null
+
+        val directAnswer = when {
+            parsed.intent == QueryIntent.COUNT_SUMMARY -> {
+                val windowSuffix = parsed.timeLabel?.let { " ($it)" }.orEmpty()
+                val appSuffix = if (parsed.apps.isNotEmpty()) " on ${parsed.apps.joinToString(", ")}" else ""
+                "Exact count: ${combinedMatches.size} matching record(s)$appSuffix$windowSuffix."
+            }
+            finalMatches.isEmpty() -> null
+            askedEngagementSort != null -> {
+                val top = finalMatches.first()
+                "Top by $askedEngagementSort: ${top.title} (${top.appLabel})."
+            }
+            finalMatches.size == 1 -> {
+                val only = finalMatches.first()
+                "Exact match: ${only.title} on ${only.appLabel} (${AppSwitchFormatter.formatClockTime(only.startTimeMs, only.timezoneId)})."
+            }
+            else -> null
+        }
+
         val summary = if (finalMatches.isEmpty()) {
             buildString {
                 append("No matching records found")
@@ -501,16 +818,49 @@ object MemoryQueryEngine {
         } else {
             buildString {
                 append("Found ${finalMatches.size} record(s)")
-                if (!parsed.returnAll && combinedMatches.size > finalMatches.size) {
-                    append(" (showing newest ${finalMatches.size} of ${combinedMatches.size} — add \"all\" to list every match)")
+                if (!parsed.returnAll && parsed.topLimit == null && combinedMatches.size > finalMatches.size) {
+                    append(" (showing top ${finalMatches.size} of ${combinedMatches.size} — add \"all\" to list every match)")
                 }
                 parsed.timeLabel?.let { append(" for $it") }
+                if (usedTypoFallback) append(" (including close spelling match)")
                 append('.')
                 if (overlappingGaps.isNotEmpty()) {
                     append(" ${overlappingGaps.size} capture gap(s) overlapped this range.")
                 }
             }
         }
+
+        val intentLabel = when {
+            parsed.intent == QueryIntent.COUNT_SUMMARY -> "Exact count"
+            askedEngagementSort != null -> "Ranked by $askedEngagementSort"
+            parsed.directLinksOnly -> "Exact links"
+            parsed.exactPhrases.isNotEmpty() -> "Exact phrase"
+            parsed.accounts.isNotEmpty() -> "Account filter"
+            wantsSavedOnly -> "Saved items"
+            asksNotification -> "Notifications"
+            parsed.intent == QueryIntent.SEARCH_HISTORY -> "Search history"
+            usedTypoFallback -> "Close spelling"
+            else -> null
+        }
+
+        val followUps = buildList {
+            finalMatches.firstOrNull()?.let { top ->
+                add("And after that?")
+                add("Before that?")
+                if (!top.accountOrChannel.isNullOrBlank() && parsed.accounts.isEmpty()) {
+                    val cleanHandle = if (top.accountOrChannel.startsWith("@")) top.accountOrChannel else "@${top.accountOrChannel.replace(" ", "")}"
+                    if (cleanHandle.length in 3..32 && !cleanHandle.contains('\n')) {
+                        add("Show items from $cleanHandle")
+                    }
+                }
+            }
+            if (combinedMatches.size > finalMatches.size && !parsed.returnAll) {
+                add("all $trimmed")
+            }
+            if (finalMatches.isEmpty() && parsed.timeLabel != null) {
+                add("Top apps ${parsed.timeLabel.lowercase()}")
+            }
+        }.distinct().take(3)
 
         return MemoryQueryAnswer(
             id = "$idPrefix-$createdAtMs",
@@ -519,6 +869,88 @@ object MemoryQueryEngine {
             matches = finalMatches,
             overlappingGaps = overlappingGaps,
             createdAtMs = createdAtMs,
+            directAnswer = directAnswer,
+            intentLabel = intentLabel,
+            suggestedFollowUps = followUps,
+            statsLine = statsLine,
         )
+    }
+
+    private fun itemToMatch(
+        item: ScreenItemRecord,
+        analysis: ImageAnalysisResult?,
+        reason: String,
+        confidence: Double,
+        snippet: String?,
+    ): QueryMatchItem = QueryMatchItem(
+        id = item.id,
+        appLabel = item.appLabel,
+        contentType = item.contentType,
+        title = item.title ?: item.caption ?: item.fileName ?: "${item.appLabel} ${item.contentType}",
+        accountOrChannel = item.accountOrChannel,
+        startTimeMs = item.startTimeMs,
+        timezoneId = item.timezoneId,
+        urlOrDeepLink = item.urlOrDeepLink,
+        linkOrigin = item.linkOrigin,
+        encryptedSnapshotPath = item.encryptedSnapshotPath,
+        description = analysis?.description,
+        matchReason = reason,
+        packageName = item.packageName,
+        confidence = confidence,
+        highlightedSnippet = snippet,
+    )
+
+    private fun extractSnippet(queryTerms: List<String>, sources: List<String?>): String? {
+        val cleanTerms = queryTerms.map { it.trim().lowercase() }.filter { it.length >= 2 }
+        if (cleanTerms.isEmpty()) return null
+        for (src in sources) {
+            val clean = src?.replace('\n', ' ')?.trim()?.takeIf { it.isNotBlank() } ?: continue
+            val lower = clean.lowercase()
+            val hitTerm = cleanTerms.firstOrNull { lower.contains(it) } ?: continue
+            val idx = lower.indexOf(hitTerm)
+            val start = (idx - 35).coerceAtLeast(0)
+            val end = (idx + hitTerm.length + 75).coerceAtMost(clean.length)
+            val prefix = if (start > 0) "…" else ""
+            val suffix = if (end < clean.length) "…" else ""
+            return "$prefix${clean.substring(start, end).trim()}$suffix"
+        }
+        return null
+    }
+
+    /** Tight typo tolerance strictly for keywords >= 5 chars (edit distance 1, or 2 for >= 8 chars). */
+    private fun matchesFuzzyTypo(keywords: List<String>, searchableLower: String): Boolean {
+        val docTokens = searchableLower
+            .replace(Regex("""[^a-z0-9\s]"""), " ")
+            .split(Regex("""\s+"""))
+            .filter { it.length >= 4 }
+            .distinct()
+        if (docTokens.isEmpty()) return false
+        return keywords.all { kw ->
+            if (searchableLower.contains(kw)) return@all true
+            if (kw.length < 5) return@all false
+            val maxDist = if (kw.length >= 8) 2 else 1
+            docTokens.any { dt ->
+                abs(dt.length - kw.length) <= maxDist && levenshtein(kw, dt, maxDist) <= maxDist
+            }
+        }
+    }
+
+    private fun levenshtein(a: String, b: String, limit: Int): Int {
+        if (a == b) return 0
+        if (abs(a.length - b.length) > limit) return limit + 1
+        val prev = IntArray(b.length + 1) { it }
+        val cur = IntArray(b.length + 1)
+        for (i in 1..a.length) {
+            cur[0] = i
+            var rowMin = cur[0]
+            for (j in 1..b.length) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                cur[j] = minOf(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+                if (cur[j] < rowMin) rowMin = cur[j]
+            }
+            if (rowMin > limit) return limit + 1
+            System.arraycopy(cur, 0, prev, 0, prev.size)
+        }
+        return prev[b.length]
     }
 }

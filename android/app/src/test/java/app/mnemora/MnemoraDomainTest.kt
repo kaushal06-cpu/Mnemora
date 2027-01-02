@@ -2902,6 +2902,94 @@ class MnemoraDomainTest {
         assertTrue(csv.contains("\"Pasta, \"\"Quick\"\" Style\""))
         assertTrue(csv.contains(",45,10000,800,"))
     }
+
+    @Test
+    fun askEngineHandlesExactPhrasesAccountsExclusionsTimeRangesAnalyticsAndTypos() {
+        val utc = ZoneId.of("UTC")
+        val now = ZonedDateTime.of(2027, 1, 2, 18, 0, 0, 0, utc)
+        val t14 = ZonedDateTime.of(2027, 1, 2, 14, 30, 0, 0, utc).toInstant().toEpochMilli()
+        val t15 = ZonedDateTime.of(2027, 1, 2, 15, 10, 0, 0, utc).toInstant().toEpochMilli()
+
+        val switches = listOf(
+            AppSwitchRecord("sw1", 1, "org.telegram.messenger", "Telegram", t14 - 5 * 60_000L, t14, "UTC", "accessibility"),
+            AppSwitchRecord("sw2", 2, "com.google.android.youtube", "YouTube", t14, t15, "UTC", "accessibility"),
+            AppSwitchRecord("sw3", 3, "com.instagram.android", "Instagram", t15, t15 + 10 * 60_000L, "UTC", "accessibility"),
+        )
+        val items = listOf(
+            ScreenItemRecord(
+                id = "a1", eventKind = "screen_item", contentType = "video",
+                packageName = "com.google.android.youtube", appLabel = "YouTube",
+                title = "Mastering Kotlin Flow Architecture", caption = "Complete guide to state flow pipelines",
+                accountOrChannel = "@kotlin_dev", folder = null, fileName = null,
+                urlOrDeepLink = "https://www.youtube.com/watch?v=flow123", linkOrigin = "exact_share",
+                searchWords = null, startTimeMs = t14 + 60_000L, endTimeMs = t14 + 120_000L,
+                timezoneId = "UTC", sourceOrigin = "accessibility",
+                uniqueImageId = null, encryptedSnapshotPath = null,
+                mediaDurationMs = null, mediaPositionMs = null, skimmed = false, uncertain = false,
+                engagement = EngagementMetrics(likes = 4_000L, saved = 300L, isSaved = true),
+            ),
+            ScreenItemRecord(
+                id = "a2", eventKind = "screen_item", contentType = "reel",
+                packageName = "com.instagram.android", appLabel = "Instagram",
+                title = "Quick Espresso Shot Tutorial", caption = "Dial in coffee beans without bitterness",
+                accountOrChannel = "@coffee_lab", folder = null, fileName = null,
+                urlOrDeepLink = null, linkOrigin = "not_captured",
+                searchWords = null, startTimeMs = t15 + 60_000L, endTimeMs = t15 + 90_000L,
+                timezoneId = "UTC", sourceOrigin = "accessibility",
+                uniqueImageId = null, encryptedSnapshotPath = null,
+                mediaDurationMs = null, mediaPositionMs = null, skimmed = false, uncertain = false,
+                engagement = EngagementMetrics(likes = 1_200L),
+            ),
+        )
+
+        // Exact quoted phrase
+        val quoted = MemoryQueryEngine.answer("find \"kotlin flow\"", switches, items, emptyList(), now = now)
+        assertEquals(listOf("a1"), quoted.matches.map { it.id })
+        assertNotNull(quoted.directAnswer)
+
+        // Exclusion filter
+        val excluded = MemoryQueryEngine.answer("items today without espresso", switches, items, emptyList(), now = now)
+        assertEquals(listOf("a1"), excluded.matches.map { it.id })
+
+        // @account filter
+        val acct = MemoryQueryEngine.answer("show items from @coffee_lab", switches, items, emptyList(), now = now)
+        assertEquals(listOf("a2"), acct.matches.map { it.id })
+
+        // Direct links only filter
+        val links = MemoryQueryEngine.answer("items with exact links", switches, items, emptyList(), now = now)
+        assertEquals(listOf("a1"), links.matches.map { it.id })
+
+        // Time range "between 2 pm and 3 pm"
+        val ranged = MemoryQueryEngine.answer("what did I watch between 2 pm and 3 pm?", switches, items, emptyList(), now = now)
+        assertEquals(listOf("a1"), ranged.matches.map { it.id })
+
+        // Before <App> sequence
+        val beforeYt = MemoryQueryEngine.answer("what did I open before YouTube?", switches, items, emptyList(), now = now)
+        assertEquals("Telegram", beforeYt.matches.firstOrNull()?.appLabel)
+
+        // Time spent & top apps
+        val timeSpent = MemoryQueryEngine.answer("how long was I on YouTube today?", switches, items, emptyList(), now = now)
+        assertEquals(QueryIntent.TIME_SPENT, QuestionParser.parse("how long was I on YouTube today?", now).intent)
+        assertTrue(timeSpent.directAnswer.orEmpty().contains("40 m"))
+
+        // Count summary
+        val countAns = MemoryQueryEngine.answer("how many items today?", switches, items, emptyList(), now = now)
+        assertEquals(QueryIntent.COUNT_SUMMARY, QuestionParser.parse("how many items today?", now).intent)
+        assertTrue(countAns.directAnswer.orEmpty().contains("2 matching record"))
+
+        // Top creators
+        val creators = MemoryQueryEngine.answer("top creators today", switches, items, emptyList(), now = now)
+        assertEquals(QueryIntent.TOP_CREATORS, QuestionParser.parse("top creators today", now).intent)
+        assertEquals(2, creators.matches.size)
+
+        // First activity
+        val firstAct = MemoryQueryEngine.answer("what was my first app today?", switches, items, emptyList(), now = now)
+        assertEquals("Telegram", firstAct.matches.firstOrNull()?.appLabel)
+
+        // Safe typo tolerance (>= 5 chars)
+        val typo = MemoryQueryEngine.answer("espreso tutrial", switches, items, emptyList(), now = now)
+        assertEquals(listOf("a2"), typo.matches.map { it.id })
+    }
 }
 
 

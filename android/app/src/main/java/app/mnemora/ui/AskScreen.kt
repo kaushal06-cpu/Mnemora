@@ -16,12 +16,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -79,9 +81,65 @@ fun AskScreen(
     var isAnalyzing by remember { mutableStateOf(false) }
     var lastAnalysisResult by remember { mutableStateOf<ImageAnalysisRunResult?>(null) }
     var showAllAnalyzed by remember { mutableStateOf(false) }
+    var historyFilter by remember { mutableStateOf("") }
     val autoFindRunning by AutoFindController.isRunning.collectAsState()
     val autoFindStatus by AutoFindController.statusMessage.collectAsState()
     val lastBestCandidate by AutoFindController.lastBestCandidate.collectAsState()
+
+    val quickQueries = remember {
+        listOf(
+            "Today" to "What did I open today?",
+            "Yesterday" to "What did I open yesterday?",
+            "Saved" to "Show saved items",
+            "Exact links" to "Items with exact links",
+            "Most liked" to "Most liked posts across all apps",
+            "Time spent" to "How long was I on my phone today?",
+            "Top apps" to "Top apps today",
+            "Top creators" to "Top creators today",
+            "Notifications" to "What notifications did I get today?",
+        )
+    }
+
+    val liveSuggestions = remember(draft, items, switches) {
+        val q = draft.trim().lowercase()
+        if (q.length < 2) return@remember emptyList<String>()
+        val results = linkedSetOf<String>()
+        if (q.startsWith("@")) {
+            val handlePart = q.removePrefix("@")
+            items.mapNotNull { it.accountOrChannel?.trim() }
+                .filter { it.lowercase().removePrefix("@").contains(handlePart) }
+                .distinct()
+                .take(4)
+                .forEach { acc ->
+                    val clean = if (acc.startsWith("@")) acc else "@$acc"
+                    results.add("Show items from $clean")
+                }
+        } else {
+            switches.map { it.appLabel }.distinct()
+                .filter { it.lowercase().contains(q) }
+                .take(3)
+                .forEach { app ->
+                    results.add("How long was I on $app today?")
+                    results.add("What did I open after $app?")
+                }
+            items.mapNotNull { it.title?.trim() }
+                .filter { it.length in 3..45 && it.lowercase().contains(q) }
+                .distinct()
+                .take(2)
+                .forEach { title -> results.add("\"$title\"") }
+        }
+        results.take(5).toList()
+    }
+
+    val filteredHistory = remember(history, historyFilter) {
+        val q = historyFilter.trim().lowercase()
+        if (q.isBlank()) history
+        else history.filter {
+            it.question.lowercase().contains(q) ||
+                it.summary.lowercase().contains(q) ||
+                it.directAnswer.orEmpty().lowercase().contains(q)
+        }
+    }
 
     val speechLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
@@ -147,9 +205,14 @@ fun AskScreen(
                     }
                 }
                 Text(
-                    text = "Ask in plain words about apps, reels, posts, chats, notifications, or times. Everything stays on your phone.",
+                    text = "Ask exact questions about apps, reels, \"quoted phrases\", @accounts, times, counts, or links — 100% offline.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
+                )
+                Text(
+                    text = "Indexed locally: ${items.size} items · ${switches.size} visits · ${notifications.size} alerts · ${analyses.size} OCR",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Woad,
                 )
             }
         }
@@ -159,13 +222,39 @@ fun AskScreen(
                 OutlinedTextField(
                     value = draft,
                     onValueChange = onDraftChange,
-                    label = { Text("Ask a question (typed or spoken)") },
-                    placeholder = { Text("e.g. What notification did I get from WhatsApp?") },
+                    label = { Text("Ask anything (supports \"quotes\", @account, -exclude)") },
+                    placeholder = { Text("e.g. How long was I on YouTube between 2 pm and 5 pm?") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { submitQuestion(draft) }),
+                    trailingIcon = if (draft.isNotEmpty()) {
+                        {
+                            DisableSelection {
+                                TextButton(onClick = { onDraftChange("") }) {
+                                    Text("Clear", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    } else null,
                 )
+
+                if (liveSuggestions.isNotEmpty()) {
+                    DisableSelection {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(liveSuggestions, key = { "sug-$it" }) { suggestion ->
+                                FilterChip(
+                                    selected = false,
+                                    onClick = { submitQuestion(suggestion) },
+                                    label = {
+                                        Text(suggestion, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+
                 DisableSelection {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
@@ -216,7 +305,18 @@ fun AskScreen(
                             Text(if (isAnalyzing) "Analyzing…" else "Analyze")
                         }
                     }
+
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(quickQueries, key = { "qq-${it.first}" }) { (label, query) ->
+                            FilterChip(
+                                selected = false,
+                                onClick = { submitQuestion(query) },
+                                label = { Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                            )
+                        }
+                    }
                 }
+
                 voiceNote?.let { note ->
                     Text(
                         text = note,
@@ -264,6 +364,25 @@ fun AskScreen(
             }
         }
 
+        if (history.size >= 4) {
+            item(key = "ask-history-filter") {
+                OutlinedTextField(
+                    value = historyFilter,
+                    onValueChange = { historyFilter = it },
+                    label = { Text("Filter past answers (${history.size})") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    trailingIcon = if (historyFilter.isNotEmpty()) {
+                        {
+                            TextButton(onClick = { historyFilter = "" }) {
+                                Text("Clear", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    } else null,
+                )
+            }
+        }
+
         if (history.isEmpty()) {
             item(key = "ask-examples") {
                 Column(
@@ -275,26 +394,45 @@ fun AskScreen(
                             RoundedCornerShape(8.dp),
                         )
                         .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text("Examples you can try", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text("Try exact questions", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    val categories = listOf(
+                        "Time & Habits" to listOf(
+                            "How long was I on YouTube today?",
+                            "Top apps this week",
+                            "What was my first app today?",
+                        ),
+                        "Exact Links & Engagement" to listOf(
+                            "Show saved items with exact links",
+                            "Top 5 most liked posts across all apps",
+                            "How many reels did I watch today?",
+                        ),
+                        "Creators, Sequence & Alerts" to listOf(
+                            "Top creators today",
+                            "What did I open before YouTube?",
+                            "What did I open after Telegram?",
+                            "What notification did I get from WhatsApp?",
+                        ),
+                    )
                     DisableSelection {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(
-                                "What am I doing now?",
-                                "Show saved items on Instagram",
-                                "Most liked posts across all apps",
-                                "What did I open in Google AI Studio?",
-                                "Which movie or series did I watch on NetMirror?",
-                                "What notification did I get from WhatsApp?",
-                                "Which YouTube Short was I watching at 9 pm?",
-                                "What did I open after Telegram?",
-                            ).forEach { example ->
-                                OutlinedButton(
-                                    onClick = { submitQuestion(example) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text(example, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            categories.forEach { (heading, prompts) ->
+                                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Text(
+                                        text = heading,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Woad,
+                                    )
+                                    prompts.forEach { example ->
+                                        OutlinedButton(
+                                            onClick = { submitQuestion(example) },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(example, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -302,12 +440,34 @@ fun AskScreen(
                 }
             }
         } else {
-            items(history, key = { it.id }, contentType = { "answer" }) { answer ->
+            items(filteredHistory, key = { it.id }, contentType = { "answer" }) { answer ->
                 AnswerCard(
                     store = store,
                     answer = answer,
                     switches = switches,
                     items = items,
+                    onFollowUp = { q -> submitQuestion(q) },
+                    onRerun = { submitQuestion(answer.question) },
+                    onCopyAnswer = {
+                        val copyText = buildString {
+                            appendLine("Q: ${answer.question}")
+                            answer.directAnswer?.let { appendLine("Answer: $it") }
+                            appendLine(answer.summary)
+                            if (answer.matches.isNotEmpty()) {
+                                appendLine()
+                                answer.matches.take(10).forEach { m ->
+                                    val link = m.urlOrDeepLink?.let { " — $it" }.orEmpty()
+                                    appendLine("• [${m.appLabel}] ${m.title}$link")
+                                }
+                            }
+                        }.trimEnd()
+                        IntentLaunchers.copyToClipboard(
+                            context = context,
+                            label = "Mnemora Answer",
+                            text = copyText,
+                            toastMessage = "Copied exact answer to clipboard.",
+                        )
+                    },
                     onOpenUrl = { match, url ->
                         IntentLaunchers.openLink(context, match.appLabel, url, match.packageName)
                     },
@@ -562,6 +722,9 @@ private fun AnswerCard(
     answer: MemoryQueryAnswer,
     switches: List<AppSwitchRecord>,
     items: List<ScreenItemRecord>,
+    onFollowUp: (String) -> Unit,
+    onRerun: () -> Unit,
+    onCopyAnswer: () -> Unit,
     onOpenUrl: (QueryMatchItem, String) -> Unit,
     onFindInApp: (QueryMatchItem) -> Unit,
     autoFindRunning: Boolean,
@@ -575,21 +738,89 @@ private fun AnswerCard(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(
-            text = answer.question,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Text(
-            text = answer.summary,
-            style = MaterialTheme.typography.bodySmall,
-            color = if (answer.matches.isEmpty()) Weld else Verdigris,
-        )
-        Text(
-            text = AppSwitchFormatter.formatFullTimestamp(answer.createdAtMs),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = answer.question,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            answer.intentLabel?.let { label ->
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Woad,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(start = 8.dp),
+                )
+            }
+        }
+
+        if (!answer.directAnswer.isNullOrBlank()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Verdigris.copy(alpha = 0.09f), RoundedCornerShape(6.dp))
+                    .border(1.dp, Verdigris.copy(alpha = 0.36f), RoundedCornerShape(6.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = answer.directAnswer,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Verdigris,
+                )
+                answer.statsLine?.let { stats ->
+                    Text(
+                        text = stats,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                    )
+                }
+            }
+        } else {
+            Text(
+                text = answer.summary,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (answer.matches.isEmpty()) Weld else Verdigris,
+            )
+            answer.statsLine?.let { stats ->
+                Text(
+                    text = stats,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f),
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = AppSwitchFormatter.formatFullTimestamp(answer.createdAtMs),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),
+                modifier = Modifier.weight(1f),
+            )
+            DisableSelection {
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    TextButton(onClick = onRerun, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                        Text("Re-run", style = MaterialTheme.typography.labelSmall)
+                    }
+                    TextButton(onClick = onCopyAnswer, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                        Text("Copy", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+
         answer.matches.forEach { match ->
             QueryMatchRow(
                 store = store,
@@ -601,6 +832,22 @@ private fun AnswerCard(
                 autoFindRunning = autoFindRunning,
                 onAutoFind = { onAutoFind(match) },
             )
+        }
+
+        if (answer.suggestedFollowUps.isNotEmpty()) {
+            DisableSelection {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(answer.suggestedFollowUps, key = { "fu-${answer.id}-$it" }) { follow ->
+                        FilterChip(
+                            selected = false,
+                            onClick = { onFollowUp(follow) },
+                            label = {
+                                Text(follow, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            },
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -631,6 +878,18 @@ private fun QueryMatchRow(
             maxStepsEachSide = 2,
         )
     }
+    val pct = (match.confidence * 100).toInt().coerceIn(0, 100)
+    val confLabel = when {
+        pct >= 96 -> "Exact"
+        pct >= 80 -> "$pct% match"
+        else -> "Close ($pct%)"
+    }
+    val confColor = when {
+        pct >= 96 -> Verdigris
+        pct >= 80 -> Woad
+        else -> Weld
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -663,13 +922,19 @@ private fun QueryMatchRow(
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = match.matchReason,
+                text = confLabel,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                color = confColor,
+                fontWeight = FontWeight.SemiBold,
             )
         }
+        Text(
+            text = match.matchReason,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         Text(
             text = match.title,
             style = MaterialTheme.typography.bodySmall,
@@ -680,7 +945,15 @@ private fun QueryMatchRow(
         if (!match.accountOrChannel.isNullOrBlank()) {
             Text(text = match.accountOrChannel, style = MaterialTheme.typography.labelSmall)
         }
-        if (!match.description.isNullOrBlank()) {
+        if (!match.highlightedSnippet.isNullOrBlank()) {
+            Text(
+                text = "“${match.highlightedSnippet}”",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        } else if (!match.description.isNullOrBlank()) {
             Text(
                 text = match.description,
                 style = MaterialTheme.typography.labelSmall,
